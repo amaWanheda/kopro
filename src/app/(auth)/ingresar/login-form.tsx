@@ -1,50 +1,86 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
-import { ArrowLeft, IdCard, MessageCircle, Building2 } from "lucide-react";
+import { useEffect, useState, useTransition, type FormEvent } from "react";
+import { ArrowLeft, MessageCircle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { cn } from "@/lib/utils";
+import { OTP_CONFIG } from "@/config/auth";
 import { identifySchema, otpSchema } from "@/lib/validation/login";
 
-type Method = "cedula" | "apartamento";
+import { requestCodeAction, resendCodeAction, verifyCodeAction } from "./actions";
 
 /**
- * Flujo de ingreso por OTP (solo interfaz).
- * PENDIENTE: conectar el envío y la verificación del código cuando se
- * definan la autenticación y el proveedor de WhatsApp/SMS. La validación
- * debe repetirse en el servidor con los mismos esquemas de Zod.
+ * Ingreso del residente: cédula y apartamento juntos, luego el código por
+ * WhatsApp (SMS como respaldo). Zod valida aquí para dar respuesta rápida y
+ * se repite en el servidor, que es donde vale.
  */
 export function LoginForm() {
-  const router = useRouter();
-  const [method, setMethod] = useState<Method>("cedula");
   const [step, setStep] = useState<"identify" | "otp">("identify");
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [cooldown, setCooldown] = useState(0);
+  const [pending, startTransition] = useTransition();
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((s) => s - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
 
   function handleIdentify(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(e.currentTarget));
-    const parsed = identifySchema.safeParse({ ...data, method });
+    const parsed = identifySchema.safeParse(data);
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Revisa los datos.");
       return;
     }
     setError(null);
-    setStep("otp");
+    startTransition(async () => {
+      const result = await requestCodeAction(data);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      setNotice(null);
+      setCooldown(OTP_CONFIG.resendCooldownSeconds);
+      setStep("otp");
+    });
   }
 
   function handleOtp(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const parsed = otpSchema.safeParse(Object.fromEntries(new FormData(e.currentTarget)));
+    const data = Object.fromEntries(new FormData(e.currentTarget));
+    const parsed = otpSchema.safeParse(data);
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Código inválido.");
       return;
     }
     setError(null);
-    router.push("/portal");
+    startTransition(async () => {
+      // Si el código es correcto, la acción redirige al portal.
+      const result = await verifyCodeAction(data);
+      if (!result.ok) setError(result.error);
+    });
+  }
+
+  function handleResend(channel: "whatsapp" | "sms") {
+    setError(null);
+    startTransition(async () => {
+      const result = await resendCodeAction({ channel });
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      setCooldown(OTP_CONFIG.resendCooldownSeconds);
+      setNotice(
+        channel === "sms"
+          ? "Si tus datos coinciden, te enviamos un código nuevo por SMS."
+          : "Si tus datos coinciden, te enviamos un código nuevo por WhatsApp.",
+      );
+    });
   }
 
   if (step === "otp") {
@@ -52,7 +88,8 @@ export function LoginForm() {
       <form onSubmit={handleOtp} className="mt-6 flex flex-col gap-4" noValidate>
         <div className="flex items-center gap-3 rounded-2xl bg-mint/70 p-4 text-sm text-mint-ink">
           <MessageCircle className="size-5 shrink-0" />
-          Enviamos un código de 6 dígitos a tu WhatsApp registrado.
+          {notice ??
+            "Si tus datos coinciden, te enviamos un código de 6 dígitos a tu WhatsApp registrado."}
         </div>
         <div className="flex flex-col gap-2">
           <Label htmlFor="code">Código de verificación</Label>
@@ -69,21 +106,45 @@ export function LoginForm() {
           />
         </div>
         {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-        <Button type="submit" size="lg">Ingresar</Button>
-        <div className="flex items-center justify-between text-sm">
+        <Button type="submit" size="lg" disabled={pending}>
+          {pending ? "Verificando…" : "Ingresar"}
+        </Button>
+        <div className="flex items-center justify-between gap-2 text-sm">
           <button
             type="button"
             onClick={() => {
               setStep("identify");
               setError(null);
+              setNotice(null);
             }}
             className="inline-flex cursor-pointer items-center gap-1 text-muted-foreground hover:text-foreground"
           >
             <ArrowLeft className="size-4" /> Cambiar datos
           </button>
-          <button type="button" className="cursor-pointer font-semibold text-primary hover:underline">
-            Enviar por SMS
-          </button>
+          {cooldown > 0 ? (
+            <span className="text-muted-foreground" aria-live="polite">
+              Reenviar en {cooldown} s
+            </span>
+          ) : (
+            <span className="flex gap-3">
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => handleResend("whatsapp")}
+                className="cursor-pointer font-semibold text-primary hover:underline disabled:opacity-50"
+              >
+                Reenviar
+              </button>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => handleResend("sms")}
+                className="cursor-pointer font-semibold text-primary hover:underline disabled:opacity-50"
+              >
+                Enviar por SMS
+              </button>
+            </span>
+          )}
         </div>
       </form>
     );
@@ -91,62 +152,51 @@ export function LoginForm() {
 
   return (
     <form onSubmit={handleIdentify} className="mt-6 flex flex-col gap-4" noValidate>
-      <div role="tablist" aria-label="Forma de ingreso" className="grid grid-cols-2 gap-1 rounded-full bg-muted p-1">
-        {(
-          [
-            { value: "cedula", label: "Cédula", icon: IdCard },
-            { value: "apartamento", label: "Apartamento", icon: Building2 },
-          ] as const
-        ).map((m) => (
-          <button
-            key={m.value}
-            type="button"
-            role="tab"
-            aria-selected={method === m.value}
-            onClick={() => {
-              setMethod(m.value);
-              setError(null);
-            }}
-            className={cn(
-              "flex cursor-pointer items-center justify-center gap-2 rounded-full py-2 text-sm font-semibold text-muted-foreground transition-all",
-              method === m.value && "bg-card text-foreground shadow-sm",
-            )}
-          >
-            <m.icon className="size-4" />
-            {m.label}
-          </button>
-        ))}
+      <div className="flex flex-col gap-2">
+        <Label htmlFor="cedula">Número de cédula</Label>
+        <Input
+          id="cedula"
+          name="cedula"
+          inputMode="numeric"
+          autoComplete="off"
+          placeholder="Sin puntos ni espacios"
+          aria-invalid={error ? true : undefined}
+        />
       </div>
 
-      {method === "cedula" ? (
+      <div className="grid grid-cols-2 gap-3">
         <div className="flex flex-col gap-2">
-          <Label htmlFor="cedula">Número de cédula</Label>
+          <Label htmlFor="tower">Torre</Label>
           <Input
-            id="cedula"
-            name="cedula"
-            inputMode="numeric"
+            id="tower"
+            name="tower"
             autoComplete="off"
-            placeholder="Sin puntos ni espacios"
+            placeholder="4"
+            maxLength={3}
             aria-invalid={error ? true : undefined}
           />
         </div>
-      ) : (
-        <div className="grid grid-cols-2 gap-3">
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="tower">Torre</Label>
-            <Input id="tower" name="tower" inputMode="numeric" placeholder="4" aria-invalid={error ? true : undefined} />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="unit">Apartamento</Label>
-            <Input id="unit" name="unit" inputMode="numeric" placeholder="802" aria-invalid={error ? true : undefined} />
-          </div>
+        <div className="flex flex-col gap-2">
+          <Label htmlFor="unit">Apartamento</Label>
+          <Input
+            id="unit"
+            name="unit"
+            inputMode="numeric"
+            autoComplete="off"
+            placeholder="802"
+            maxLength={5}
+            aria-invalid={error ? true : undefined}
+          />
         </div>
-      )}
+      </div>
+      <p className="-mt-2 text-xs text-muted-foreground">
+        Si tu conjunto no tiene torres, deja ese campo vacío.
+      </p>
 
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
 
-      <Button type="submit" size="lg">
-        <MessageCircle /> Enviar código por WhatsApp
+      <Button type="submit" size="lg" disabled={pending}>
+        <MessageCircle /> {pending ? "Enviando…" : "Enviar código por WhatsApp"}
       </Button>
       <p className="text-center text-xs text-muted-foreground">
         Al continuar aceptas el tratamiento de tus datos personales según la Ley 1581 de 2012.

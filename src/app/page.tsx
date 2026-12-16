@@ -35,7 +35,7 @@ const features: { title: string; text: string; icon: typeof CreditCard; tone: To
   },
   {
     title: "Ingreso sin contraseñas",
-    text: "Código de un solo uso por WhatsApp o SMS con la cédula o el número de apartamento.",
+    text: "Código de un solo uso por WhatsApp o SMS con tu cédula y tu número de apartamento.",
     icon: Smartphone,
     tone: "sky",
   },
@@ -60,7 +60,7 @@ const features: { title: string; text: string; icon: typeof CreditCard; tone: To
 ];
 
 const steps = [
-  { n: "01", title: "Ingresa", text: "Con tu cédula o apartamento recibes un código por WhatsApp." },
+  { n: "01", title: "Ingresa", text: "Con tu cédula y tu apartamento recibes un código por WhatsApp." },
   { n: "02", title: "Revisa tu saldo", text: "Ves la cuota del mes y lo que tengas pendiente." },
   { n: "03", title: "Paga y listo", text: "Pagas por PSE y el comprobante te llega al instante." },
 ];
@@ -236,7 +236,11 @@ export default function HomePage() {
       <footer className="relative z-10 border-t">
         <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-4 px-5 py-8 text-sm text-muted-foreground md:flex-row md:px-8">
           <Logo />
-          <p>© 2026 Kopro. Hecho por Juan Rodríguez. Todos los derechos reservados.</p>
+          <p className="text-center md:text-right">
+            © 2026 Kopro. Hecho por Juan Rodríguez.
+            <br />
+            Todos los derechos reservados.
+          </p>
         </div>
       </footer>
     </div>

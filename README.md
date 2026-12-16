@@ -22,7 +22,7 @@ pnpm test:e2e     # Playwright (tests/), en escritorio y móvil
 | Ruta | Qué es |
 | --- | --- |
 | `/` | Página de inicio |
-| `/ingresar` | Ingreso del residente con cédula o apartamento y código por WhatsApp (solo interfaz) |
+| `/ingresar` | Ingreso del residente con cédula y apartamento, y código por WhatsApp (SMS de respaldo) |
 | `/admin` | Panel: indicadores, recaudo mensual, pagos recientes, módulos |
 | `/admin/pagos` | Tabla de pagos (TanStack Table): búsqueda, filtros, orden y paginación |
 | `/admin/modulos` | Módulos activos y bloqueados ("Disponible en el plan completo") |
@@ -57,8 +57,12 @@ tests/                    pruebas e2e
 
 ## Pendiente
 
-- `src/server/session.ts` devuelve una sesión de demostración. Reemplazarla cuando se elija la
-  autenticación (Better Auth o Supabase Auth).
+- Ingreso del residente con Supabase Auth: `src/server/auth/` (códigos, límites, sesión) y
+  `src/app/(auth)/ingresar/actions.ts`. Copia `.env.example` a `.env.local`. El envío de códigos usa
+  el adaptador `dev` (muestra el código en la terminal de `pnpm dev`) hasta elegir el proveedor de
+  WhatsApp/SMS; en producción falla a propósito.
+- El panel de administración sigue con la sesión de demostración de `src/server/session.ts`: falta
+  el ingreso de admin, consejo y contador.
 - `src/server/demo-data.ts` se reemplaza por consultas con Drizzle filtradas por `conjunto_id` de la
   sesión, cuando se elija el proveedor de PostgreSQL.
 - Exportar a Excel, descargar comprobantes y el botón de pago PSE están deshabilitados hasta conectar

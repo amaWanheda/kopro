@@ -1,0 +1,1591 @@
+{
+  "id": "0ce5e8a6-ef26-426a-b108-85259555a85f",
+  "prevId": "00000000-0000-0000-0000-000000000000",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.adjustments": {
+      "name": "adjustments",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "conjunto_id": {
+          "name": "conjunto_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "unit_id": {
+          "name": "unit_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fee_id": {
+          "name": "fee_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "payment_id": {
+          "name": "payment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "adjustments_unit_idx": {
+          "name": "adjustments_unit_idx",
+          "columns": [
+            {
+              "expression": "unit_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "adjustments_created_by_users_id_fk": {
+          "name": "adjustments_created_by_users_id_fk",
+          "tableFrom": "adjustments",
+          "tableTo": "users",
+          "schemaTo": "auth",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "adjustments_unit_fk": {
+          "name": "adjustments_unit_fk",
+          "tableFrom": "adjustments",
+          "tableTo": "units",
+          "columnsFrom": [
+            "conjunto_id",
+            "unit_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "adjustments_fee_fk": {
+          "name": "adjustments_fee_fk",
+          "tableFrom": "adjustments",
+          "tableTo": "fees",
+          "columnsFrom": [
+            "conjunto_id",
+            "fee_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "adjustments_payment_fk": {
+          "name": "adjustments_payment_fk",
+          "tableFrom": "adjustments",
+          "tableTo": "payments",
+          "columnsFrom": [
+            "conjunto_id",
+            "payment_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "adjustments_amount_not_zero": {
+          "name": "adjustments_amount_not_zero",
+          "value": "\"adjustments\".\"amount\" <> 0"
+        },
+        "adjustments_reason_not_empty": {
+          "name": "adjustments_reason_not_empty",
+          "value": "length(trim(\"adjustments\".\"reason\")) > 0"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.audit_log": {
+      "name": "audit_log",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "conjunto_id": {
+          "name": "conjunto_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_type": {
+          "name": "actor_type",
+          "type": "audit_actor_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_user_id": {
+          "name": "actor_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "action": {
+          "name": "action",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "entity_type": {
+          "name": "entity_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "entity_id": {
+          "name": "entity_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "before": {
+          "name": "before",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "after": {
+          "name": "after",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "audit_log_conjunto_created_idx": {
+          "name": "audit_log_conjunto_created_idx",
+          "columns": [
+            {
+              "expression": "conjunto_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "audit_log_entity_idx": {
+          "name": "audit_log_entity_idx",
+          "columns": [
+            {
+              "expression": "conjunto_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "entity_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "entity_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "audit_log_conjunto_id_conjuntos_id_fk": {
+          "name": "audit_log_conjunto_id_conjuntos_id_fk",
+          "tableFrom": "audit_log",
+          "tableTo": "conjuntos",
+          "columnsFrom": [
+            "conjunto_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "audit_log_actor_user_id_users_id_fk": {
+          "name": "audit_log_actor_user_id_users_id_fk",
+          "tableFrom": "audit_log",
+          "tableTo": "users",
+          "schemaTo": "auth",
+          "columnsFrom": [
+            "actor_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "audit_log_actor_consistent": {
+          "name": "audit_log_actor_consistent",
+          "value": "(\"audit_log\".\"actor_type\" = 'user') = (\"audit_log\".\"actor_user_id\" is not null)"
+        },
+        "audit_log_action_not_empty": {
+          "name": "audit_log_action_not_empty",
+          "value": "length(trim(\"audit_log\".\"action\")) > 0"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.otp_challenges": {
+      "name": "otp_challenges",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "conjunto_id": {
+          "name": "conjunto_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "resident_id": {
+          "name": "resident_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "unit_id": {
+          "name": "unit_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "channel": {
+          "name": "channel",
+          "type": "otp_channel",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code_hash": {
+          "name": "code_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "consumed_at": {
+          "name": "consumed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "otp_challenges_resident_created_idx": {
+          "name": "otp_challenges_resident_created_idx",
+          "columns": [
+            {
+              "expression": "resident_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "otp_challenges_resident_fk": {
+          "name": "otp_challenges_resident_fk",
+          "tableFrom": "otp_challenges",
+          "tableTo": "residents",
+          "columnsFrom": [
+            "conjunto_id",
+            "resident_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "otp_challenges_unit_fk": {
+          "name": "otp_challenges_unit_fk",
+          "tableFrom": "otp_challenges",
+          "tableTo": "units",
+          "columnsFrom": [
+            "conjunto_id",
+            "unit_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "otp_challenges_code_hash_format": {
+          "name": "otp_challenges_code_hash_format",
+          "value": "\"otp_challenges\".\"code_hash\" ~ '^[0-9a-f]{64}$'"
+        },
+        "otp_challenges_attempts_non_negative": {
+          "name": "otp_challenges_attempts_non_negative",
+          "value": "\"otp_challenges\".\"attempts\" >= 0"
+        },
+        "otp_challenges_expires_after_created": {
+          "name": "otp_challenges_expires_after_created",
+          "value": "\"otp_challenges\".\"expires_at\" > \"otp_challenges\".\"created_at\""
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.conjunto_modules": {
+      "name": "conjunto_modules",
+      "schema": "",
+      "columns": {
+        "conjunto_id": {
+          "name": "conjunto_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "module": {
+          "name": "module",
+          "type": "module_key",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "enabled_at": {
+          "name": "enabled_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "conjunto_modules_conjunto_id_conjuntos_id_fk": {
+          "name": "conjunto_modules_conjunto_id_conjuntos_id_fk",
+          "tableFrom": "conjunto_modules",
+          "tableTo": "conjuntos",
+          "columnsFrom": [
+            "conjunto_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "conjunto_modules_conjunto_id_module_pk": {
+          "name": "conjunto_modules_conjunto_id_module_pk",
+          "columns": [
+            "conjunto_id",
+            "module"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.conjuntos": {
+      "name": "conjuntos",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "nit": {
+          "name": "nit",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "conjuntos_nit_unique": {
+          "name": "conjuntos_nit_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "nit"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "conjuntos_name_not_empty": {
+          "name": "conjuntos_name_not_empty",
+          "value": "length(trim(\"conjuntos\".\"name\")) > 0"
+        },
+        "conjuntos_nit_format": {
+          "name": "conjuntos_nit_format",
+          "value": "\"conjuntos\".\"nit\" ~ '^[0-9]{6,15}$'"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.fees": {
+      "name": "fees",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "conjunto_id": {
+          "name": "conjunto_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "unit_id": {
+          "name": "unit_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "period": {
+          "name": "period",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "due_date": {
+          "name": "due_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "assembly_reference": {
+          "name": "assembly_reference",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "fees_conjunto_period_idx": {
+          "name": "fees_conjunto_period_idx",
+          "columns": [
+            {
+              "expression": "conjunto_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "period",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "fees_created_by_users_id_fk": {
+          "name": "fees_created_by_users_id_fk",
+          "tableFrom": "fees",
+          "tableTo": "users",
+          "schemaTo": "auth",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "fees_unit_fk": {
+          "name": "fees_unit_fk",
+          "tableFrom": "fees",
+          "tableTo": "units",
+          "columnsFrom": [
+            "conjunto_id",
+            "unit_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "fees_unit_period_unique": {
+          "name": "fees_unit_period_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "conjunto_id",
+            "unit_id",
+            "period"
+          ]
+        },
+        "fees_conjunto_id_unique": {
+          "name": "fees_conjunto_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "conjunto_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "fees_amount_positive": {
+          "name": "fees_amount_positive",
+          "value": "\"fees\".\"amount\" > 0"
+        },
+        "fees_period_first_day": {
+          "name": "fees_period_first_day",
+          "value": "extract(day from \"fees\".\"period\") = 1"
+        },
+        "fees_due_date_in_or_after_period": {
+          "name": "fees_due_date_in_or_after_period",
+          "value": "\"fees\".\"due_date\" >= \"fees\".\"period\""
+        },
+        "fees_assembly_reference_not_empty": {
+          "name": "fees_assembly_reference_not_empty",
+          "value": "length(trim(\"fees\".\"assembly_reference\")) > 0"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.payment_attempts": {
+      "name": "payment_attempts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "conjunto_id": {
+          "name": "conjunto_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "unit_id": {
+          "name": "unit_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "resident_id": {
+          "name": "resident_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider": {
+          "name": "provider",
+          "type": "payment_provider",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reference": {
+          "name": "reference",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "payment_attempt_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "provider_transaction_id": {
+          "name": "provider_transaction_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "payment_attempts_conjunto_created_idx": {
+          "name": "payment_attempts_conjunto_created_idx",
+          "columns": [
+            {
+              "expression": "conjunto_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "payment_attempts_unit_fk": {
+          "name": "payment_attempts_unit_fk",
+          "tableFrom": "payment_attempts",
+          "tableTo": "units",
+          "columnsFrom": [
+            "conjunto_id",
+            "unit_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_attempts_resident_fk": {
+          "name": "payment_attempts_resident_fk",
+          "tableFrom": "payment_attempts",
+          "tableTo": "residents",
+          "columnsFrom": [
+            "conjunto_id",
+            "resident_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "payment_attempts_reference_unique": {
+          "name": "payment_attempts_reference_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "reference"
+          ]
+        },
+        "payment_attempts_conjunto_id_unique": {
+          "name": "payment_attempts_conjunto_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "conjunto_id",
+            "id"
+          ]
+        },
+        "payment_attempts_provider_tx_unique": {
+          "name": "payment_attempts_provider_tx_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "provider",
+            "provider_transaction_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "payment_attempts_amount_positive": {
+          "name": "payment_attempts_amount_positive",
+          "value": "\"payment_attempts\".\"amount\" > 0"
+        },
+        "payment_attempts_approved_has_tx": {
+          "name": "payment_attempts_approved_has_tx",
+          "value": "\"payment_attempts\".\"status\" <> 'approved' or \"payment_attempts\".\"provider_transaction_id\" is not null"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.payments": {
+      "name": "payments",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "conjunto_id": {
+          "name": "conjunto_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "unit_id": {
+          "name": "unit_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attempt_id": {
+          "name": "attempt_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider": {
+          "name": "provider",
+          "type": "payment_provider",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_transaction_id": {
+          "name": "provider_transaction_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payment_method": {
+          "name": "payment_method",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "paid_at": {
+          "name": "paid_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "payments_conjunto_paid_idx": {
+          "name": "payments_conjunto_paid_idx",
+          "columns": [
+            {
+              "expression": "conjunto_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "paid_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "payments_unit_idx": {
+          "name": "payments_unit_idx",
+          "columns": [
+            {
+              "expression": "unit_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "payments_unit_fk": {
+          "name": "payments_unit_fk",
+          "tableFrom": "payments",
+          "tableTo": "units",
+          "columnsFrom": [
+            "conjunto_id",
+            "unit_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payments_attempt_fk": {
+          "name": "payments_attempt_fk",
+          "tableFrom": "payments",
+          "tableTo": "payment_attempts",
+          "columnsFrom": [
+            "conjunto_id",
+            "attempt_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "payments_attempt_id_unique": {
+          "name": "payments_attempt_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "attempt_id"
+          ]
+        },
+        "payments_provider_tx_unique": {
+          "name": "payments_provider_tx_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "provider",
+            "provider_transaction_id"
+          ]
+        },
+        "payments_conjunto_id_unique": {
+          "name": "payments_conjunto_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "conjunto_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "payments_amount_positive": {
+          "name": "payments_amount_positive",
+          "value": "\"payments\".\"amount\" > 0"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.receipts": {
+      "name": "receipts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "conjunto_id": {
+          "name": "conjunto_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payment_id": {
+          "name": "payment_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "number": {
+          "name": "number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issued_at": {
+          "name": "issued_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "receipts_payment_fk": {
+          "name": "receipts_payment_fk",
+          "tableFrom": "receipts",
+          "tableTo": "payments",
+          "columnsFrom": [
+            "conjunto_id",
+            "payment_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "receipts_payment_id_unique": {
+          "name": "receipts_payment_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "payment_id"
+          ]
+        },
+        "receipts_conjunto_number_unique": {
+          "name": "receipts_conjunto_number_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "conjunto_id",
+            "number"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "receipts_number_positive": {
+          "name": "receipts_number_positive",
+          "value": "\"receipts\".\"number\" > 0"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.residents": {
+      "name": "residents",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "conjunto_id": {
+          "name": "conjunto_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "auth_user_id": {
+          "name": "auth_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "full_name": {
+          "name": "full_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "document_hash": {
+          "name": "document_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "document_last4": {
+          "name": "document_last4",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "data_consent_at": {
+          "name": "data_consent_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "data_consent_version": {
+          "name": "data_consent_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "residents_conjunto_id_conjuntos_id_fk": {
+          "name": "residents_conjunto_id_conjuntos_id_fk",
+          "tableFrom": "residents",
+          "tableTo": "conjuntos",
+          "columnsFrom": [
+            "conjunto_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "residents_auth_user_id_users_id_fk": {
+          "name": "residents_auth_user_id_users_id_fk",
+          "tableFrom": "residents",
+          "tableTo": "users",
+          "schemaTo": "auth",
+          "columnsFrom": [
+            "auth_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "residents_auth_user_id_unique": {
+          "name": "residents_auth_user_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "auth_user_id"
+          ]
+        },
+        "residents_conjunto_document_unique": {
+          "name": "residents_conjunto_document_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "conjunto_id",
+            "document_hash"
+          ]
+        },
+        "residents_conjunto_id_unique": {
+          "name": "residents_conjunto_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "conjunto_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "residents_full_name_not_empty": {
+          "name": "residents_full_name_not_empty",
+          "value": "length(trim(\"residents\".\"full_name\")) > 0"
+        },
+        "residents_document_hash_format": {
+          "name": "residents_document_hash_format",
+          "value": "\"residents\".\"document_hash\" ~ '^[0-9a-f]{64}$'"
+        },
+        "residents_document_last4_format": {
+          "name": "residents_document_last4_format",
+          "value": "\"residents\".\"document_last4\" ~ '^[0-9]{4}$'"
+        },
+        "residents_phone_e164": {
+          "name": "residents_phone_e164",
+          "value": "\"residents\".\"phone\" ~ '^\\+[1-9][0-9]{7,14}$'"
+        },
+        "residents_consent_complete": {
+          "name": "residents_consent_complete",
+          "value": "(\"residents\".\"data_consent_at\" is null) = (\"residents\".\"data_consent_version\" is null)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.unit_residents": {
+      "name": "unit_residents",
+      "schema": "",
+      "columns": {
+        "conjunto_id": {
+          "name": "conjunto_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "unit_id": {
+          "name": "unit_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "resident_id": {
+          "name": "resident_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "relation": {
+          "name": "relation",
+          "type": "resident_relation",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "unit_residents_resident_idx": {
+          "name": "unit_residents_resident_idx",
+          "columns": [
+            {
+              "expression": "resident_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "unit_residents_unit_fk": {
+          "name": "unit_residents_unit_fk",
+          "tableFrom": "unit_residents",
+          "tableTo": "units",
+          "columnsFrom": [
+            "conjunto_id",
+            "unit_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "unit_residents_resident_fk": {
+          "name": "unit_residents_resident_fk",
+          "tableFrom": "unit_residents",
+          "tableTo": "residents",
+          "columnsFrom": [
+            "conjunto_id",
+            "resident_id"
+          ],
+          "columnsTo": [
+            "conjunto_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "unit_residents_unit_id_resident_id_pk": {
+          "name": "unit_residents_unit_id_resident_id_pk",
+          "columns": [
+            "unit_id",
+            "resident_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.units": {
+      "name": "units",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "conjunto_id": {
+          "name": "conjunto_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tower": {
+          "name": "tower",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "number": {
+          "name": "number",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "balance": {
+          "name": "balance",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "units_conjunto_idx": {
+          "name": "units_conjunto_idx",
+          "columns": [
+            {
+              "expression": "conjunto_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "units_conjunto_id_conjuntos_id_fk": {
+          "name": "units_conjunto_id_conjuntos_id_fk",
+          "tableFrom": "units",
+          "tableTo": "conjuntos",
+          "columnsFrom": [
+            "conjunto_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "units_conjunto_tower_number_unique": {
+          "name": "units_conjunto_tower_number_unique",
+          "nullsNotDistinct": true,
+          "columns": [
+            "conjunto_id",
+            "tower",
+            "number"
+          ]
+        },
+        "units_conjunto_id_unique": {
+          "name": "units_conjunto_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "conjunto_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "units_number_not_empty": {
+          "name": "units_number_not_empty",
+          "value": "length(trim(\"units\".\"number\")) > 0"
+        },
+        "units_tower_not_empty": {
+          "name": "units_tower_not_empty",
+          "value": "\"units\".\"tower\" is null or length(trim(\"units\".\"tower\")) > 0"
+        }
+      },
+      "isRLSEnabled": true
+    }
+  },
+  "enums": {
+    "public.audit_actor_type": {
+      "name": "audit_actor_type",
+      "schema": "public",
+      "values": [
+        "user",
+        "system"
+      ]
+    },
+    "public.otp_channel": {
+      "name": "otp_channel",
+      "schema": "public",
+      "values": [
+        "whatsapp",
+        "sms"
+      ]
+    },
+    "public.module_key": {
+      "name": "module_key",
+      "schema": "public",
+      "values": [
+        "payments",
+        "portfolio",
+        "reservations",
+        "pqr",
+        "announcements",
+        "gatehouse",
+        "assemblies",
+        "maintenance"
+      ]
+    },
+    "public.payment_attempt_status": {
+      "name": "payment_attempt_status",
+      "schema": "public",
+      "values": [
+        "pending",
+        "approved",
+        "declined",
+        "voided",
+        "error"
+      ]
+    },
+    "public.payment_provider": {
+      "name": "payment_provider",
+      "schema": "public",
+      "values": [
+        "wompi"
+      ]
+    },
+    "public.resident_relation": {
+      "name": "resident_relation",
+      "schema": "public",
+      "values": [
+        "owner",
+        "tenant"
+      ]
+    }
+  },
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

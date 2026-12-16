@@ -1,11 +1,15 @@
-import { Bell } from "lucide-react";
+import { Bell, LogOut } from "lucide-react";
 
+import { signOutAction } from "@/app/(auth)/ingresar/actions";
 import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
-import { getSession } from "@/server/session";
+import { requireResidentSession } from "@/server/auth/resident-session";
+
+// La sesión se lee en cada petición (cookies): no hay shell estático útil.
+export const instant = false;
 
 export default async function PortalLayout({ children }: LayoutProps<"/portal">) {
-  const session = await getSession("residente");
+  const session = await requireResidentSession();
 
   return (
     <AppShell
@@ -23,6 +27,11 @@ export default async function PortalLayout({ children }: LayoutProps<"/portal">)
             <span className="grid size-9 place-items-center rounded-full bg-mint font-serif font-semibold text-mint-ink">
               {session.userName.charAt(0)}
             </span>
+            <form action={signOutAction}>
+              <Button type="submit" variant="ghost" size="icon" aria-label="Cerrar sesión">
+                <LogOut className="size-5" />
+              </Button>
+            </form>
           </div>
         </>
       }

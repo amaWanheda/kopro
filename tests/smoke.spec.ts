@@ -7,13 +7,15 @@ test("la página de inicio carga y lleva al ingreso", async ({ page }) => {
   await expect(page).toHaveURL(/\/ingresar$/);
 });
 
-test("el ingreso valida la cédula y pide el código", async ({ page }) => {
+test("el ingreso pide cédula y apartamento juntos", async ({ page }) => {
   await page.goto("/ingresar");
-  await page.getByRole("button", { name: /Enviar código/ }).click();
-  await expect(page.getByText(/Escribe tu cédula/)).toBeVisible();
   await page.getByLabel("Número de cédula").fill("1020304050");
   await page.getByRole("button", { name: /Enviar código/ }).click();
-  await expect(page.getByLabel("Código de verificación")).toBeVisible();
+  await expect(page.getByText(/número del apartamento/)).toBeVisible();
+  await page.getByLabel("Número de cédula").fill("");
+  await page.getByLabel("Apartamento").fill("802");
+  await page.getByRole("button", { name: /Enviar código/ }).click();
+  await expect(page.getByText(/Escribe tu cédula/)).toBeVisible();
 });
 
 test("el panel muestra los pagos con formato COP", async ({ page }) => {
@@ -27,8 +29,7 @@ test("un módulo no contratado se ve bloqueado", async ({ page }) => {
   await expect(page.getByText("Disponible en el plan completo")).toBeVisible();
 });
 
-test("el portal muestra el saldo del residente", async ({ page }) => {
+test("el portal sin sesión lleva al ingreso", async ({ page }) => {
   await page.goto("/portal");
-  await expect(page.getByText("Saldo a pagar")).toBeVisible();
-  await expect(page.getByRole("link", { name: /Pagar con PSE/ })).toBeVisible();
+  await expect(page).toHaveURL(/\/ingresar$/);
 });

@@ -8,12 +8,15 @@ import { formatDate } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
 import { demoResident } from "@/server/demo-data";
 import { assertModuleEnabled } from "@/server/modules";
-import { getSession } from "@/server/session";
+import { requireResidentSession } from "@/server/auth/resident-session";
+
+// La sesión se lee en cada petición (cookies): no hay shell estático útil.
+export const instant = false;
 
 export const metadata = { title: "Mis pagos" };
 
 export default async function PortalPaymentsPage() {
-  const session = await getSession("residente");
+  const session = await requireResidentSession();
   assertModuleEnabled(session, "payments");
 
   return (

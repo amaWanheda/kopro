@@ -6,12 +6,15 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatCOP } from "@/lib/money";
 import { demoResident } from "@/server/demo-data";
 import { assertModuleEnabled } from "@/server/modules";
-import { getSession } from "@/server/session";
+import { requireResidentSession } from "@/server/auth/resident-session";
+
+// La sesión se lee en cada petición (cookies): no hay shell estático útil.
+export const instant = false;
 
 export const metadata = { title: "Pagar" };
 
 export default async function PortalPayPage() {
-  const session = await getSession("residente");
+  const session = await requireResidentSession();
   assertModuleEnabled(session, "payments");
 
   const charges = demoResident.charges;

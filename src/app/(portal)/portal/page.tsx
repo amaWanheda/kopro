@@ -7,12 +7,15 @@ import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/componen
 import { formatDate } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
 import { demoResident } from "@/server/demo-data";
-import { getSession } from "@/server/session";
+import { requireResidentSession } from "@/server/auth/resident-session";
+
+// La sesión se lee en cada petición (cookies): no hay shell estático útil.
+export const instant = false;
 
 export const metadata = { title: "Inicio" };
 
 export default async function PortalHomePage() {
-  const session = await getSession("residente");
+  const session = await requireResidentSession();
   const r = demoResident;
   const balance = r.charges.reduce((sum, c) => sum + c.amount, 0);
 
@@ -21,7 +24,7 @@ export default async function PortalHomePage() {
       <div className="flex min-w-0 flex-col gap-6 lg:col-span-3">
         <div>
           <p className="text-muted-foreground">Hola, {session.userName} 👋</p>
-          <h1 className="text-3xl font-medium md:text-4xl">{r.unit}</h1>
+          <h1 className="text-3xl font-medium md:text-4xl">{session.unitLabel}</h1>
         </div>
 
         <section className="relative overflow-hidden rounded-[1.75rem] bg-gradient-to-br from-lavender via-sky to-mint p-6 md:p-8">
