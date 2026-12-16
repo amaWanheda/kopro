@@ -1,0 +1,108 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Paleta Kopro: pasteles suaves sobre un fondo cálido.
+ * Cambia aquí los colores y se actualiza toda la interfaz.
+ */
+:root {
+  --radius: 1rem;
+
+  --background: oklch(0.985 0.006 300);
+  --foreground: oklch(0.27 0.035 285);
+  --card: oklch(1 0 0);
+  --card-foreground: var(--foreground);
+  --popover: oklch(1 0 0);
+  --popover-foreground: var(--foreground);
+
+  /* Lavanda profunda para acciones principales (contraste AA con blanco) */
+  --primary: oklch(0.52 0.14 290);
+  --primary-foreground: oklch(0.99 0.005 290);
+  --secondary: oklch(0.95 0.03 290);
+  --secondary-foreground: oklch(0.35 0.08 290);
+  --muted: oklch(0.96 0.01 290);
+  --muted-foreground: oklch(0.52 0.03 285);
+  --accent: oklch(0.95 0.035 170);
+  --accent-foreground: oklch(0.35 0.07 170);
+  --destructive: oklch(0.6 0.19 20);
+  --border: oklch(0.92 0.015 290);
+  --input: oklch(0.9 0.02 290);
+  --ring: oklch(0.7 0.11 290);
+
+  /* Pasteles de apoyo para tarjetas, íconos y estados */
+  --lavender: oklch(0.94 0.04 295);
+  --lavender-ink: oklch(0.42 0.12 295);
+  --mint: oklch(0.95 0.05 165);
+  --mint-ink: oklch(0.42 0.09 165);
+  --peach: oklch(0.94 0.045 50);
+  --peach-ink: oklch(0.48 0.11 45);
+  --sky: oklch(0.94 0.04 235);
+  --sky-ink: oklch(0.43 0.1 240);
+  --butter: oklch(0.96 0.06 95);
+  --butter-ink: oklch(0.47 0.09 80);
+  --rose: oklch(0.94 0.04 10);
+  --rose-ink: oklch(0.5 0.13 10);
+
+  --sidebar: oklch(0.975 0.012 295);
+}
+
+@theme inline {
+  --font-sans: var(--font-jakarta);
+  --font-serif: var(--font-fraunces);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+
+  --color-lavender: var(--lavender);
+  --color-lavender-ink: var(--lavender-ink);
+  --color-mint: var(--mint);
+  --color-mint-ink: var(--mint-ink);
+  --color-peach: var(--peach);
+  --color-peach-ink: var(--peach-ink);
+  --color-sky: var(--sky);
+  --color-sky-ink: var(--sky-ink);
+  --color-butter: var(--butter);
+  --color-butter-ink: var(--butter-ink);
+  --color-rose: var(--rose);
+  --color-rose-ink: var(--rose-ink);
+
+  --radius-sm: calc(var(--radius) - 6px);
+  --radius-md: calc(var(--radius) - 4px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+    -webkit-tap-highlight-color: transparent;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-serif tracking-tight;
+  }
+}
