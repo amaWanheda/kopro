@@ -74,3 +74,7 @@ Cada conjunto tiene módulos activables. Lo no contratado se muestra bloqueado (
 - En un bug: primero escribe una prueba que lo reproduzca, luego corrígelo desde la causa raíz.
 - Si falta una regla de negocio que involucre dinero, pregunta antes de suponer.
 - No inventes APIs ni opciones de librerías: revisa la documentación o el código existente.
+
+## Git
+
+- Todos los cambios se hacen en local. Claude no hace commits, no crea ramas, no hace push ni merge: de eso se encarga Juan.
