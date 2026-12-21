@@ -1,271 +1,126 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import {
-  columnFilteringFeature,
-  createColumnHelper,
-  createFilteredRowModel,
-  createPaginatedRowModel,
-  createSortedRowModel,
-  filterFn_includesString,
-  globalFilteringFeature,
-  rowPaginationFeature,
-  rowSortingFeature,
-  sortFn_alphanumeric,
-  tableFeatures,
-  useTable,
-} from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import Link from "next/link";
+import { useMemo } from "react";
 
-import { Button } from "@/components/ui/button";
+import { serverColumns, ServerTable } from "@/components/admin/server-table";
+import { useUrlFilters } from "@/components/admin/use-url-filters";
 import { Input } from "@/components/ui/input";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { NativeSelect } from "@/components/ui/native-select";
+import { PAYMENT_RECORD_STATUS_LABELS, PAYMENT_RECORD_STATUSES } from "@/config/payments";
 import { formatDate } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
-import { cn } from "@/lib/utils";
+import type { PaymentRecord } from "@/server/payments/records";
 
-import {
-  PaymentStatusBadge,
-  paymentStatusLabels,
-  type PaymentStatus,
-} from "./payment-status-badge";
+import { PaymentStatusBadge } from "./payment-status-badge";
 
-export type PaymentTableRow = {
-  id: string;
-  reference: string;
-  unit: string;
-  resident: string;
-  /** Entero en COP. */
-  amount: number;
-  bank: string;
-  status: PaymentStatus;
-  paidAt: string;
-};
+const helper = serverColumns<PaymentRecord>();
 
-const features = tableFeatures({
-  columnFilteringFeature,
-  globalFilteringFeature,
-  rowSortingFeature,
-  rowPaginationFeature,
-  filteredRowModel: createFilteredRowModel(),
-  sortedRowModel: createSortedRowModel(),
-  paginatedRowModel: createPaginatedRowModel(),
-  filterFns: { includesString: filterFn_includesString },
-  sortFns: { alphanumeric: sortFn_alphanumeric },
-});
+const money = (value: number) => <span className="tabular-nums">{formatCOP(value)}</span>;
 
-const helper = createColumnHelper<typeof features, PaymentTableRow>();
+/** Pagos del proyecto, paginados en el servidor; filtros en la URL (fechas de Bogotá). */
+export function PaymentsTable({
+  rows,
+  total,
+  page,
+  blocks,
+}: {
+  rows: PaymentRecord[];
+  total: number;
+  page: number;
+  blocks: string[];
+}) {
+  const { params, pending, set, setLater } = useUrlFilters();
 
-const columns = helper.columns([
-  helper.accessor("reference", {
-    header: "Referencia",
-    cell: (info) => <span className="font-mono text-xs">{info.getValue()}</span>,
-  }),
-  helper.accessor("unit", {
-    header: "Unidad",
-    cell: (info) => <span className="font-semibold">{info.getValue()}</span>,
-  }),
-  helper.accessor("resident", { header: "Residente" }),
-  helper.accessor("bank", { header: "Banco" }),
-  helper.accessor("paidAt", {
-    header: "Fecha",
-    enableGlobalFilter: false,
-    cell: (info) => formatDate(new Date(info.getValue())),
-  }),
-  helper.accessor("amount", {
-    header: "Valor",
-    enableGlobalFilter: false,
-    cell: (info) => <span className="font-semibold">{formatCOP(info.getValue())}</span>,
-  }),
-  helper.accessor("status", {
-    header: "Estado",
-    enableGlobalFilter: false,
-    cell: (info) => <PaymentStatusBadge status={info.getValue()} />,
-  }),
-]);
-
-const STATUS_FILTERS: { value: PaymentStatus | "todos"; label: string }[] = [
-  { value: "todos", label: "Todos" },
-  { value: "aprobado", label: paymentStatusLabels.aprobado },
-  { value: "pendiente", label: paymentStatusLabels.pendiente },
-  { value: "rechazado", label: paymentStatusLabels.rechazado },
-];
-
-export function PaymentsTable({ data }: { data: PaymentTableRow[] }) {
-  const [status, setStatus] = useState<PaymentStatus | "todos">("todos");
-  const [search, setSearch] = useState("");
-
-  const rows = useMemo(
-    () => (status === "todos" ? data : data.filter((p) => p.status === status)),
-    [data, status],
+  const columns = useMemo(
+    () =>
+      helper.columns([
+        helper.accessor("date", { header: "Fecha", cell: (i) => formatDate(i.getValue()) }),
+        helper.accessor("blockNumber", { header: "Manzana" }),
+        helper.accessor("lotNumber", { header: "Lote" }),
+        helper.accessor("residentName", { header: "Residente" }),
+        helper.accessor("reference", {
+          header: "Referencia",
+          cell: (i) => (
+            <Link href={`/admin/pagos/${i.row.original.id}`} className="font-mono text-xs underline-offset-2 hover:underline">
+              {i.getValue()}
+            </Link>
+          ),
+        }),
+        helper.accessor("amount", { header: "Monto", cell: (i) => <span className="font-semibold">{money(i.getValue())}</span> }),
+        helper.accessor("capital", { header: "Capital", cell: (i) => money(i.getValue()) }),
+        helper.accessor("interest", { header: "Intereses", cell: (i) => money(i.getValue()) }),
+        helper.accessor("credit", { header: "Saldo a favor", cell: (i) => money(i.getValue()) }),
+        helper.accessor("receiptNumber", { header: "Comprobante", cell: (i) => i.getValue() ?? "—" }),
+        helper.accessor("status", { header: "Estado", cell: (i) => <PaymentStatusBadge status={i.getValue()} /> }),
+      ]),
+    [],
   );
-
-  const table = useTable({
-    features,
-    columns,
-    data: rows,
-    state: { globalFilter: search },
-    onGlobalFilterChange: (updater) =>
-      setSearch((prev) => {
-        const next = typeof updater === "function" ? updater(prev) : updater;
-        return typeof next === "string" ? next : "";
-      }),
-    globalFilterFn: "includesString",
-    initialState: {
-      pagination: { pageIndex: 0, pageSize: 10 },
-      sorting: [{ id: "paidAt", desc: true }],
-    },
-  });
-
-  const filtered = table.getFilteredRowModel().rows;
-  const approvedTotal = filtered.reduce(
-    (sum, r) => (r.original.status === "aprobado" ? sum + r.original.amount : sum),
-    0,
-  );
-  const pageRows = table.getRowModel().rows;
-  const { pageIndex } = table.state.pagination;
-  const pageCount = Math.max(table.getPageCount(), 1);
 
   return (
-    <div className="rounded-2xl border bg-card">
-      <div className="flex flex-col gap-3 border-b p-4 md:flex-row md:items-center md:justify-between">
-        <div className="relative md:w-80">
-          <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
+    <ServerTable
+      columns={columns}
+      rows={rows}
+      total={total}
+      page={page}
+      pending={pending}
+      onPageChange={(next) => set("page", String(next))}
+      emptyMessage="No hay pagos con esos filtros."
+      toolbar={
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           <Input
-            value={search}
-            onChange={(e) => table.setGlobalFilter(e.target.value)}
-            placeholder="Buscar por unidad, referencia o banco"
-            className="pl-10"
-            aria-label="Buscar pagos"
+            type="search"
+            aria-label="Buscar por lote o referencia"
+            placeholder="Lote (12 o 4-12) o referencia"
+            defaultValue={params.get("q") ?? ""}
+            onChange={(e) => setLater("q", e.target.value)}
+            className="col-span-2 lg:col-span-1"
           />
-        </div>
-        <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1" role="group" aria-label="Filtrar por estado">
-          {STATUS_FILTERS.map((f) => (
-            <button
-              key={f.value}
-              type="button"
-              onClick={() => setStatus(f.value)}
-              aria-pressed={status === f.value}
-              className={cn(
-                "cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors",
-                status === f.value
-                  ? "border-transparent bg-primary text-primary-foreground"
-                  : "bg-card text-muted-foreground hover:bg-muted",
-              )}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Escritorio: tabla */}
-      <div className="hidden md:block">
-        <Table>
-          <TableHeader>
-            {table.getHeaderGroups().map((group) => (
-              <TableRow key={group.id} className="hover:bg-transparent">
-                {group.headers.map((header) => {
-                  const sorted = header.column.getIsSorted();
-                  return (
-                    <TableHead key={header.id} className="first:pl-5 last:pr-5">
-                      {header.isPlaceholder ? null : (
-                        <button
-                          type="button"
-                          onClick={header.column.getToggleSortingHandler()}
-                          className="inline-flex cursor-pointer items-center gap-1 uppercase hover:text-foreground"
-                        >
-                          <table.FlexRender header={header} />
-                          {sorted === "asc" ? (
-                            <ArrowUp className="size-3" />
-                          ) : sorted === "desc" ? (
-                            <ArrowDown className="size-3" />
-                          ) : (
-                            <ArrowUpDown className="size-3 opacity-40" />
-                          )}
-                        </button>
-                      )}
-                    </TableHead>
-                  );
-                })}
-              </TableRow>
+          <Input
+            type="date"
+            aria-label="Desde"
+            value={params.get("from") ?? ""}
+            onChange={(e) => set("from", e.target.value)}
+          />
+          <Input type="date" aria-label="Hasta" value={params.get("to") ?? ""} onChange={(e) => set("to", e.target.value)} />
+          <NativeSelect aria-label="Filtrar por estado" value={params.get("status") ?? ""} onChange={(e) => set("status", e.target.value)}>
+            <option value="">Todo estado</option>
+            {PAYMENT_RECORD_STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {PAYMENT_RECORD_STATUS_LABELS[s]}
+              </option>
             ))}
-          </TableHeader>
-          <TableBody>
-            {pageRows.map((row) => (
-              <TableRow key={row.id}>
-                {row.getAllCells().map((cell) => (
-                  <TableCell key={cell.id} className="first:pl-5 last:pr-5">
-                    <table.FlexRender cell={cell} />
-                  </TableCell>
-                ))}
-              </TableRow>
+          </NativeSelect>
+          <NativeSelect aria-label="Filtrar por manzana" value={params.get("block") ?? ""} onChange={(e) => set("block", e.target.value)}>
+            <option value="">Todas las manzanas</option>
+            {blocks.map((b) => (
+              <option key={b} value={b}>
+                Manzana {b}
+              </option>
             ))}
-          </TableBody>
-        </Table>
-      </div>
-
-      {/* Móvil: tarjetas */}
-      <ul className="divide-y md:hidden">
-        {pageRows.map(({ original: p }) => (
-          <li key={p.id} className="flex items-center gap-3 px-4 py-3">
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-semibold">{p.unit}</p>
-              <p className="truncate text-xs text-muted-foreground">
-                {p.reference} · {p.bank}
-              </p>
-              <p className="text-xs text-muted-foreground">{formatDate(new Date(p.paidAt))}</p>
-            </div>
-            <div className="flex flex-col items-end gap-1">
-              <span className="text-sm font-semibold">{formatCOP(p.amount)}</span>
-              <PaymentStatusBadge status={p.status} />
-            </div>
-          </li>
-        ))}
-      </ul>
-
-      {pageRows.length === 0 ? (
-        <p className="px-5 py-12 text-center text-sm text-muted-foreground">
-          No encontramos pagos con esos filtros.
-        </p>
-      ) : null}
-
-      <div className="flex flex-col gap-3 border-t p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-muted-foreground">
-          {filtered.length} pagos · Aprobados:{" "}
-          <span className="font-semibold text-foreground">{formatCOP(approvedTotal)}</span>
-        </p>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={() => table.previousPage()}
-            disabled={!table.getCanPreviousPage()}
-            aria-label="Página anterior"
-          >
-            <ChevronLeft />
-          </Button>
-          <span className="min-w-24 text-center text-muted-foreground">
-            Página {pageIndex + 1} de {pageCount}
-          </span>
-          <Button
-            variant="outline"
-            size="icon"
-            onClick={() => table.nextPage()}
-            disabled={!table.getCanNextPage()}
-            aria-label="Página siguiente"
-          >
-            <ChevronRight />
-          </Button>
+          </NativeSelect>
         </div>
-      </div>
-    </div>
+      }
+      renderCard={(p) => (
+        <Link href={`/admin/pagos/${p.id}`} className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="font-semibold">
+              Manzana {p.blockNumber} · Lote {p.lotNumber}
+            </p>
+            <p className="truncate text-sm text-muted-foreground">
+              {p.residentName} · {p.reference}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {formatDate(p.date)}
+              {p.receiptNumber === null ? "" : ` · Comprobante n.º ${p.receiptNumber}`}
+            </p>
+          </div>
+          <div className="flex flex-col items-end gap-1">
+            <span className="font-semibold">{formatCOP(p.amount)}</span>
+            <PaymentStatusBadge status={p.status} />
+          </div>
+        </Link>
+      )}
+    />
   );
 }

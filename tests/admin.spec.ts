@@ -1,0 +1,280 @@
+import { expect, test, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { readSheet } from "read-excel-file/node";
+
+import { BACKEND_URL } from "./support/env";
+
+const PASSWORD = "clave-de-prueba";
+
+/** Crea un proyecto y un usuario propios de la prueba, e ingresa al panel. */
+async function signIn(page: Page, role: string, project: string | null) {
+  const email = `${randomUUID()}@demo.test`;
+  const seeded = await page.request.post(`${BACKEND_URL}/seed`, {
+    data: { role, project, email, password: PASSWORD },
+  });
+  expect(seeded.ok()).toBe(true);
+  await page.goto("/admin/ingresar");
+  await page.getByLabel("Correo").fill(email);
+  await page.getByLabel("Contraseña").fill(PASSWORD);
+  await page.getByRole("button", { name: "Ingresar" }).click();
+}
+
+const CSV = `Manzana;Lote;Área m²;Ubicación;Estado
+1;1;120,5;esquinero;vendido
+1;2;98;medianero;disponible
+1;2;98;medianero;disponible
+1;3;;medianero;disponible
+1;4;100;central;disponible
+2;1;1250,25;Esquinero;Disponible
+`;
+
+async function importLots(page: Page) {
+  await page.goto("/admin/lotes/importar");
+  await page
+    .getByLabel("Archivo de Excel (.xlsx) o CSV")
+    .setInputFiles({ name: "lotes.csv", mimeType: "text/csv", buffer: Buffer.from(CSV) });
+  await page.getByRole("button", { name: "Revisar archivo" }).click();
+  await expect(page.getByText("3 filas válidas de 6")).toBeVisible();
+}
+
+test("el admin entra, importa lotes y ve los totales en Inicio", async ({ page }) => {
+  await signIn(page, "admin", "Proyecto de prueba");
+  const totals = page.getByRole("region", { name: "Totales del proyecto" });
+  await expect(totals).toContainText("Lotes disponibles0");
+  await expect(page.getByRole("contentinfo")).toContainText("Todos los derechos reservados.");
+
+  // Con sesión, la portada lleva al panel.
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/admin$/);
+
+  await importLots(page);
+  const errors = page.getByRole("region", { name: "Errores del archivo" });
+  await expect(errors.getByRole("listitem")).toHaveCount(3);
+  await expect(errors).toContainText("Fila 4La manzana 1, lote 2 está repetida");
+  await expect(errors).toContainText("Fila 5Falta el área.");
+  await expect(errors).toContainText("Fila 6La ubicación debe ser esquinero o medianero.");
+  await page.getByRole("button", { name: "Importar 3 lotes" }).click();
+  await expect(page.getByText("3 lotes importados")).toBeVisible();
+
+  await page.getByRole("link", { name: "Inicio", exact: true }).filter({ visible: true }).click();
+  await expect(totals).toContainText("Lotes disponibles2");
+  await expect(totals).toContainText("Lotes vendidos1");
+  await expect(totals).toContainText("1.468,75 m²");
+});
+
+test("el admin filtra y edita lotes, y registra un residente con la cédula enmascarada", async ({
+  page,
+}) => {
+  await signIn(page, "admin", "Proyecto de prueba");
+  await expect(page).toHaveURL(/\/admin$/);
+  await importLots(page);
+  await page.getByRole("button", { name: "Importar 3 lotes" }).click();
+  await page.getByRole("link", { name: "Ver lotes" }).click();
+  await expect(page.getByText("3 resultados")).toBeVisible();
+  await page.getByLabel("Filtrar por estado").selectOption("sold");
+  await expect(page.getByText("1 resultado")).toBeVisible();
+  const href = await page.getByRole("link", { name: "Exportar a Excel" }).getAttribute("href");
+  const exported = await page.request.get(href ?? "");
+  expect(await readSheet(await exported.body())).toEqual([
+    ["Manzana", "Lote", "Área m²", "Ubicación", "Estado", "Residente"],
+    ["1", "1", 120.5, "Esquinero", "Vendido", "Sin asignar"],
+  ]);
+  await page.getByLabel("Filtrar por estado").selectOption("");
+  await page.getByLabel("Buscar lote").fill("2-1");
+  await expect(page).toHaveURL(/q=2-1/);
+  await page
+    .getByRole("button", { name: "Editar manzana 2, lote 1" })
+    .filter({ visible: true })
+    .click();
+  await page.getByLabel("Área en m²").fill("1.250");
+  await page.getByRole("button", { name: "Guardar" }).click();
+  await expect(page.locator("p[role=alert]")).toContainText("sin puntos de miles");
+  await page.getByLabel("Área en m²").fill("1300");
+  await page.getByRole("button", { name: "Guardar" }).click();
+  await expect(page.getByText("1.300 m²").filter({ visible: true })).toBeVisible();
+
+  await page.goto("/admin/residentes");
+  await page.getByRole("button", { name: "Crear residente" }).click();
+  await page.getByLabel("Nombre completo").fill("Laura Gómez");
+  await page.getByLabel("Cédula").fill("1020304050");
+  // El selector solo ofrece lotes disponibles y sin residente: la 1-1 está vendida.
+  await page.getByRole("combobox", { name: "Lote 1", exact: true }).click();
+  const lotOptions = page.getByRole("listbox").getByRole("option");
+  await expect(lotOptions).toHaveText(["Manzana 1 · Lote 2", "Manzana 2 · Lote 1"]);
+  await page.getByPlaceholder("Buscar: 4-12, manzana 4…").fill("2-1");
+  await expect(lotOptions).toHaveCount(1);
+  await lotOptions.getByText("Manzana 2 · Lote 1").click();
+  await page.getByRole("button", { name: "Guardar" }).click();
+  await expect(page.locator("p[role=alert]")).toContainText("autorización de datos");
+  await page.getByLabel("Fecha").fill("2026-12-01");
+  await page.getByLabel("Medio").selectOption("paper");
+  await page.getByRole("button", { name: "Guardar" }).click();
+  await expect(page.getByText("Laura Gómez").filter({ visible: true })).toBeVisible();
+  await expect(page.locator("body")).not.toContainText("1020304050");
+  await page.getByLabel("Buscar residente").fill("1020304050");
+  await expect(page).toHaveURL(/q=4050$/);
+
+  // La 2-1 quedó vendida y ya no se ofrece a otro residente.
+  await page.getByRole("button", { name: "Crear residente" }).click();
+  await page.getByRole("combobox", { name: "Lote 1", exact: true }).click();
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["Manzana 1 · Lote 2"]);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.goto("/admin/lotes?q=2-1");
+  await expect(page.getByText("Vendido").filter({ visible: true })).toBeVisible();
+});
+
+const RESIDENTS_WITH_ERRORS = `nombre;cédula;teléfono;correo;manzana;lote
+María Gómez;1020304050;3001234567;maria@correo.co;1;2
+María Gómez;1020304050;3001234567;maria@correo.co;2;1
+Pedro Ruiz;79000111;;;1;1
+Ana Ruiz;52000222;;;1;2
+Luis Díaz;80000333;;;9;9
+;81000444;;;1;3
+`;
+const RESIDENTS = RESIDENTS_WITH_ERRORS.split("\n").slice(0, 3).join("\n");
+
+test("el admin importa residentes: ve los errores, descarga la plantilla e importa sin errores", async ({
+  page,
+}) => {
+  await signIn(page, "admin", "Proyecto de prueba");
+  await expect(page).toHaveURL(/\/admin$/);
+  await importLots(page);
+  await page.getByRole("button", { name: "Importar 3 lotes" }).click();
+  await expect(page.getByText("3 lotes importados")).toBeVisible();
+
+  await page.goto("/admin/residentes");
+  await page.getByRole("link", { name: "Importar" }).click();
+  await expect(page).toHaveURL(/\/admin\/residentes\/importar$/);
+  const template = await page.request.get("/admin/residentes/plantilla");
+  expect(await readSheet(await template.body())).toEqual([
+    ["Nombre", "Cédula", "Teléfono", "Correo", "Manzana", "Lote", "cuota_mes_actual"],
+  ]);
+
+  const file = page.getByLabel("Archivo de Excel (.xlsx) o CSV");
+  await file.setInputFiles({
+    name: "residentes.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(RESIDENTS_WITH_ERRORS),
+  });
+  await page.getByRole("button", { name: "Revisar archivo" }).click();
+  const errors = page.getByRole("region", { name: "Errores del archivo" });
+  await expect(errors.getByRole("listitem")).toHaveCount(4);
+  await expect(errors).toContainText("Fila 4La manzana 1, lote 1 está vendido y no tiene residente.");
+  await expect(errors).toContainText("Fila 5La manzana 1, lote 2 está repetido: ya aparece en la fila 2.");
+  await expect(errors).toContainText("Fila 6La manzana 9, lote 9 no existe en el proyecto.");
+  await expect(errors).toContainText("Fila 7Escribe el nombre completo.");
+  await expect(page.getByRole("button", { name: "Importar 1 residente" })).toBeDisabled();
+
+  await file.setInputFiles({ name: "residentes.csv", mimeType: "text/csv", buffer: Buffer.from(RESIDENTS) });
+  await page.getByRole("button", { name: "Revisar archivo" }).click();
+  await expect(page.getByText("2 filas: 1 residente con 2 lotes")).toBeVisible();
+  const preview = page.getByRole("region", { name: "Vista previa" });
+  await expect(preview).toContainText("4050");
+  await expect(preview).not.toContainText("1020304050");
+  await page.getByRole("button", { name: "Importar 1 residente" }).click();
+  await expect(page.getByText("1 residente importado con 2 lotes")).toBeVisible();
+
+  await page.getByRole("link", { name: "Ver residentes" }).click();
+  await expect(page.getByText("María Gómez").filter({ visible: true })).toBeVisible();
+  await expect(page.getByText("Pendiente").filter({ visible: true })).toBeVisible();
+  await page.goto("/admin/lotes?status=sold");
+  await expect(page.getByText("3 resultados")).toBeVisible();
+});
+
+test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven bloqueadas", async ({ page }) => {
+  const name = `Proyecto ${randomUUID().slice(0, 8)}`;
+  await signIn(page, "superadmin", null);
+  await expect(page).toHaveURL(/\/admin\/proyectos$/);
+  await page.getByRole("button", { name: "Crear proyecto" }).click();
+  await page.getByLabel("Nombre").fill(name);
+  await page.getByLabel("NIT").fill(String(Math.floor(Math.random() * 1e14) + 1e14));
+  await page.getByRole("button", { name: "Guardar" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: name })).toContainText("Activo");
+
+  await page.getByLabel("Proyecto activo").selectOption({ label: name });
+  await expect(page.getByText(`Así va ${name}.`)).toBeVisible();
+
+  await page.goto("/admin/secciones");
+  const main = page.getByRole("main");
+  const pqr = main.getByRole("listitem").filter({ hasText: "PQR" });
+  await expect(pqr).toContainText("Próximamente");
+  await expect(pqr.getByRole("link")).toHaveCount(0);
+  await expect(main.getByRole("link", { name: /Pagos en línea/ })).toBeVisible();
+  await page.goto("/admin/secciones/pqr");
+  await expect(page.getByRole("main")).toContainText("Próximamente");
+  await page.goto("/admin/secciones/cuotas");
+  await expect(page).toHaveURL(/\/admin\/cuotas$/);
+  await page.goto("/admin/pagos");
+  await expect(page).toHaveURL(/\/admin\/pagos$/);
+});
+
+test("el admin crea un usuario y lo desactiva", async ({ page }) => {
+  await signIn(page, "admin", "Proyecto de prueba");
+  await expect(page).toHaveURL(/\/admin$/);
+  await page.goto("/admin/usuarios");
+  await page.getByRole("button", { name: "Crear usuario" }).click();
+  await page.getByLabel("Nombre").fill("Nora");
+  await page.getByLabel("Correo").fill(`${randomUUID()}@demo.test`);
+  await page.getByLabel("Rol").selectOption("contador");
+  await page.getByLabel("Contraseña inicial").fill(PASSWORD);
+  await page.getByRole("button", { name: "Guardar" }).click();
+  const nora = page.getByRole("listitem").filter({ hasText: "Nora" });
+  await expect(nora).toContainText("Contaduría");
+  await page.getByRole("button", { name: "Editar a Nora" }).click();
+  await page.getByLabel("Estado").selectOption("false");
+  await page.getByRole("button", { name: "Guardar" }).click();
+  await expect(nora).toContainText("Inactivo");
+});
+
+for (const [role, exportStatus] of [["contador", 200], ["consejo", 403]] as const) {
+  test(`${role} solo lee y la exportación responde ${exportStatus}`, async ({ page }) => {
+    await signIn(page, role, "Proyecto de prueba");
+    await expect(page).toHaveURL(/\/admin$/);
+    await page.goto("/admin/lotes");
+    await expect(page.getByRole("heading", { name: "Lotes" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Crear lote" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Exportar a Excel" })).toHaveCount(
+      exportStatus === 200 ? 1 : 0,
+    );
+    expect((await page.request.get("/admin/lotes/exportar")).status()).toBe(exportStatus);
+    await page.goto("/admin/proyectos");
+    await expect(page).toHaveURL(/\/admin$/);
+  });
+}
+
+test("el admin edita la tasa de mora y registra el IBC; el consejo solo lo ve", async ({ page, browser }) => {
+  await signIn(page, "admin", `Proyecto ${randomUUID()}`);
+  await expect(page).toHaveURL(/\/admin$/);
+  await page.goto("/admin/mora");
+  await expect(page.getByTestId("late-rate")).toHaveText("Sin registrar");
+
+  await page.getByRole("button", { name: "Editar" }).click();
+  const settings = page.getByRole("dialog");
+  await settings.getByLabel("Tasa de mora (% efectivo anual)").fill("24,5");
+  await settings.getByLabel("Abono mínimo en línea (pesos)").fill("50.000");
+  await settings.getByRole("button", { name: "Guardar" }).click();
+  await expect(settings).toBeHidden();
+  await expect(page.getByTestId("late-rate")).toHaveText("24,5 % EA");
+  await expect(page.getByText("$50.000")).toBeVisible();
+
+  // Un mes viejo, para no tocar el IBC que usan las pruebas del portal (la tabla es nacional).
+  await page.getByRole("button", { name: "Registrar IBC" }).click();
+  const ibc = page.getByRole("dialog");
+  await ibc.getByLabel("Mes").fill("2019-05");
+  await ibc.getByLabel("IBC (% efectivo anual)").fill("19,34");
+  await ibc.getByRole("button", { name: "Guardar" }).click();
+  await expect(ibc).toBeHidden();
+  const row = page.getByRole("row", { name: /Mayo de 2019/ });
+  await expect(row).toContainText("19,34 %");
+  await expect(row).toContainText("29,01 %");
+
+  const other = await browser.newPage();
+  await signIn(other, "consejo", `Proyecto ${randomUUID()}`);
+  await expect(other).toHaveURL(/\/admin$/);
+  await other.goto("/admin/mora");
+  await expect(other.getByRole("row", { name: /Mayo de 2019/ })).toBeVisible();
+  await expect(other.getByRole("button", { name: "Editar" })).toHaveCount(0);
+  await expect(other.getByRole("button", { name: "Registrar IBC" })).toHaveCount(0);
+  await other.close();
+});

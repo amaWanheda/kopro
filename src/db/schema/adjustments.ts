@@ -4,56 +4,106 @@ import {
   check,
   foreignKey,
   index,
+  pgEnum,
   pgTable,
   text,
   timestamp,
+  unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUsers } from "drizzle-orm/supabase";
 
-import { fees } from "./fees";
+import { feeMonths, fees } from "./fees";
 import { payments } from "./payments";
-import { units } from "./units";
+import { lots } from "./lots";
 
 /**
- * Ajuste al saldo de una unidad: la única forma de corregir cuotas o pagos.
+ * `manual`: corrección de la administración. `payment_reversal`: reversión de
+ * un pago que la pasarela anuló después de aprobarlo.
+ */
+export const adjustmentKind = pgEnum("adjustment_kind", ["manual", "payment_reversal"]);
+
+/**
+ * Ajuste al saldo de un lote: la única forma de corregir cuotas o pagos.
  * Positivo aumenta la deuda; negativo la disminuye. Inmutable.
+ *
+ * Una reversión (`payment_reversal`) deshace por completo el pago enlazado:
+ * el saldo se calcula como si ese pago y su saldo a favor no existieran. Guarda
+ * cuánto revierte de mora, capital y saldo a favor; el pago no se toca.
  */
 export const adjustments = pgTable(
   "adjustments",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    conjuntoId: uuid("conjunto_id").notNull(),
-    unitId: uuid("unit_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    lotId: uuid("lot_id").notNull(),
+    kind: adjustmentKind("kind").notNull().default("manual"),
     amount: bigint("amount", { mode: "number" }).notNull(),
     reason: text("reason").notNull(),
     /** Cuota que corrige, si aplica. */
     feeId: uuid("fee_id"),
     /** Pago que corrige, si aplica. */
     paymentId: uuid("payment_id"),
-    createdBy: uuid("created_by")
-      .notNull()
-      .references(() => authUsers.id),
+    /**
+     * Cambio del valor del mes (`fee_months`) que lo originó: la diferencia de la
+     * cuota del lote. Null en los demás ajustes.
+     */
+    feeMonthId: uuid("fee_month_id"),
+    /** Mora, capital y saldo a favor que revierte (solo en `payment_reversal`). */
+    reversedInterest: bigint("reversed_interest", { mode: "number" }),
+    reversedCapital: bigint("reversed_capital", { mode: "number" }),
+    reversedCredit: bigint("reversed_credit", { mode: "number" }),
+    /** Null solo en las reversiones que registra el sistema (webhook). */
+    createdBy: uuid("created_by").references(() => authUsers.id),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     foreignKey({
-      name: "adjustments_unit_fk",
-      columns: [t.conjuntoId, t.unitId],
-      foreignColumns: [units.conjuntoId, units.id],
+      name: "adjustments_lot_fk",
+      columns: [t.projectId, t.lotId],
+      foreignColumns: [lots.projectId, lots.id],
     }),
     foreignKey({
       name: "adjustments_fee_fk",
-      columns: [t.conjuntoId, t.feeId],
-      foreignColumns: [fees.conjuntoId, fees.id],
+      columns: [t.projectId, t.feeId],
+      foreignColumns: [fees.projectId, fees.id],
     }),
     foreignKey({
       name: "adjustments_payment_fk",
-      columns: [t.conjuntoId, t.paymentId],
-      foreignColumns: [payments.conjuntoId, payments.id],
+      columns: [t.projectId, t.paymentId],
+      foreignColumns: [payments.projectId, payments.id],
     }),
+    foreignKey({
+      name: "adjustments_fee_month_fk",
+      columns: [t.projectId, t.feeMonthId],
+      foreignColumns: [feeMonths.projectId, feeMonths.id],
+    }),
+    // Un cambio de valor del mes es un ajuste manual a una cuota.
+    check(
+      "adjustments_fee_month_manual",
+      sql`${t.feeMonthId} is null or (${t.kind} = 'manual' and ${t.feeId} is not null)`,
+    ),
     check("adjustments_amount_not_zero", sql`${t.amount} <> 0`),
     check("adjustments_reason_not_empty", sql`length(trim(${t.reason})) > 0`),
-    index("adjustments_unit_idx").on(t.unitId),
+    check(
+      "adjustments_kind_consistent",
+      sql`case when ${t.kind} = 'payment_reversal' then
+        ${t.paymentId} is not null and ${t.feeId} is null
+        and ${t.reversedInterest} is not null and ${t.reversedCapital} is not null and ${t.reversedCredit} is not null
+        and ${t.reversedInterest} >= 0 and ${t.reversedCapital} >= 0 and ${t.reversedCredit} >= 0
+        and ${t.amount} = ${t.reversedInterest} + ${t.reversedCapital} + ${t.reversedCredit}
+      else
+        ${t.createdBy} is not null and ${t.reversedInterest} is null
+        and ${t.reversedCapital} is null and ${t.reversedCredit} is null
+      end`,
+    ),
+    // Un pago se revierte una sola vez (idempotencia por transacción de la pasarela).
+    uniqueIndex("adjustments_payment_reversal_unique")
+      .on(t.paymentId)
+      .where(sql`${t.kind} = 'payment_reversal'`),
+    index("adjustments_lot_idx").on(t.lotId),
+    // Destino de las FK compuestas (saldo a favor y alertas de un ajuste): mismo proyecto y lote.
+    unique("adjustments_project_lot_id_unique").on(t.projectId, t.lotId, t.id),
   ],
 ).enableRLS();

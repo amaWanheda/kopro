@@ -1,0 +1,686 @@
+import "server-only";
+
+import { and, eq, isNull, max, sql, sum } from "drizzle-orm";
+
+import {
+  adjustments,
+  ibcRates,
+  lotCredits,
+  lots,
+  paymentAlerts,
+  paymentAllocations,
+  paymentIntents,
+  payments,
+  paymentWebhookEvents,
+  projects,
+  rateUsages,
+  receipts,
+} from "@/db/schema";
+import { toBogotaDay } from "@/lib/dates";
+import { copToCents } from "@/lib/money";
+
+import { type AuditEntry, recordAudit, recordSystemAudit } from "../audit";
+import type { Db } from "../auth/types";
+import { safeErrorDetail } from "../errors";
+
+import { type AllocationLine, allocatePayment } from "./allocation";
+import { lotStatement } from "./balance";
+import { LateInterestConfigError, MissingIbcError, newRateUsage, type RateUsage } from "./late-interest";
+import { loadInterestTerms, loadLotCredits, loadLotLedger } from "./lot-fees";
+import type { WompiTransaction } from "./wompi/client";
+import { transactionEventDataSchema, verifyEventChecksum, wompiEventSchema } from "./wompi/events";
+import { WOMPI_CURRENCY } from "./wompi/signature";
+
+export type WebhookDeps = {
+  eventsSecret: string;
+  environment: "sandbox" | "production";
+  /** Consulta la transacción en la API de Wompi con la llave privada. */
+  getTransaction: (id: string) => Promise<WompiTransaction | null>;
+};
+
+/** Qué pasó con una transacción final. Solo para pruebas y registros. */
+export type WebhookOutcome =
+  | "applied"
+  | "unapplied"
+  | "closed"
+  | "mismatch"
+  | "intent_closed"
+  | "unknown_reference"
+  | "duplicate";
+
+const EVENT_ENVIRONMENT = { sandbox: "test", production: "prod" } as const;
+
+export type Intent = typeof paymentIntents.$inferSelect;
+
+/** Quién hace el cambio: un usuario del panel o el sistema (webhook). */
+export type Actor = { authUserId: string } | null;
+
+async function audit(db: Db, actor: Actor, entry: AuditEntry): Promise<void> {
+  if (actor) await recordAudit(db, actor, entry);
+  else await recordSystemAudit(db, entry);
+}
+
+/** Imputación calculada de un pago aprobado, lista para escribirse. */
+export type PaymentPlan = {
+  /** Día al que se liquidó la mora. */
+  asOf: string;
+  lines: AllocationLine[];
+  /** Excedente que queda como saldo a favor. */
+  credit: number;
+  /** IBC y tasa que intervinieron: quedan bloqueados (`rate_usages`). */
+  usage: RateUsage;
+};
+
+/**
+ * Webhook de Wompi (`transaction.updated`). Devuelve el código HTTP:
+ * - 400 si el cuerpo no es un evento; 401 si la firma no es válida (sin detalles).
+ * - 200 para todo evento válido: aplicado, pendiente de aplicar (p. ej. falta
+ *   el IBC: queda en Alertas de pagos para reprocesarlo), ya procesado o irrelevante.
+ * - 503 si no se pudo consultar Wompi o falló la base, para que Wompi reintente.
+ *
+ * Una anulación (VOIDED) de un pago ya aplicado lo revierte con un ajuste.
+ *
+ * No confía solo en el evento: el estado, el monto y la referencia salen de la
+ * API de Wompi. Idempotente por id de transacción (`payment_webhook_events`).
+ */
+export async function handleWompiWebhook(
+  db: Db,
+  rawBody: string,
+  headerChecksum: string | null,
+  deps: WebhookDeps,
+): Promise<number> {
+  let json: unknown;
+  try {
+    json = JSON.parse(rawBody);
+  } catch {
+    return 400;
+  }
+  const parsed = wompiEventSchema.safeParse(json);
+  if (!parsed.success) return 400;
+  const event = parsed.data;
+  if (!verifyEventChecksum(event, deps.eventsSecret, headerChecksum)) return 401;
+
+  if (event.environment && event.environment !== EVENT_ENVIRONMENT[deps.environment]) {
+    console.error(`[webhook] evento de otro ambiente (${event.environment}): se ignora`);
+    return 200;
+  }
+  if (event.event !== "transaction.updated") return 200;
+  const data = transactionEventDataSchema.safeParse(event.data);
+  if (!data.success) {
+    console.error("[webhook] transaction.updated sin datos de transacción: se ignora");
+    return 200;
+  }
+  const { id: transactionId, reference: eventReference, status: eventStatus } = data.data.transaction;
+
+  // Ya procesada: 200 de inmediato. Si volvió con otro estado, se alerta.
+  const [processed] = await db
+    .select({
+      status: paymentWebhookEvents.status,
+      outcome: paymentWebhookEvents.outcome,
+      intentId: paymentWebhookEvents.intentId,
+    })
+    .from(paymentWebhookEvents)
+    .where(and(eq(paymentWebhookEvents.provider, "wompi"), eq(paymentWebhookEvents.providerTransactionId, transactionId)));
+  if (processed) {
+    const status = eventStatus?.toLowerCase();
+    if (!status || status === processed.status || !processed.intentId) return 200;
+    if (status === "voided" && processed.status === "approved" && (processed.outcome === "applied" || processed.outcome === "unapplied")) {
+      return handleVoidAfterApproval(db, transactionId, processed.outcome, deps);
+    }
+    await alertStatusChanged(db, processed.intentId, transactionId, processed.status, status);
+    return 200;
+  }
+
+  let transaction: WompiTransaction | null;
+  try {
+    transaction = await deps.getTransaction(transactionId);
+  } catch (error) {
+    console.error(`[webhook] no se pudo consultar Wompi: ${safeErrorDetail(error)}`);
+    return 503;
+  }
+  if (!transaction) {
+    console.error(`[webhook] Wompi no conoce la transacción ${transactionId}: se ignora`);
+    return 200;
+  }
+  if (transaction.status === "pending") {
+    await markPendingTransaction(db, transaction);
+    return 200;
+  }
+
+  try {
+    await processFinalTransaction(db, transaction, eventReference ?? null, new Date(event.timestamp * 1000));
+    return 200;
+  } catch (error) {
+    console.error(`[webhook] falló el procesamiento de ${transactionId}: ${safeErrorDetail(error)}`);
+    return 503;
+  }
+}
+
+/**
+ * Wompi anuló una transacción que ya estaba aprobada. Se confirma en la API
+ * (no se confía solo en el evento). Si el pago se había aplicado, se revierte;
+ * si estaba pendiente de aplicar, el intento se cierra como anulado.
+ */
+async function handleVoidAfterApproval(
+  db: Db,
+  transactionId: string,
+  outcome: "applied" | "unapplied",
+  deps: WebhookDeps,
+): Promise<number> {
+  if (outcome === "applied" && (await isReversed(db, transactionId))) return 200;
+  let transaction: WompiTransaction | null;
+  try {
+    transaction = await deps.getTransaction(transactionId);
+  } catch (error) {
+    console.error(`[webhook] no se pudo consultar Wompi: ${safeErrorDetail(error)}`);
+    return 503;
+  }
+  if (transaction?.status !== "voided") {
+    console.error(`[webhook] el evento anula ${transactionId}, pero Wompi no la informa anulada: se ignora`);
+    return 200;
+  }
+  try {
+    if (outcome === "applied") await reversePayment(db, transaction);
+    else await voidUnappliedIntent(db, transaction);
+    return 200;
+  } catch (error) {
+    console.error(`[webhook] falló la anulación de ${transactionId}: ${safeErrorDetail(error)}`);
+    return 503;
+  }
+}
+
+async function isReversed(db: Db, transactionId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: adjustments.id })
+    .from(adjustments)
+    .innerJoin(payments, and(eq(payments.projectId, adjustments.projectId), eq(payments.id, adjustments.paymentId)))
+    .where(
+      and(
+        eq(adjustments.kind, "payment_reversal"),
+        eq(payments.provider, "wompi"),
+        eq(payments.providerTransactionId, transactionId),
+      ),
+    );
+  return row !== undefined;
+}
+
+export type ReversalOutcome = "reversed" | "duplicate" | "no_payment";
+
+/**
+ * Revierte un pago aplicado que la pasarela anuló, en una sola transacción:
+ * un ajuste inmutable `payment_reversal` enlazado al pago, con la mora, el
+ * capital y el saldo a favor que deshace. El pago, su imputación y su
+ * comprobante no se tocan; el saldo del lote deja de contarlo. Idempotente
+ * por transacción (único parcial en `adjustments`). Alerta y `audit_log`.
+ */
+export async function reversePayment(db: Db, transaction: WompiTransaction): Promise<ReversalOutcome> {
+  return db.transaction(async (tx) => {
+    const [payment] = await tx
+      .select()
+      .from(payments)
+      .where(and(eq(payments.provider, "wompi"), eq(payments.providerTransactionId, transaction.id)));
+    if (!payment) return "no_payment";
+    const scope = { projectId: payment.projectId, lotId: payment.lotId };
+    await tx
+      .select({ id: lots.id })
+      .from(lots)
+      .where(and(eq(lots.projectId, scope.projectId), eq(lots.id, scope.lotId)))
+      .for("update");
+
+    const [allocated] = await tx
+      .select({ interest: sum(paymentAllocations.interest).mapWith(Number), capital: sum(paymentAllocations.capital).mapWith(Number) })
+      .from(paymentAllocations)
+      .where(and(eq(paymentAllocations.projectId, scope.projectId), eq(paymentAllocations.paymentId, payment.id)));
+    const [credited] = await tx
+      .select({ amount: lotCredits.amount })
+      .from(lotCredits)
+      .where(and(eq(lotCredits.projectId, scope.projectId), eq(lotCredits.paymentId, payment.id)));
+    const reversedInterest = allocated?.interest ?? 0;
+    const reversedCapital = allocated?.capital ?? 0;
+    const reversedCredit = credited?.amount ?? 0;
+    if (reversedInterest + reversedCapital + reversedCredit !== payment.amount) {
+      throw new Error("La imputación del pago no suma su monto.");
+    }
+
+    const [adjustment] = await tx
+      .insert(adjustments)
+      .values({
+        ...scope,
+        kind: "payment_reversal",
+        amount: payment.amount,
+        reason: `Anulación en Wompi de la transacción ${transaction.id}`,
+        paymentId: payment.id,
+        reversedInterest,
+        reversedCapital,
+        reversedCredit,
+      })
+      .onConflictDoNothing()
+      .returning({ id: adjustments.id });
+    if (!adjustment) return "duplicate";
+
+    await tx.insert(paymentAlerts).values({
+      ...scope,
+      kind: "reversal",
+      intentId: payment.intentId,
+      paymentId: payment.id,
+      providerTransactionId: transaction.id,
+      amount: payment.amount,
+    });
+    await recordSystemAudit(tx, {
+      projectId: scope.projectId,
+      action: "payment.reversed",
+      entityType: "payment",
+      entityId: payment.id,
+      before: { transactionStatus: "approved", amount: payment.amount },
+      after: {
+        transactionStatus: transaction.status,
+        adjustmentId: adjustment.id,
+        reversedInterest,
+        reversedCapital,
+        reversedCredit,
+      },
+    });
+    return "reversed";
+  });
+}
+
+/** Anulada antes de aplicarse: el intento pendiente se cierra como anulado. */
+async function voidUnappliedIntent(db: Db, transaction: WompiTransaction): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [intent] = await tx
+      .select()
+      .from(paymentIntents)
+      .where(and(eq(paymentIntents.providerTransactionId, transaction.id), eq(paymentIntents.status, "pending")))
+      .for("update");
+    if (intent) await closeIntent(tx, intent, transaction, null);
+  });
+}
+
+/**
+ * Una transacción aún pendiente se asocia al intento, si coincide: así el
+ * checkout ya no lo reutiliza (Wompi no acepta repetir la referencia).
+ */
+async function markPendingTransaction(db: Db, transaction: WompiTransaction): Promise<void> {
+  await db
+    .update(paymentIntents)
+    .set({ providerTransactionId: transaction.id, updatedAt: new Date() })
+    .where(
+      and(
+        eq(paymentIntents.reference, transaction.reference),
+        eq(paymentIntents.status, "pending"),
+        isNull(paymentIntents.providerTransactionId),
+        sql`${paymentIntents.amount} * 100 = ${transaction.amountInCents}`,
+      ),
+    );
+}
+
+/** Procesa una transacción en estado final, en una sola transacción de base de datos. */
+export async function processFinalTransaction(
+  db: Db,
+  transaction: WompiTransaction,
+  eventReference: string | null,
+  eventTime: Date,
+): Promise<WebhookOutcome> {
+  return db.transaction(async (tx) => {
+    const intent = await findIntent(tx, eventReference ?? transaction.reference, transaction.reference);
+    if (!intent) {
+      await tx
+        .insert(paymentWebhookEvents)
+        .values({ provider: "wompi", providerTransactionId: transaction.id, status: transaction.status, outcome: "unknown_reference" })
+        .onConflictDoNothing();
+      console.error(`[webhook] la transacción ${transaction.id} no es de ningún intento`);
+      return "unknown_reference";
+    }
+
+    const mismatch =
+      transaction.reference !== intent.reference ||
+      (eventReference !== null && eventReference !== intent.reference) ||
+      transaction.currency !== WOMPI_CURRENCY ||
+      transaction.amountInCents !== copToCents(intent.amount);
+    const closed =
+      intent.status !== "pending" ||
+      (intent.providerTransactionId !== null && intent.providerTransactionId !== transaction.id);
+    const paidAt = transaction.finalizedAt ?? eventTime;
+    // Un pago aprobado se imputa antes de reclamar el evento (solo lecturas y
+    // bloqueos del proyecto y del lote): si falta un parámetro de mora, queda
+    // pendiente de aplicar en vez de fallar.
+    const plan =
+      !mismatch && !closed && transaction.status === "approved"
+        ? await planApprovedPayment(tx, { projectId: intent.projectId, lotId: intent.lotId }, intent.amount, paidAt)
+        : null;
+    const outcome = mismatch
+      ? "mismatch"
+      : closed
+        ? "intent_closed"
+        : plan === null
+          ? "closed"
+          : plan.ok
+            ? "applied"
+            : "unapplied";
+
+    // Primera escritura: el único por transacción hace que un evento repetido, aun
+    // en paralelo, espere a este y luego no haga nada.
+    const [claimed] = await tx
+      .insert(paymentWebhookEvents)
+      .values({
+        provider: "wompi",
+        providerTransactionId: transaction.id,
+        projectId: intent.projectId,
+        intentId: intent.id,
+        status: transaction.status,
+        outcome,
+        eventAt: eventTime,
+      })
+      .onConflictDoNothing()
+      .returning({ id: paymentWebhookEvents.id });
+    if (!claimed) return "duplicate";
+
+    if (outcome === "mismatch") await recordMismatch(tx, intent, transaction, closed);
+    else if (outcome === "intent_closed") await recordClosedIntent(tx, intent, transaction);
+    else if (outcome === "closed") await closeIntent(tx, intent, transaction, null);
+    else if (plan?.ok) await writeApprovedPayment(tx, intent, transaction, paidAt, plan.plan, null);
+    else if (plan) await recordUnapplied(tx, intent, transaction, plan.reason);
+    return outcome;
+  });
+}
+
+async function findIntent(db: Db, reference: string, apiReference: string): Promise<Intent | null> {
+  const [byEvent] = await db.select().from(paymentIntents).where(eq(paymentIntents.reference, reference));
+  if (byEvent || reference === apiReference) return byEvent ?? null;
+  const [byApi] = await db.select().from(paymentIntents).where(eq(paymentIntents.reference, apiReference));
+  return byApi ?? null;
+}
+
+/** Pesos enteros de un monto en centavos, o null si no es exacto. */
+const centsToWholePesos = (cents: number) => (cents % 100 === 0 ? cents / 100 : null);
+
+async function recordMismatch(db: Db, intent: Intent, transaction: WompiTransaction, closed: boolean): Promise<void> {
+  if (!closed) {
+    await db
+      .update(paymentIntents)
+      .set({ status: "mismatch", providerTransactionId: transaction.id, finalizedAt: new Date(), updatedAt: new Date() })
+      .where(eq(paymentIntents.id, intent.id));
+  }
+  const received = transaction.currency === WOMPI_CURRENCY ? centsToWholePesos(transaction.amountInCents) : null;
+  await db
+    .insert(paymentAlerts)
+    .values({
+      projectId: intent.projectId,
+      lotId: intent.lotId,
+      kind: "mismatch",
+      intentId: intent.id,
+      providerTransactionId: transaction.id,
+      amount: received,
+      expectedAmount: intent.amount,
+    })
+    .onConflictDoNothing();
+  await recordSystemAudit(db, {
+    projectId: intent.projectId,
+    action: "payment_intent.mismatch",
+    entityType: "payment_intent",
+    entityId: intent.id,
+    before: { status: intent.status },
+    after: {
+      status: closed ? intent.status : "mismatch",
+      transactionId: transaction.id,
+      transactionStatus: transaction.status,
+      expected: { reference: intent.reference, amountInCents: copToCents(intent.amount), currency: WOMPI_CURRENCY },
+      received: { reference: transaction.reference, amountInCents: transaction.amountInCents, currency: transaction.currency },
+    },
+  });
+}
+
+/** El intento ya estaba cerrado. Si llegó dinero, la administración debe revisarlo. */
+async function recordClosedIntent(db: Db, intent: Intent, transaction: WompiTransaction): Promise<void> {
+  if (transaction.status !== "approved") return;
+  await db
+    .insert(paymentAlerts)
+    .values({
+      projectId: intent.projectId,
+      lotId: intent.lotId,
+      kind: "intent_closed",
+      intentId: intent.id,
+      providerTransactionId: transaction.id,
+      amount: intent.amount,
+    })
+    .onConflictDoNothing();
+  await recordSystemAudit(db, {
+    projectId: intent.projectId,
+    action: "payment_intent.approved_after_close",
+    entityType: "payment_intent",
+    entityId: intent.id,
+    after: { status: intent.status, transactionId: transaction.id, transactionStatus: transaction.status, amount: intent.amount },
+  });
+}
+
+/** Rechazada, anulada o con error: el intento se cierra y no se reutiliza. */
+export async function closeIntent(db: Db, intent: Intent, transaction: WompiTransaction, actor: Actor): Promise<void> {
+  const now = new Date();
+  await db
+    .update(paymentIntents)
+    .set({ status: transaction.status, providerTransactionId: transaction.id, finalizedAt: now, updatedAt: now })
+    .where(eq(paymentIntents.id, intent.id));
+  await audit(db, actor, {
+    projectId: intent.projectId,
+    action: "payment_intent.closed",
+    entityType: "payment_intent",
+    entityId: intent.id,
+    before: { status: "pending" },
+    after: { status: transaction.status, transactionId: transaction.id },
+  });
+}
+
+/**
+ * Imputa un pago aprobado con la fecha real (mora y capital por cuota, de la
+ * más antigua) sin escribir nada. Bloquea el proyecto (numeración de
+ * comprobantes), el lote (sus pagos) y los IBC (para que una corrección no se
+ * cruce con este cálculo). Si falta un parámetro de mora, devuelve el motivo.
+ */
+export async function planApprovedPayment(
+  db: Db,
+  scope: { projectId: string; lotId: string },
+  amount: number,
+  paidAt: Date,
+): Promise<{ ok: true; plan: PaymentPlan } | { ok: false; reason: string }> {
+  await db.select({ id: projects.id }).from(projects).where(eq(projects.id, scope.projectId)).for("update");
+  await db
+    .select({ id: lots.id })
+    .from(lots)
+    .where(and(eq(lots.projectId, scope.projectId), eq(lots.id, scope.lotId)))
+    .for("update");
+  await db.select({ month: ibcRates.month }).from(ibcRates).for("share");
+
+  const ledger = await loadLotLedger(db, scope);
+  const credits = await loadLotCredits(db, scope);
+  const terms = await loadInterestTerms(db, scope.projectId);
+  const payDay = toBogotaDay(paidAt);
+  // Si ya hay pagos con fecha posterior (eventos fuera de orden), se liquida a esa fecha.
+  const asOf = [payDay, ...ledger.flatMap((f) => f.payments.map((p) => p.date)), ...credits.map((c) => c.date)].reduce(
+    (a, b) => (b > a ? b : a),
+  );
+  const usage = newRateUsage();
+  try {
+    const allocation = allocatePayment(amount, lotStatement(ledger, asOf, { ...terms, usage }, credits).fees);
+    return {
+      ok: true,
+      plan: {
+        asOf,
+        lines: allocation.lines.filter((l) => l.interestPaid + l.capitalPaid > 0),
+        credit: allocation.unapplied,
+        usage,
+      },
+    };
+  } catch (error) {
+    if (error instanceof MissingIbcError || error instanceof LateInterestConfigError) {
+      return { ok: false, reason: error.message };
+    }
+    throw error;
+  }
+}
+
+/**
+ * Escribe un pago aprobado, todo o nada, dentro de la transacción del llamador
+ * (que antes llamó a `planApprovedPayment`): cierra el intento, crea el pago y
+ * su imputación, guarda el saldo a favor si sobra, registra los parámetros de
+ * mora usados, numera el comprobante y deja todo en `audit_log`.
+ * Se acepta aunque el intento ya haya vencido: el dinero llegó.
+ */
+export async function writeApprovedPayment(
+  db: Db,
+  intent: Intent,
+  transaction: WompiTransaction,
+  paidAt: Date,
+  plan: PaymentPlan,
+  actor: Actor,
+): Promise<{ paymentId: string; receiptNumber: number }> {
+  const scope = { projectId: intent.projectId, lotId: intent.lotId };
+  const { asOf, lines, credit } = plan;
+
+  const now = new Date();
+  await db
+    .update(paymentIntents)
+    .set({ status: "approved", providerTransactionId: transaction.id, finalizedAt: now, updatedAt: now })
+    .where(eq(paymentIntents.id, intent.id));
+
+  const [payment] = await db
+    .insert(payments)
+    .values({
+      ...scope,
+      intentId: intent.id,
+      provider: "wompi",
+      providerTransactionId: transaction.id,
+      paymentMethod: transaction.paymentMethodType ?? "DESCONOCIDO",
+      amount: intent.amount,
+      paidAt,
+    })
+    .returning({ id: payments.id });
+  if (!payment) throw new Error("No se creó el pago.");
+
+  if (lines.length > 0) {
+    await db.insert(paymentAllocations).values(
+      lines.map((l) => ({ ...scope, paymentId: payment.id, feeId: l.feeId, interest: l.interestPaid, capital: l.capitalPaid })),
+    );
+  }
+
+  const usages = [
+    ...[...plan.usage.ibcMonths].map((month) => ({ kind: "ibc" as const, month: `${month}-01` })),
+    ...(plan.usage.lateRate ? [{ kind: "late_rate" as const, month: LATE_RATE_USAGE_MONTH }] : []),
+    ...(plan.usage.feeDays ? [{ kind: "fee_days" as const, month: LATE_RATE_USAGE_MONTH }] : []),
+  ];
+  if (usages.length > 0) {
+    await db
+      .insert(rateUsages)
+      .values(usages.map((u) => ({ ...u, projectId: scope.projectId, paymentId: payment.id, usedUntil: asOf })));
+  }
+
+  if (credit > 0) {
+    const [created] = await db
+      .insert(lotCredits)
+      .values({ ...scope, paymentId: payment.id, amount: credit, creditedAt: paidAt })
+      .returning({ id: lotCredits.id });
+    await db.insert(paymentAlerts).values({
+      ...scope,
+      kind: "credit",
+      intentId: intent.id,
+      paymentId: payment.id,
+      providerTransactionId: transaction.id,
+      amount: credit,
+    });
+    await audit(db, actor, {
+      projectId: scope.projectId,
+      action: "lot_credit.created",
+      entityType: "lot_credit",
+      entityId: created?.id ?? payment.id,
+      after: { lotId: scope.lotId, paymentId: payment.id, amount: credit, creditedAt: paidAt.toISOString() },
+    });
+  }
+
+  const [last] = await db
+    .select({ number: max(receipts.number) })
+    .from(receipts)
+    .where(eq(receipts.projectId, scope.projectId));
+  const receiptNumber = (last?.number ?? 0) + 1;
+  await db.insert(receipts).values({ projectId: scope.projectId, paymentId: payment.id, number: receiptNumber });
+
+  await audit(db, actor, {
+    projectId: scope.projectId,
+    action: "payment.approved",
+    entityType: "payment",
+    entityId: payment.id,
+    after: {
+      lotId: scope.lotId,
+      intentId: intent.id,
+      reference: intent.reference,
+      transactionId: transaction.id,
+      paymentMethod: transaction.paymentMethodType,
+      amount: intent.amount,
+      paidAt: paidAt.toISOString(),
+      settledAsOf: asOf,
+      intentExpired: intent.expiresAt <= paidAt,
+      allocation: lines.map((l) => ({ feeId: l.feeId, period: l.period, interest: l.interestPaid, capital: l.capitalPaid })),
+      credit,
+      ratesUsed: usages.map((u) => (u.kind === "ibc" ? `ibc:${u.month.slice(0, 7)}` : u.kind)),
+      receiptNumber,
+    },
+  });
+  return { paymentId: payment.id, receiptNumber };
+}
+
+/** Mes ficticio con que `rate_usages` registra el uso de la tasa y de los días del proyecto. */
+export const LATE_RATE_USAGE_MONTH = "1900-01-01";
+
+/**
+ * Pago aprobado que no se pudo aplicar (falta el IBC de un mes o la tasa): el
+ * intento queda pendiente con su transacción, y la alerta, con el motivo, para
+ * reprocesarlo desde el panel. Va en la misma transacción que el evento.
+ */
+async function recordUnapplied(db: Db, intent: Intent, transaction: WompiTransaction, reason: string): Promise<void> {
+  console.error(`[webhook] pago aprobado pendiente de aplicar (${intent.reference}): ${reason}`);
+  await db
+    .update(paymentIntents)
+    .set({ providerTransactionId: transaction.id, updatedAt: new Date() })
+    .where(eq(paymentIntents.id, intent.id));
+  await db
+    .insert(paymentAlerts)
+    .values({
+      projectId: intent.projectId,
+      lotId: intent.lotId,
+      kind: "unprocessable",
+      intentId: intent.id,
+      providerTransactionId: transaction.id,
+      amount: intent.amount,
+      reason,
+    })
+    .onConflictDoNothing();
+  await recordSystemAudit(db, {
+    projectId: intent.projectId,
+    action: "payment.unapplied",
+    entityType: "payment_intent",
+    entityId: intent.id,
+    after: { transactionId: transaction.id, amount: intent.amount, reason },
+  });
+}
+
+async function alertStatusChanged(db: Db, intentId: string, transactionId: string, from: string, to: string) {
+  await db.transaction(async (tx) => {
+    const [intent] = await tx
+      .select({ projectId: paymentIntents.projectId, lotId: paymentIntents.lotId })
+      .from(paymentIntents)
+      .where(eq(paymentIntents.id, intentId));
+    if (!intent) return;
+    const [alert] = await tx
+      .insert(paymentAlerts)
+      .values({ ...intent, kind: "status_changed", intentId, providerTransactionId: transactionId })
+      .onConflictDoNothing()
+      .returning({ id: paymentAlerts.id });
+    if (!alert) return;
+    await recordSystemAudit(tx, {
+      projectId: intent.projectId,
+      action: "payment.status_changed",
+      entityType: "payment_intent",
+      entityId: intentId,
+      before: { transactionStatus: from },
+      after: { transactionStatus: to, transactionId },
+    });
+  });
+}

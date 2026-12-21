@@ -4,53 +4,55 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * Paleta Kopro: pasteles suaves sobre un fondo cálido.
- * Cambia aquí los colores y se actualiza toda la interfaz.
+ * Tema. Los colores de marca vienen de `src/config/brand.ts` (los inyecta
+ * `layout.tsx` en <html>); aquí solo se derivan. Fondos, bordes y texto son neutros.
  */
 :root {
   --radius: 1rem;
 
-  --background: oklch(0.985 0.006 300);
-  --foreground: oklch(0.27 0.035 285);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.22 0 0);
   --card: oklch(1 0 0);
   --card-foreground: var(--foreground);
   --popover: oklch(1 0 0);
   --popover-foreground: var(--foreground);
 
-  /* Lavanda profunda para acciones principales (contraste AA con blanco) */
-  --primary: oklch(0.52 0.14 290);
-  --primary-foreground: oklch(0.99 0.005 290);
-  --secondary: oklch(0.95 0.03 290);
-  --secondary-foreground: oklch(0.35 0.08 290);
-  --muted: oklch(0.96 0.01 290);
-  --muted-foreground: oklch(0.52 0.03 285);
-  --accent: oklch(0.95 0.035 170);
-  --accent-foreground: oklch(0.35 0.07 170);
-  --destructive: oklch(0.6 0.19 20);
-  --border: oklch(0.92 0.015 290);
-  --input: oklch(0.9 0.02 290);
-  --ring: oklch(0.7 0.11 290);
+  --primary: var(--brand-primary);
+  /* Más oscuro, no translúcido: aclararlo baja el contraste del texto blanco de AA. */
+  --primary-hover: color-mix(in oklab, var(--primary) 85%, black);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.955 0 0);
+  --secondary-foreground: var(--accent);
+  --muted: oklch(0.965 0 0);
+  --muted-foreground: oklch(0.45 0 0);
+  --accent: var(--brand-accent);
+  --accent-foreground: oklch(1 0 0);
+  --destructive: oklch(0.52 0.19 25);
+  --border: oklch(0.91 0 0);
+  --input: oklch(0.87 0 0);
+  --ring: var(--accent);
 
-  /* Pasteles de apoyo para tarjetas, íconos y estados */
-  --lavender: oklch(0.94 0.04 295);
-  --lavender-ink: oklch(0.42 0.12 295);
-  --mint: oklch(0.95 0.05 165);
-  --mint-ink: oklch(0.42 0.09 165);
-  --peach: oklch(0.94 0.045 50);
-  --peach-ink: oklch(0.48 0.11 45);
-  --sky: oklch(0.94 0.04 235);
-  --sky-ink: oklch(0.43 0.1 240);
+  /* Tonos de marca: mint sale del primario; lavender y sky, del acento; peach es neutro. */
+  --lavender: color-mix(in oklab, var(--accent) 9%, white);
+  --lavender-ink: var(--accent);
+  --sky: color-mix(in oklab, var(--accent) 14%, white);
+  --sky-ink: var(--accent);
+  --mint: color-mix(in oklab, var(--primary) 13%, white);
+  --mint-ink: color-mix(in oklab, var(--primary) 80%, black);
+  --peach: oklch(0.95 0 0);
+  --peach-ink: var(--accent);
+
+  /* Estados (no son de marca): pendiente o aviso, y error o rechazo. */
   --butter: oklch(0.96 0.06 95);
-  --butter-ink: oklch(0.47 0.09 80);
-  --rose: oklch(0.94 0.04 10);
-  --rose-ink: oklch(0.5 0.13 10);
+  --butter-ink: oklch(0.45 0.09 80);
+  --rose: oklch(0.94 0.04 20);
+  --rose-ink: oklch(0.46 0.15 22);
 
-  --sidebar: oklch(0.975 0.012 295);
+  --sidebar: oklch(0.98 0 0);
 }
 
 @theme inline {
-  --font-sans: var(--font-jakarta);
-  --font-serif: var(--font-fraunces);
+  --font-sans: var(--font-brand);
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -59,6 +61,7 @@
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -100,9 +103,38 @@
     @apply bg-background text-foreground font-sans;
     -webkit-tap-highlight-color: transparent;
   }
-  h1,
+  h1 {
+    @apply font-extrabold tracking-tight;
+  }
   h2,
   h3 {
-    @apply font-serif tracking-tight;
+    @apply font-semibold tracking-tight;
+  }
+}
+
+/* Impresión (p. ej. el comprobante con «Descargar PDF»): solo el contenido, en blanco y negro legible. */
+@media print {
+  @page {
+    size: letter;
+    margin: 14mm;
+  }
+
+  html,
+  body {
+    background: #fff;
+  }
+
+  body {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .receipt {
+    max-width: none;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    box-shadow: none;
+    break-inside: avoid;
   }
 }

@@ -19,8 +19,63 @@ export function formatDate(date: Date): string {
   return dateFormatter.format(date).replace(/\./g, "");
 }
 
+const dateTimeFormatter = new Intl.DateTimeFormat("es-CO", {
+  timeZone: TIME_ZONE,
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+/** `18 de dic de 2026, 10:30 a. m.` en hora de Colombia. */
+export function formatDateTime(date: Date): string {
+  return dateTimeFormatter.format(date).replace(/(?<=[a-z])\.(?= de)/g, "");
+}
+
 /** Periodo de facturación: `Diciembre de 2026`. */
 export function formatPeriod(date: Date): string {
   const text = periodFormatter.format(date);
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+const isoDateFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/** Día en Colombia como `2026-12-16`, para campos de fecha. */
+export function toBogotaDay(date: Date): string {
+  return isoDateFormatter.format(date);
+}
+
+/** Año en Colombia. */
+export function bogotaYear(date: Date): number {
+  return Number(toBogotaDay(date).slice(0, 4));
+}
+
+export function todayInBogota(): string {
+  return toBogotaDay(new Date());
+}
+
+/**
+ * Un día guardado como `2026-12-01` (columna `date`) a medio día UTC: así, en
+ * Bogotá (UTC-5), sigue siendo el mismo día. `new Date("2026-12-01")` sería
+ * medianoche UTC, que en Bogotá es aún el 30 de noviembre.
+ */
+function fromDay(day: string): Date {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new RangeError(`Fecha inválida: ${day}`);
+  return new Date(`${day}T12:00:00Z`);
+}
+
+/** `2026-12-01` → `Diciembre de 2026`. */
+export function formatPeriodDay(day: string): string {
+  return formatPeriod(fromDay(day));
+}
+
+/** `2026-12-20` → `20 de dic de 2026`. */
+export function formatDay(day: string): string {
+  return formatDate(fromDay(day));
 }

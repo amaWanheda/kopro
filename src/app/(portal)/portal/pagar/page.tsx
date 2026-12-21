@@ -1,88 +1,74 @@
-import { Building, Info, Landmark, ShieldCheck } from "lucide-react";
+import { AlertTriangle, PartyPopper } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
+import { getDb } from "@/db/client";
+import { formatDay } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
-import { demoResident } from "@/server/demo-data";
-import { assertModuleEnabled } from "@/server/modules";
 import { requireResidentSession } from "@/server/auth/resident-session";
+import { UserError } from "@/server/errors";
+import { getResidentBalance, type ResidentBalance } from "@/server/payments/lot-fees";
 
-// La sesión se lee en cada petición (cookies): no hay shell estático útil.
+import { BalanceList } from "./balance-list";
+import { AdvancePayForm, PayForm } from "./pay-form";
+
+// La sesión se lee en cada petición (cookies) y la mora cambia cada día.
 export const instant = false;
 
 export const metadata = { title: "Pagar" };
 
 export default async function PortalPayPage() {
   const session = await requireResidentSession();
-  assertModuleEnabled(session, "payments");
 
-  const charges = demoResident.charges;
-  const total = charges.reduce((sum, c) => sum + c.amount, 0);
+  let balance: ResidentBalance;
+  try {
+    balance = await getResidentBalance(getDb(), session);
+  } catch (error) {
+    if (!(error instanceof UserError)) throw error;
+    return (
+      <div className="mx-auto max-w-2xl">
+        <PageHeader title="Pagar" description={session.lotLabel} />
+        <Card>
+          <CardContent className="flex items-start gap-3 py-6">
+            <AlertTriangle className="mt-0.5 size-5 shrink-0 text-butter-ink" />
+            <p className="text-sm">{error.message}</p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-2xl">
-      <PageHeader title="Pagar" description={demoResident.unit} />
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Resumen</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ul className="divide-y">
-            {charges.map((c) => (
-              <li key={c.id} className="flex items-center justify-between gap-4 py-3">
-                <div>
-                  <p className="font-medium">{c.concept}</p>
-                  <p className="text-xs text-muted-foreground">{c.period}</p>
-                </div>
-                <span className="font-semibold">{formatCOP(c.amount)}</span>
-              </li>
-            ))}
-          </ul>
-          <div className="mt-2 flex items-center justify-between rounded-xl bg-lavender px-4 py-3">
-            <span className="font-semibold text-lavender-ink">Total a pagar</span>
-            <span className="font-serif text-2xl font-semibold">{formatCOP(total)}</span>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card className="mt-4">
-        <CardHeader>
-          <CardTitle>Medio de pago</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          <label className="flex cursor-pointer items-center gap-3 rounded-xl border-2 border-primary bg-secondary/50 p-4">
-            <input type="radio" name="method" defaultChecked className="size-4 accent-[var(--primary)]" />
-            <span className="grid size-10 place-items-center rounded-lg bg-sky text-sky-ink">
-              <Landmark className="size-5" />
-            </span>
-            <span className="flex-1">
-              <span className="block font-semibold">PSE</span>
-              <span className="block text-xs text-muted-foreground">Débito desde tu cuenta bancaria</span>
-            </span>
-          </label>
-          <div className="flex items-center gap-3 rounded-xl border border-dashed p-4 text-muted-foreground">
-            <span className="grid size-10 place-items-center rounded-lg bg-muted">
-              <Building className="size-5" />
-            </span>
-            <span className="text-sm">Más medios de pago próximamente</span>
-          </div>
-        </CardContent>
-      </Card>
-
-      <div className="mt-6 flex flex-col gap-3">
-        <Button size="lg" disabled className="w-full">
-          Continuar a PSE · {formatCOP(total)}
-        </Button>
-        <p className="flex items-start gap-2 text-xs text-muted-foreground">
-          <Info className="mt-0.5 size-3.5 shrink-0" />
-          Vista de demostración: el pago se habilita cuando se conecte la pasarela.
-        </p>
-        <p className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
-          <ShieldCheck className="size-3.5 text-mint-ink" /> Pago seguro. Recibirás el comprobante por WhatsApp.
-        </p>
-      </div>
+      <PageHeader title="Pagar" description={`${session.lotLabel} · saldo al ${formatDay(balance.asOf)}`} />
+      {balance.fees.length === 0 ? (
+        <>
+          <Card>
+            <CardContent className="flex flex-col items-center gap-3 py-10 text-center">
+              <span className="grid size-14 place-items-center rounded-2xl bg-mint text-mint-ink">
+                <PartyPopper className="size-7" />
+              </span>
+              <p className="text-lg font-semibold">Estás al día</p>
+              <p className="text-sm text-muted-foreground">No tienes cuotas pendientes por pagar.</p>
+              {balance.credit > 0 ? (
+                <p className="rounded-xl bg-mint px-4 py-2 text-sm text-mint-ink" data-testid="credit">
+                  Tienes un saldo a favor de <strong>{formatCOP(balance.credit)}</strong>. Se aplicará solo a tu próxima cuota.
+                </p>
+              ) : null}
+            </CardContent>
+          </Card>
+          {balance.advance ? <AdvancePayForm fee={balance.advance} /> : null}
+        </>
+      ) : (
+        <>
+          <BalanceList balance={balance} />
+          <PayForm
+            total={balance.total}
+            minPartialPayment={balance.minPartialPayment}
+            fees={balance.fees.map(({ feeId, period, kind, interest, capital }) => ({ feeId, period, kind, interest, capital }))}
+          />
+        </>
+      )}
     </div>
   );
 }

@@ -1,7 +1,8 @@
 import { Bell, LogOut } from "lucide-react";
 
-import { signOutAction } from "@/app/(auth)/ingresar/actions";
+import { signOutAction } from "@/app/(auth)/actions";
 import { AppShell } from "@/components/layout/app-shell";
+import { ServiceWorkerRegistration } from "@/components/pwa/service-worker-registration";
 import { Button } from "@/components/ui/button";
 import { requireResidentSession } from "@/server/auth/resident-session";
 
@@ -14,17 +15,16 @@ export default async function PortalLayout({ children }: LayoutProps<"/portal">)
   return (
     <AppShell
       section="portal"
-      enabledModules={session.enabledModules}
       header={
         <>
           <p className="hidden truncate text-sm text-muted-foreground lg:block">
-            {session.conjuntoName}
+            {session.projectName}
           </p>
           <div className="ml-auto flex items-center gap-2">
             <Button variant="ghost" size="icon" aria-label="Notificaciones">
               <Bell className="size-5" />
             </Button>
-            <span className="grid size-9 place-items-center rounded-full bg-mint font-serif font-semibold text-mint-ink">
+            <span className="grid size-9 place-items-center rounded-full bg-mint font-semibold text-mint-ink">
               {session.userName.charAt(0)}
             </span>
             <form action={signOutAction}>
@@ -36,6 +36,7 @@ export default async function PortalLayout({ children }: LayoutProps<"/portal">)
         </>
       }
     >
+      <ServiceWorkerRegistration />
       {children}
     </AppShell>
   );

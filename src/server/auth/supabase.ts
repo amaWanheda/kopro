@@ -2,10 +2,11 @@ import "server-only";
 
 import { createServerClient } from "@supabase/ssr";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { io } from "next/cache";
 import { cookies } from "next/headers";
 
 import { SUPABASE_COOKIE_OPTIONS } from "./cookie-options";
-import { getAuthEnv } from "./env";
+import { getAuthEnv, getStaffPasswordRedirectUrl } from "./env";
 
 /**
  * Fallo de Supabase Auth en un paso del ingreso. El mensaje solo lleva el paso
@@ -27,6 +28,8 @@ export class AuthProviderError extends Error {
 export async function createSupabaseServerClient(): Promise<SupabaseClient> {
   // Primero las cookies: así el prerender se detiene aquí y no exige las variables de entorno.
   const cookieStore = await cookies();
+  // El cliente lee la hora para saber si la sesión venció: solo al atender la petición.
+  await io();
   const env = getAuthEnv();
   return createServerClient(env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, {
     cookieOptions: SUPABASE_COOKIE_OPTIONS,
@@ -58,19 +61,39 @@ export function createSupabaseAdminClient(): SupabaseClient {
   });
 }
 
+/**
+ * Cliente sin sesión con la clave publicable, en flujo implícito: los enlaces de
+ * correo llevan `token_hash` y se canjean en el servidor, así que no dependen de
+ * un `code_verifier` guardado en el navegador que pidió el enlace.
+ */
+function createSupabaseStatelessClient(): SupabaseClient {
+  const env = getAuthEnv();
+  return createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, {
+    auth: { autoRefreshToken: false, persistSession: false, flowType: "implicit" },
+  });
+}
+
+/** Supabase envía el correo con el enlace para fijar una nueva contraseña. */
+export async function sendPasswordResetEmail(email: string): Promise<void> {
+  const { error } = await createSupabaseStatelessClient().auth.resetPasswordForEmail(email, {
+    redirectTo: getStaffPasswordRedirectUrl(),
+  });
+  if (error) throw new AuthProviderError("resetPasswordForEmail", error);
+}
+
 /** Correo interno del usuario de Auth de un residente. Nunca recibe correo. */
 export function residentAuthEmail(residentId: string, domain: string): string {
   return `resident-${residentId}@${domain}`;
 }
 
 /**
- * Prepara el usuario de Supabase Auth de un residente ya verificado con el
- * código. `generateLink` crea el usuario si no existe y no envía correo.
+ * Prepara el usuario de Supabase Auth de un residente ya verificado. `generateLink` crea el usuario si no existe y no envía correo.
  * Devuelve el id del usuario y un token de un solo uso para abrir la sesión.
  */
 export async function prepareResidentAuthUser(input: {
+  projectId: string;
   residentId: string;
-  unitId: string;
+  lotId: string;
 }): Promise<{ userId: string; tokenHash: string }> {
   const env = getAuthEnv();
   const admin = createSupabaseAdminClient();
@@ -83,10 +106,10 @@ export async function prepareResidentAuthUser(input: {
   if (linkError) throw new AuthProviderError("generateLink", linkError);
 
   const userId = link.user.id;
-  // app_metadata solo lo escribe el servidor. La unidad elegida al ingresar
-  // viaja ahí; el conjunto y el rol se vuelven a leer de la base en cada petición.
+  // app_metadata solo lo escribe el servidor. El proyecto validado y
+  // el lote elegido al ingresar viajan ahí; en cada petición se comprueban contra la base.
   const { error: updateError } = await admin.auth.admin.updateUserById(userId, {
-    app_metadata: { kind: "resident", unit_id: input.unitId },
+    app_metadata: { role: "residente", project_id: input.projectId, lot_id: input.lotId },
   });
   if (updateError) {
     throw new AuthProviderError("updateUserById", updateError);
@@ -99,4 +122,30 @@ export async function establishSession(tokenHash: string): Promise<void> {
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.auth.verifyOtp({ type: "magiclink", token_hash: tokenHash });
   if (error) throw new AuthProviderError("verifyOtp", error);
+}
+
+/** Canjea el enlace de invitación o de restablecimiento y deja la sesión en cookies. */
+export async function establishEmailLinkSession(
+  type: "invite" | "recovery",
+  tokenHash: string,
+): Promise<void> {
+  const supabase = await createSupabaseServerClient();
+  const { error } = await supabase.auth.verifyOtp({ type, token_hash: tokenHash });
+  if (error) throw new AuthProviderError("verifyOtp", error);
+}
+
+/**
+ * Comprueba la contraseña de un usuario sin tocar la sesión de las cookies: abre
+ * una sesión aparte y la revoca enseguida. Solo para «Mi cuenta».
+ */
+export async function verifyStaffPassword(email: string, password: string): Promise<boolean> {
+  const { data, error } = await createSupabaseStatelessClient().auth.signInWithPassword({ email, password });
+  if (error?.code === "invalid_credentials") return false;
+  if (error) throw new AuthProviderError("signInWithPassword", error);
+  const { error: revokeError } = await createSupabaseAdminClient().auth.admin.signOut(
+    data.session.access_token,
+    "local",
+  );
+  if (revokeError) throw new AuthProviderError("admin.signOut", revokeError);
+  return true;
 }

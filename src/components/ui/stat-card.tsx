@@ -1,7 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 
 import { toneClasses } from "@/components/brand/tone";
-import type { Tone } from "@/config/modules";
+import type { Tone } from "@/config/sections";
 import { cn } from "@/lib/utils";
 
 export function StatCard({
@@ -25,8 +25,8 @@ export function StatCard({
           <Icon className={cn("size-4", toneClasses[tone].ink)} />
         </span>
       </div>
-      <p className="mt-3 font-serif text-2xl font-semibold tracking-tight md:text-3xl">{value}</p>
-      {hint ? <p className="mt-1 text-xs text-foreground/60">{hint}</p> : null}
+      <p className="mt-3 text-2xl font-semibold tracking-tight md:text-3xl">{value}</p>
+      {hint ? <p className="mt-1 text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }

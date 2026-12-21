@@ -1,31 +1,37 @@
 import { z } from "zod";
 
-/**
- * Ingreso del residente: cédula Y apartamento (ambos), más el código por
- * WhatsApp. Pedir los dos datos evita que alguien con solo el número de
- * apartamento (o solo una cédula) dispare códigos a un tercero.
- */
-export const identifySchema = z.object({
+/** Igual que en la base: mayúsculas y sin ceros a la izquierda ("04" → "4"). */
+export const lotPart = (message: string) =>
+  z
+    .string(message)
+    .trim()
+    .toUpperCase()
+    .transform((v) => v.replace(/^0+/, ""))
+    .pipe(z.string().regex(/^[1-9A-Z][0-9A-Z]{0,4}$/, message));
+
+/** Ingreso del residente: proyecto, manzana, lote y cédula. */
+export const residentLoginSchema = z.object({
+  /** Solo valida el formato; que exista y esté activo se comprueba en el servidor. */
+  projectId: z.uuid("Elige tu proyecto de la lista."),
+  blockNumber: lotPart("Escribe el número de la manzana."),
+  lotNumber: lotPart("Escribe el número del lote."),
   cedula: z
     .string()
     .trim()
     .regex(/^\d{6,10}$/, "Escribe tu cédula sin puntos (6 a 10 dígitos)."),
-  /** Opcional: hay conjuntos sin torres. */
-  tower: z
-    .string()
-    .trim()
-    .toUpperCase()
-    .regex(/^[0-9A-Z]{0,3}$/, "Escribe la torre o déjala vacía si tu conjunto no tiene torres.")
-    .transform((v) => (v === "" ? null : v)),
-  unit: z.string().trim().regex(/^\d{1,5}$/, "Escribe el número del apartamento."),
 });
 
-export type IdentifyInput = z.infer<typeof identifySchema>;
+export type ResidentLoginInput = z.infer<typeof residentLoginSchema>;
 
-export const otpSchema = z.object({
-  code: z.string().trim().regex(/^\d{6}$/, "El código tiene 6 dígitos."),
-});
+export const staffEmailSchema = z
+  .string("Escribe tu correo.")
+  .trim()
+  .toLowerCase()
+  .max(254, "Escribe un correo válido.")
+  .pipe(z.email("Escribe un correo válido."));
 
-export const resendSchema = z.object({
-  channel: z.enum(["whatsapp", "sms"]),
+/** Ingreso de la administración: correo y contraseña. */
+export const staffLoginSchema = z.object({
+  email: staffEmailSchema,
+  password: z.string("Escribe tu contraseña.").min(1, "Escribe tu contraseña.").max(200),
 });

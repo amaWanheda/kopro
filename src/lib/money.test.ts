@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatCOP, formatCOPCompact } from "./money";
+import { centsToCop, copToCents, formatCOP, formatCOPCompact, MAX_COP_FOR_CENTS } from "./money";
 
 describe("formatCOP", () => {
   it("usa punto como separador de miles y sin decimales", () => {
@@ -64,5 +64,70 @@ describe("formatCOPCompact", () => {
 
   it("rechaza decimales", () => {
     expect(() => formatCOPCompact(10.1)).toThrow(RangeError);
+  });
+});
+
+describe("copToCents", () => {
+  it("multiplica por 100", () => {
+    expect(copToCents(348000)).toBe(34_800_000);
+    expect(copToCents(24900)).toBe(2_490_000);
+  });
+
+  it("acepta el mínimo de un peso", () => {
+    expect(copToCents(1)).toBe(100);
+  });
+
+  it("acepta bigint", () => {
+    expect(copToCents(5000n)).toBe(500_000);
+  });
+
+  it("acepta el máximo cuyo resultado sigue siendo un entero seguro", () => {
+    expect(MAX_COP_FOR_CENTS).toBe(90_071_992_547_409);
+    expect(copToCents(MAX_COP_FOR_CENTS)).toBe(9_007_199_254_740_900);
+    expect(Number.isSafeInteger(copToCents(MAX_COP_FOR_CENTS))).toBe(true);
+  });
+
+  it("rechaza montos cuyo valor en centavos no sería exacto", () => {
+    expect(() => copToCents(MAX_COP_FOR_CENTS + 1)).toThrow(RangeError);
+    expect(() => copToCents(BigInt(Number.MAX_SAFE_INTEGER))).toThrow(RangeError);
+  });
+
+  it("no arrastra errores de coma flotante (p. ej. 1.005 × 100)", () => {
+    // Con float, 0.07 * 100 = 7.000000000000001; aquí los decimales no entran.
+    expect(() => copToCents(0.07)).toThrow(RangeError);
+    expect(() => copToCents(1.005)).toThrow(RangeError);
+  });
+
+  it("rechaza cero, negativos, NaN e infinito", () => {
+    expect(() => copToCents(0)).toThrow(RangeError);
+    expect(() => copToCents(-1)).toThrow(RangeError);
+    expect(() => copToCents(-5000n)).toThrow(RangeError);
+    expect(() => copToCents(Number.NaN)).toThrow(RangeError);
+    expect(() => copToCents(Number.POSITIVE_INFINITY)).toThrow(RangeError);
+  });
+});
+
+describe("centsToCop", () => {
+  it("divide por 100", () => {
+    expect(centsToCop(34_800_000)).toBe(348000);
+    expect(centsToCop(100)).toBe(1);
+    expect(centsToCop(0)).toBe(0);
+  });
+
+  it("es el inverso de copToCents", () => {
+    for (const amount of [1, 999, 348000, MAX_COP_FOR_CENTS]) {
+      expect(centsToCop(copToCents(amount))).toBe(amount);
+    }
+  });
+
+  it("rechaza fracciones de peso", () => {
+    expect(() => centsToCop(150)).toThrow(RangeError);
+    expect(() => centsToCop(1)).toThrow(RangeError);
+  });
+
+  it("rechaza negativos, decimales y valores no seguros", () => {
+    expect(() => centsToCop(-100)).toThrow(RangeError);
+    expect(() => centsToCop(100.5)).toThrow(RangeError);
+    expect(() => centsToCop(Number.MAX_SAFE_INTEGER + 1)).toThrow(RangeError);
   });
 });

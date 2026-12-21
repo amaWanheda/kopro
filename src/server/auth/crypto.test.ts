@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  documentLast4,
-  generateOtpCode,
-  hashDocument,
-  hashOtp,
-  hmacHex,
-  safeEqualHex,
-} from "./crypto";
+import { documentLast4, hashDocument, hmacHex } from "./crypto";
 
 const SECRET = "s".repeat(32);
 const OTHER = "o".repeat(32);
@@ -25,7 +18,7 @@ describe("hashDocument", () => {
     expect(hashDocument(SECRET, "1020304051")).not.toBe(h);
   });
 
-  it("separa dominios: no coincide con el hash de un código", () => {
+  it("separa dominios: no coincide con otro uso del mismo secreto", () => {
     expect(hashDocument(SECRET, "123456")).not.toBe(hmacHex(SECRET, "123456"));
   });
 
@@ -42,33 +35,5 @@ describe("documentLast4", () => {
 
   it("rechaza cédulas muy cortas", () => {
     expect(() => documentLast4("123")).toThrow();
-  });
-});
-
-describe("hashOtp", () => {
-  it("ata el código al reto", () => {
-    const a = hashOtp(SECRET, "reto-a", "123456");
-    expect(a).toMatch(/^[0-9a-f]{64}$/);
-    expect(hashOtp(SECRET, "reto-b", "123456")).not.toBe(a);
-    expect(hashOtp(SECRET, "reto-a", "123457")).not.toBe(a);
-  });
-});
-
-describe("generateOtpCode", () => {
-  it("genera solo dígitos con la longitud pedida", () => {
-    for (let i = 0; i < 200; i++) expect(generateOtpCode(6)).toMatch(/^\d{6}$/);
-  });
-});
-
-describe("safeEqualHex", () => {
-  it("compara hashes", () => {
-    const h = hmacHex(SECRET, "x");
-    expect(safeEqualHex(h, h)).toBe(true);
-    expect(safeEqualHex(h, hmacHex(SECRET, "y"))).toBe(false);
-  });
-
-  it("no acepta longitudes distintas ni vacíos", () => {
-    expect(safeEqualHex("aa", "aabb")).toBe(false);
-    expect(safeEqualHex("", "")).toBe(false);
   });
 });

@@ -1,13 +1,19 @@
 import Link from "next/link";
-import { ArrowRight, CalendarClock, ReceiptText } from "lucide-react";
+import { ArrowRight, CalendarClock } from "lucide-react";
 
-import { ModuleGrid } from "@/components/modules/module-grid";
+import { PaymentHistory } from "@/components/payments/payment-history";
+import { SectionGrid } from "@/components/sections/section-grid";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatDate } from "@/lib/dates";
+import { PORTAL_SECTIONS } from "@/config/sections";
+import { getDb } from "@/db/client";
+import { formatDay } from "@/lib/dates";
+import { feeLabel } from "@/lib/fee-label";
 import { formatCOP } from "@/lib/money";
-import { demoResident } from "@/server/demo-data";
 import { requireResidentSession } from "@/server/auth/resident-session";
+import { UserError } from "@/server/errors";
+import { getResidentBalance, type ResidentBalance } from "@/server/payments/lot-fees";
+import { listLotPaymentHistory } from "@/server/payments/records";
 
 // La sesión se lee en cada petición (cookies): no hay shell estático útil.
 export const instant = false;
@@ -16,33 +22,80 @@ export const metadata = { title: "Inicio" };
 
 export default async function PortalHomePage() {
   const session = await requireResidentSession();
-  const r = demoResident;
-  const balance = r.charges.reduce((sum, c) => sum + c.amount, 0);
+  let balance: ResidentBalance | null = null;
+  let balanceError: string | null = null;
+  const history = (await listLotPaymentHistory(getDb(), session)).slice(0, 4);
+  try {
+    balance = await getResidentBalance(getDb(), session);
+  } catch (error) {
+    if (!(error instanceof UserError)) throw error;
+    balanceError = error.message;
+  }
 
   return (
     <div className="grid gap-6 lg:grid-cols-5">
       <div className="flex min-w-0 flex-col gap-6 lg:col-span-3">
         <div>
           <p className="text-muted-foreground">Hola, {session.userName} 👋</p>
-          <h1 className="text-3xl font-medium md:text-4xl">{session.unitLabel}</h1>
+          <h1 className="text-3xl md:text-4xl">{session.lotLabel}</h1>
         </div>
 
         <section className="relative overflow-hidden rounded-[1.75rem] bg-gradient-to-br from-lavender via-sky to-mint p-6 md:p-8">
           <div aria-hidden="true" className="absolute -top-10 -right-10 size-40 rounded-full bg-white/40 blur-2xl" />
           <p className="relative text-sm font-semibold text-lavender-ink">Saldo a pagar</p>
-          <p className="relative mt-1 font-serif text-5xl font-semibold tracking-tight md:text-6xl">
-            {formatCOP(balance)}
-          </p>
-          <p className="relative mt-2 flex items-center gap-1.5 text-sm text-foreground/70">
-            <CalendarClock className="size-4" />
-            Vence el {formatDate(new Date(r.dueDate))}
-          </p>
+          {balance ? (
+            <>
+              <p className="relative mt-1 text-5xl font-semibold tracking-tight md:text-6xl" data-testid="home-balance">
+                {formatCOP(balance.total)}
+              </p>
+              <p className="relative mt-2 text-sm text-foreground/70">
+                Capital {formatCOP(balance.capital)} · Intereses de mora {formatCOP(balance.interest)}
+              </p>
+              {balance.fees.length === 0 ? (
+                <p className="relative mt-1 text-sm font-semibold" data-testid="home-up-to-date">
+                  Estás al día.
+                  {balance.advance
+                    ? ` Puedes pagar por adelantado la ${feeLabel(balance.advance).toLowerCase()}.`
+                    : null}
+                </p>
+              ) : (
+                <ul className="relative mt-4 grid gap-3 sm:grid-cols-2" aria-label="Cuotas pendientes">
+                  {balance.fees.map((fee) => (
+                    <li key={fee.feeId} className="rounded-2xl bg-white/60 p-4" data-testid="home-fee">
+                      <p className="text-sm font-semibold">{feeLabel(fee)}</p>
+                      <dl className="mt-2 grid grid-cols-2 gap-y-0.5 text-sm">
+                        <dt className="text-foreground/70">Capital</dt>
+                        <dd className="text-right">{formatCOP(fee.capital)}</dd>
+                        <dt className="text-foreground/70">Mora al día de hoy</dt>
+                        <dd className="text-right">{formatCOP(fee.interest)}</dd>
+                        <dt className="font-semibold">Total</dt>
+                        <dd className="text-right font-semibold">{formatCOP(fee.capital + fee.interest)}</dd>
+                      </dl>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {balance.credit > 0 ? (
+                <p className="relative mt-1 text-sm font-semibold text-mint-ink" data-testid="home-credit">
+                  Saldo a favor: {formatCOP(balance.credit)}
+                </p>
+              ) : null}
+              <p className="relative mt-1 flex items-center gap-1.5 text-sm text-foreground/70">
+                <CalendarClock className="size-4" />
+                Calculado al {formatDay(balance.asOf)}
+              </p>
+            </>
+          ) : (
+            <p className="relative mt-2 text-sm text-foreground/80">{balanceError}</p>
+          )}
           <div className="relative mt-6 flex flex-col gap-2 sm:flex-row">
-            <Button asChild size="lg">
-              <Link href="/portal/pagar">
-                Pagar con PSE <ArrowRight />
-              </Link>
-            </Button>
+            {balance && (balance.total > 0 || balance.advance) ? (
+              <Button asChild size="lg">
+                <Link href="/portal/pagar">
+                  {balance.total > 0 ? "Pagar" : "Pagar por adelantado"} <ArrowRight />
+                </Link>
+              </Button>
+            ) : null}
             <Button asChild size="lg" variant="outline" className="border-white/70 bg-white/50 hover:bg-white/80">
               <Link href="/portal/pagos">Ver mis pagos</Link>
             </Button>
@@ -50,11 +103,10 @@ export default async function PortalHomePage() {
         </section>
 
         <section>
-          <h2 className="mb-3 text-xl font-medium">Servicios</h2>
-          <ModuleGrid
-            section="portal"
-            modules={["payments", "portfolio", "reservations", "pqr", "announcements"]}
-            enabled={session.enabledModules}
+          <h2 className="mb-3 text-xl">Servicios</h2>
+          <SectionGrid
+            area="portal"
+            sections={PORTAL_SECTIONS.filter((s) => s.slug !== "inicio" && s.slug !== "pagar")}
           />
         </section>
       </div>
@@ -69,20 +121,7 @@ export default async function PortalHomePage() {
           </CardAction>
         </CardHeader>
         <CardContent>
-          <ul className="flex flex-col gap-2">
-            {r.history.map((h) => (
-              <li key={h.id} className="flex items-center gap-3 rounded-xl bg-muted/70 p-3">
-                <span className="grid size-9 place-items-center rounded-full bg-mint text-mint-ink">
-                  <ReceiptText className="size-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold">{h.concept}</p>
-                  <p className="text-xs text-muted-foreground">{formatDate(new Date(h.paidAt))}</p>
-                </div>
-                <span className="text-sm font-semibold">{formatCOP(h.amount)}</span>
-              </li>
-            ))}
-          </ul>
+          <PaymentHistory rows={history} compact />
         </CardContent>
       </Card>
     </div>

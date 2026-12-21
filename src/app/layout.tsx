@@ -1,44 +1,44 @@
+import type { CSSProperties } from "react";
 import type { Metadata, Viewport } from "next";
-import { Fraunces, Plus_Jakarta_Sans } from "next/font/google";
+import { Montserrat } from "next/font/google";
+
+import { brand } from "@/config/brand";
 
 import "./globals.css";
 
-/** Títulos: serif elegante. Texto: sans moderna y muy legible en móvil. */
-const fraunces = Fraunces({
-  variable: "--font-fraunces",
+const brandFont = Montserrat({
+  variable: "--font-brand",
   subsets: ["latin"],
-  style: ["normal", "italic"],
-});
-
-const jakarta = Plus_Jakarta_Sans({
-  variable: "--font-jakarta",
-  subsets: ["latin"],
+  weight: ["400", "500", "600", "800"],
+  display: "swap",
 });
 
 export const metadata: Metadata = {
   title: {
-    default: "Kopro · Administración de propiedad horizontal",
-    template: "%s · Kopro",
+    default: `${brand.name} · ${brand.slogan}`,
+    template: `%s · ${brand.name}`,
   },
-  description:
-    "Pagos en línea, comprobantes y comunicación con residentes para conjuntos residenciales en Colombia.",
-  applicationName: "Kopro",
-  appleWebApp: { capable: true, title: "Kopro", statusBarStyle: "default" },
+  description: `${brand.slogan}: ${brand.services.join(", ")}. Consulta tu saldo, paga en línea y descarga tus comprobantes.`,
+  applicationName: brand.name,
+  appleWebApp: { capable: true, title: brand.name, statusBarStyle: "default" },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#f7f4fc",
+  themeColor: brand.colors.primary,
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
 };
 
+/** Conecta los colores de la marca con el tema (`globals.css`). */
+const brandColors = {
+  "--brand-primary": brand.colors.primary,
+  "--brand-accent": brand.colors.accent,
+} as CSSProperties;
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html
-      lang="es-CO"
-      className={`${fraunces.variable} ${jakarta.variable} h-full antialiased`}
-    >
+    <html lang="es-CO" className={`${brandFont.variable} h-full antialiased`} style={brandColors}>
       <body className="flex min-h-full flex-col">{children}</body>
     </html>
   );

@@ -2,77 +2,47 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import {
-  CreditCard,
-  History,
-  House,
-  LayoutDashboard,
-  LayoutGrid,
-  Lock,
-  type LucideIcon,
-} from "lucide-react";
+import { LayoutGrid, Lock, type LucideIcon } from "lucide-react";
 
-import { moduleIcons } from "@/components/brand/module-icon";
-import { MODULES, type ModuleKey } from "@/config/modules";
+import { sectionIcon } from "@/components/brand/section-icon";
+import { type Area, COMING_SOON_LABEL, type SectionSlug, SECTIONS } from "@/config/sections";
 import { cn } from "@/lib/utils";
 
-export type Section = "admin" | "portal";
+export type Section = Area;
 
 type NavItem = {
   href: string;
   label: string;
   icon: LucideIcon;
-  locked?: boolean;
-  /** Coincidencia exacta (para la página de inicio de cada sección). */
-  exact?: boolean;
+  /** Sección «coming_soon»: se muestra con candado y sin enlace. */
+  locked: boolean;
+  /** Coincidencia exacta (para la página de inicio de cada área). */
+  exact: boolean;
 };
 
-const ADMIN_MODULES: ModuleKey[] = [
-  "portfolio",
-  "reservations",
-  "pqr",
-  "announcements",
-  "gatehouse",
-  "assemblies",
-  "maintenance",
-];
+/** Barra inferior del celular: lo más usado y «Más» con todas las secciones. */
+const MOBILE: Record<Area, readonly SectionSlug[]> = {
+  admin: ["inicio", "lotes", "pagos", "cuotas"],
+  portal: ["inicio", "pagar", "pagos"],
+};
 
-const PORTAL_MODULES: ModuleKey[] = ["portfolio", "reservations", "pqr", "announcements"];
-
-function moduleItem(section: Section, key: ModuleKey, enabled: readonly ModuleKey[]): NavItem {
-  const m = MODULES[key];
+function buildNav(area: Area, showProjects: boolean) {
+  const items = SECTIONS[area]
+    .filter((s) => showProjects || !s.superadminOnly)
+    .map(
+      (s): NavItem & { slug: SectionSlug } => ({
+        slug: s.slug,
+        href: s.href,
+        label: s.name,
+        icon: sectionIcon(area, s.slug),
+        locked: s.status === "coming_soon",
+        exact: s.href === `/${area}`,
+      }),
+    );
+  const more: NavItem = { href: `/${area}/secciones`, label: "Más", icon: LayoutGrid, locked: false, exact: true };
   return {
-    href: `/${section}/modulos/${m.slug}`,
-    label: m.name,
-    icon: moduleIcons[key],
-    locked: !enabled.includes(key),
-  };
-}
-
-function buildNav(section: Section, enabled: readonly ModuleKey[]) {
-  if (section === "admin") {
-    const home: NavItem = { href: "/admin", label: "Inicio", icon: LayoutDashboard, exact: true };
-    const payments: NavItem = { href: "/admin/pagos", label: "Pagos", icon: CreditCard };
-    return {
-      sidebar: [home, payments, ...ADMIN_MODULES.map((k) => moduleItem(section, k, enabled))],
-      mobile: [
-        home,
-        payments,
-        { href: "/admin/modulos", label: "Módulos", icon: LayoutGrid } satisfies NavItem,
-      ],
-    };
-  }
-  const home: NavItem = { href: "/portal", label: "Inicio", icon: House, exact: true };
-  const pay: NavItem = { href: "/portal/pagar", label: "Pagar", icon: CreditCard };
-  const history: NavItem = { href: "/portal/pagos", label: "Mis pagos", icon: History };
-  return {
-    sidebar: [home, pay, history, ...PORTAL_MODULES.map((k) => moduleItem(section, k, enabled))],
-    mobile: [
-      home,
-      pay,
-      history,
-      { href: "/portal/modulos", label: "Más", icon: LayoutGrid, exact: true } satisfies NavItem,
-    ],
+    sidebar: items,
+    mobile: [...MOBILE[area].flatMap((slug) => items.filter((i) => i.slug === slug)), more],
   };
 }
 
@@ -82,15 +52,38 @@ function useIsActive() {
     item.exact ? pathname === item.href : pathname.startsWith(item.href);
 }
 
-type NavProps = { section: Section; enabled: readonly ModuleKey[] };
+type NavProps = {
+  section: Section;
+  showProjects: boolean;
+  /** Contadores por enlace (p. ej. alertas sin revisar). */
+  badges?: Readonly<Record<string, number>>;
+};
 
 /** Navegación lateral para escritorio. */
-export function SidebarNav({ section, enabled }: NavProps) {
+export function SidebarNav({ section, showProjects, badges = {} }: NavProps) {
   const isActive = useIsActive();
-  const items = buildNav(section, enabled).sidebar;
+  const items = buildNav(section, showProjects).sidebar;
   return (
     <ul className="flex flex-col gap-1">
       {items.map((item) => {
+        if (item.locked) {
+          return (
+            <li key={item.href}>
+              <div
+                aria-disabled="true"
+                data-testid="nav-locked"
+                className="flex cursor-default items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted-foreground/80"
+              >
+                <item.icon className="size-[18px] opacity-60" />
+                <span className="flex-1">
+                  {item.label}
+                  <span className="block text-[11px] font-normal">{COMING_SOON_LABEL}</span>
+                </span>
+                <Lock className="size-3.5 opacity-50" aria-label="Bloqueado" />
+              </div>
+            </li>
+          );
+        }
         const active = isActive(item);
         return (
           <li key={item.href}>
@@ -104,7 +97,15 @@ export function SidebarNav({ section, enabled }: NavProps) {
             >
               <item.icon className={cn("size-[18px]", active && "text-primary")} />
               <span className="flex-1">{item.label}</span>
-              {item.locked ? <Lock className="size-3.5 opacity-50" aria-label="Bloqueado" /> : null}
+              {badges[item.href] ? (
+                <span
+                  className="grid min-w-5 place-items-center rounded-full bg-destructive px-1.5 text-[11px] font-semibold text-white"
+                  aria-label={`${badges[item.href]} sin revisar`}
+                  data-testid="nav-badge"
+                >
+                  {badges[item.href]}
+                </span>
+              ) : null}
             </Link>
           </li>
         );
@@ -114,13 +115,13 @@ export function SidebarNav({ section, enabled }: NavProps) {
 }
 
 /** Barra inferior estilo app para móvil. */
-export function BottomNav({ section, enabled }: NavProps) {
+export function BottomNav({ section, showProjects }: NavProps) {
   const isActive = useIsActive();
-  const items = buildNav(section, enabled).mobile;
+  const items = buildNav(section, showProjects).mobile;
   return (
     <nav
       aria-label="Navegación principal"
-      className="fixed inset-x-0 bottom-0 z-40 border-t bg-card/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg lg:hidden"
+      className="fixed inset-x-0 bottom-0 z-40 border-t bg-card/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg lg:hidden print:hidden"
     >
       <ul
         className="mx-auto grid max-w-md"

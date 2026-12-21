@@ -12,7 +12,7 @@ export async function createTestDb() {
   const pg = new PGlite();
   await pg.exec(`
     create schema auth;
-    create table auth.users (id uuid primary key, email varchar(255));
+    create table auth.users (id uuid primary key, email varchar(255), raw_app_meta_data jsonb);
   `);
   const db = drizzle(pg, { schema });
   await migrate(db, { migrationsFolder });

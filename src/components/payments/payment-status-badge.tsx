@@ -1,20 +1,18 @@
 import { Badge } from "@/components/ui/badge";
+import { PAYMENT_RECORD_STATUS_LABELS, type PaymentRecordStatus } from "@/config/payments";
 
-export type PaymentStatus = "aprobado" | "pendiente" | "rechazado";
-
-const statusConfig: Record<PaymentStatus, { label: string; variant: "mint" | "butter" | "rose" }> = {
-  aprobado: { label: "Aprobado", variant: "mint" },
-  pendiente: { label: "Pendiente", variant: "butter" },
-  rechazado: { label: "Rechazado", variant: "rose" },
+const VARIANTS: Record<PaymentRecordStatus, "mint" | "butter" | "rose" | "outline"> = {
+  applied: "mint",
+  unapplied: "butter",
+  reversed: "rose",
+  declined: "outline",
 };
 
-export function PaymentStatusBadge({ status }: { status: PaymentStatus }) {
-  const c = statusConfig[status];
-  return <Badge variant={c.variant}>{c.label}</Badge>;
+/** Estado de un pago (derivado: el comprobante nunca se edita). */
+export function PaymentStatusBadge({ status }: { status: PaymentRecordStatus }) {
+  return (
+    <Badge variant={VARIANTS[status]} data-testid="payment-status">
+      {PAYMENT_RECORD_STATUS_LABELS[status]}
+    </Badge>
+  );
 }
-
-export const paymentStatusLabels: Record<PaymentStatus, string> = {
-  aprobado: statusConfig.aprobado.label,
-  pendiente: statusConfig.pendiente.label,
-  rechazado: statusConfig.rechazado.label,
-};

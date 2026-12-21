@@ -1,0 +1,109 @@
+import { BellRing } from "lucide-react";
+
+import { PageHeader } from "@/components/layout/page-header";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
+import { hasRole, WRITE_ROLES } from "@/config/roles";
+import { getDb } from "@/db/client";
+import { formatDateTime } from "@/lib/dates";
+import { formatCOP } from "@/lib/money";
+import { requireProjectSession } from "@/server/auth/staff-session";
+import { listPaymentAlerts, type PaymentAlertKind, type PaymentAlertRow } from "@/server/payments/alerts";
+
+import { ReprocessButton } from "./reprocess-button";
+import { ReviewAlertButton } from "./review-button";
+
+// La sesión se lee en cada petición (cookies): no hay shell estático útil.
+export const instant = false;
+
+export const metadata = { title: "Alertas de pagos" };
+
+const KIND: Record<PaymentAlertKind, { title: string; variant: "mint" | "rose" | "butter" }> = {
+  credit: { title: "Saldo a favor", variant: "mint" },
+  mismatch: { title: "Monto o referencia no coinciden", variant: "rose" },
+  intent_closed: { title: "Pago aprobado de un intento cerrado", variant: "rose" },
+  status_changed: { title: "La transacción cambió de estado", variant: "rose" },
+  unprocessable: { title: "Pago pendiente de aplicar", variant: "butter" },
+  reversal: { title: "Pago anulado y revertido", variant: "rose" },
+  missing_parameter: { title: "Falta un parámetro de mora", variant: "butter" },
+};
+
+function detail(alert: PaymentAlertRow): string {
+  const amount = alert.amount === null ? "monto no exacto en pesos" : formatCOP(alert.amount);
+  switch (alert.kind) {
+    case "credit":
+      return alert.adjustmentReason !== null
+        ? `Saldo a favor por ajuste de ${formatCOP(alert.amount ?? 0)}: el capital o la mora ya pagados quedaron por encima de lo recalculado. Motivo del ajuste: ${alert.adjustmentReason}. Se aplicará solo a la próxima cuota.`
+        : `Excedente de ${formatCOP(alert.amount ?? 0)}. Se aplicará solo a la próxima cuota.`;
+    case "mismatch":
+      return `Wompi informó ${amount}; se esperaba ${formatCOP(alert.expectedAmount ?? 0)}. No se aplicó nada.`;
+    case "intent_closed":
+      return `Wompi aprobó ${amount} para un intento ya cerrado. No se aplicó: revisa con Wompi.`;
+    case "status_changed":
+      return "Una transacción ya procesada volvió con otro estado. Revisa con Wompi.";
+    case "unprocessable":
+      return alert.applied
+        ? `Pago de ${amount} aprobado y ya aplicado al reprocesarlo.`
+        : `Pago de ${amount} aprobado en Wompi que aún no se aplica al saldo. Motivo: ${alert.reason ?? "falta información de mora"} Complétalo y pulsa «Reprocesar».`;
+    case "reversal":
+      return `Wompi anuló un pago de ${amount} que ya estaba aplicado. Se revirtió con un ajuste: el lote vuelve a deber lo que cubría.`;
+    case "missing_parameter":
+      return `Un residente no pudo ver su saldo ni pagar. Motivo: ${alert.reason ?? "falta información de mora"} Regístralo en Mora.`;
+  }
+}
+
+export default async function PaymentAlertsPage() {
+  const session = await requireProjectSession();
+  const canReview = hasRole(session.role, WRITE_ROLES);
+  const alerts = await listPaymentAlerts(getDb(), session);
+
+  return (
+    <>
+      <PageHeader
+        title="Alertas de pagos"
+        description="Pagos con saldo a favor, pendientes de aplicar, anulados o con inconsistencias frente a Wompi. Márcalas como revisadas cuando las atiendas."
+      />
+      {alerts.length === 0 ? (
+        <Card>
+          <CardContent className="flex flex-col items-center gap-2 py-10 text-center">
+            <BellRing className="size-8 text-muted-foreground" />
+            <p className="font-semibold">Sin alertas</p>
+            <p className="text-sm text-muted-foreground">Aquí aparecerán los pagos que requieran revisión.</p>
+          </CardContent>
+        </Card>
+      ) : (
+        <ul className="flex flex-col gap-3" aria-label="Alertas de pagos">
+          {alerts.map((alert) => (
+            <li key={alert.id}>
+              <Card>
+                <CardContent className="flex flex-col gap-3 py-4 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={KIND[alert.kind].variant}>{KIND[alert.kind].title}</Badge>
+                      {alert.reviewedAt ? <Badge variant="outline">Revisada</Badge> : <Badge variant="butter">Pendiente</Badge>}
+                    </div>
+                    <p className="font-medium">{alert.lotLabel}</p>
+                    <p className="text-sm text-muted-foreground">{detail(alert)}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {formatDateTime(alert.createdAt)}
+                      {alert.transactionId
+                        ? ` · Referencia ${alert.reference ?? "—"} · Transacción ${alert.transactionId}`
+                        : null}
+                    </p>
+                  </div>
+                  {canReview && !alert.reviewedAt ? (
+                    alert.kind === "unprocessable" ? (
+                      <ReprocessButton projectId={session.projectId} alertId={alert.id} />
+                    ) : (
+                      <ReviewAlertButton projectId={session.projectId} alertId={alert.id} />
+                    )
+                  ) : null}
+                </CardContent>
+              </Card>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}

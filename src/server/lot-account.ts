@@ -1,0 +1,115 @@
+import "server-only";
+
+import { and, asc, desc, eq, sql } from "drizzle-orm";
+
+import type { FeeKind } from "@/config/fees";
+import type { LotStatus } from "@/config/lots";
+import { STAFF_ROLES } from "@/config/roles";
+import { adjustments, fees, lotCredits, lots } from "@/db/schema";
+import { todayInBogota } from "@/lib/dates";
+
+import type { ProjectSession } from "./auth/staff-session";
+import type { Db } from "./auth/types";
+import { BalanceUnavailableError, computeLotBalance, type LotBalance } from "./payments/lot-fees";
+import { lotPaymentsWithAllocations, type LotPayment } from "./payments/records";
+import { assertRole } from "./session";
+
+export type LotAdjustment = {
+  id: string;
+  kind: "manual" | "payment_reversal";
+  amount: number;
+  reason: string;
+  createdAt: Date;
+  /** Cuota que corrige (ajuste manual). */
+  fee: { id: string; period: string; kind: FeeKind } | null;
+  /** Referencia del pago que revierte (anulación). */
+  paymentReference: string | null;
+  /** Saldo a favor que dejó el ajuste (capital + mora pagados de más); 0 si no dejó. */
+  credit: number;
+  /** De ese saldo a favor, cuánto es capital pagado de más. */
+  creditCapital: number;
+};
+
+export type LotAccount = {
+  lot: { id: string; blockNumber: string; lotNumber: string; status: LotStatus };
+  asOf: string;
+  /**
+   * Saldo calculado con el mismo cálculo que ve el residente (`computeLotBalance`).
+   * Si falta un parámetro de mora, `missingParameter` dice cuál, para la administración.
+   */
+  balance: { ok: true; data: LotBalance } | { ok: false; missingParameter: string };
+  adjustments: LotAdjustment[];
+  payments: LotPayment[];
+};
+
+/**
+ * Estado de cuenta de un lote para el panel: saldo por cuota, ajustes y pagos
+ * con su imputación. Lectura para todos los roles del panel, solo en el
+ * proyecto de la sesión. Null si el lote no es de ese proyecto.
+ */
+export async function getLotAccount(
+  db: Db,
+  session: ProjectSession,
+  lotId: string,
+  asOf: string = todayInBogota(),
+): Promise<LotAccount | null> {
+  assertRole(session, STAFF_ROLES);
+  if (!/^[0-9a-f-]{36}$/i.test(lotId)) return null;
+  const scope = { projectId: session.projectId, lotId };
+  const [lot] = await db
+    .select({ id: lots.id, blockNumber: lots.blockNumber, lotNumber: lots.lotNumber, status: lots.status })
+    .from(lots)
+    .where(and(eq(lots.projectId, scope.projectId), eq(lots.id, lotId)));
+  if (!lot) return null;
+
+  const [balance, adjustmentRows, payments] = await Promise.all([
+    computeLotBalance(db, scope, asOf).then(
+      (data) => ({ ok: true as const, data }),
+      (error: unknown) => {
+        if (error instanceof BalanceUnavailableError) return { ok: false as const, missingParameter: error.reason };
+        throw error;
+      },
+    ),
+    db
+      .select({
+        id: adjustments.id,
+        kind: adjustments.kind,
+        amount: adjustments.amount,
+        reason: adjustments.reason,
+        createdAt: adjustments.createdAt,
+        feeId: fees.id,
+        feePeriod: fees.period,
+        feeKind: fees.kind,
+        paymentId: adjustments.paymentId,
+        credit: sql<number>`coalesce(${lotCredits.amount}, 0)`.mapWith(Number),
+        creditCapital: sql<number>`coalesce(${lotCredits.refundedCapital}, 0)`.mapWith(Number),
+      })
+      .from(adjustments)
+      .leftJoin(fees, and(eq(fees.projectId, adjustments.projectId), eq(fees.id, adjustments.feeId)))
+      .leftJoin(
+        lotCredits,
+        and(eq(lotCredits.projectId, adjustments.projectId), eq(lotCredits.adjustmentId, adjustments.id)),
+      )
+      .where(and(eq(adjustments.projectId, scope.projectId), eq(adjustments.lotId, lotId)))
+      .orderBy(desc(adjustments.createdAt), asc(adjustments.id)),
+    lotPaymentsWithAllocations(db, scope.projectId, lotId),
+  ]);
+
+  return {
+    lot,
+    asOf,
+    balance,
+    payments,
+    adjustments: adjustmentRows.map((a) => ({
+      id: a.id,
+      kind: a.kind,
+      amount: a.amount,
+      reason: a.reason,
+      createdAt: a.createdAt,
+      fee: a.feeId && a.feePeriod && a.feeKind ? { id: a.feeId, period: a.feePeriod, kind: a.feeKind } : null,
+      paymentReference: a.paymentId ? (payments.find((p) => p.paymentId === a.paymentId)?.reference ?? null) : null,
+      credit: a.credit,
+      creditCapital: a.creditCapital,
+    })),
+  };
+}

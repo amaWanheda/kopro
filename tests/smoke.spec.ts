@@ -1,35 +1,96 @@
 import { expect, test } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 
-test("la página de inicio carga y lleva al ingreso", async ({ page }) => {
+import { brand } from "../src/config/brand";
+import { bogotaYear } from "../src/lib/dates";
+import { BACKEND_URL } from "./support/env";
+
+const RIGHTS = `© ${bogotaYear(new Date())} ${brand.copyrightHolder} Todos los derechos reservados.`;
+
+test("la portada muestra la marca, el formulario y el pie de página", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1 })).toContainText("más simple");
-  await page.getByRole("link", { name: "Ingresar" }).first().click();
-  await expect(page).toHaveURL(/\/ingresar$/);
+  await expect(page).toHaveTitle(`${brand.name} · ${brand.slogan}`);
+
+  const logo = page.getByAltText(brand.logos.full.alt);
+  await expect(logo).toBeVisible();
+  // Visible y además cargado: un archivo roto también ocupa espacio.
+  await expect
+    .poll(() => logo.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBeGreaterThan(0);
+
+  await expect(page.getByRole("combobox", { name: "Proyecto" })).toBeVisible();
+  for (const label of ["Manzana", "Lote", "Número de cédula"]) {
+    await expect(page.getByLabel(label)).toBeVisible();
+  }
+
+  const footer = page.getByRole("contentinfo");
+  await expect(footer).toContainText(RIGHTS);
+  await expect(footer).toContainText(`Desarrollado por ${brand.developer}`);
+
+  await page.getByRole("link", { name: "Ingreso administración" }).click();
+  await expect(page).toHaveURL(/\/admin\/ingresar$/);
+  await expect(page.getByRole("contentinfo")).toContainText(RIGHTS);
 });
 
-test("el ingreso pide cédula y apartamento juntos", async ({ page }) => {
+test("el residente ingresa desde la portada y, con sesión, vuelve a su portal", async ({ page }) => {
+  const project = `Proyecto ${randomUUID()}`;
+  const cedula = "1020304050";
+  const seeded = await page.request.post(`${BACKEND_URL}/seed`, { data: { project, cedula } });
+  expect(seeded.ok()).toBe(true);
+
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Proyecto" }).click();
+  await page.getByPlaceholder("Buscar proyecto…").fill(project);
+  await page.getByRole("option", { name: project }).click();
+  await page.getByLabel("Manzana").fill("4");
+  await page.getByLabel("Lote").fill("12");
+  await page.getByLabel("Número de cédula").fill(cedula);
+  await page.getByRole("button", { name: "Ingresar" }).click();
+
+  await expect(page).toHaveURL(/\/portal$/);
+  await expect(page.getByRole("heading", { name: "Manzana 4 · Lote 12" })).toBeVisible();
+  // Uno en la barra lateral (escritorio) y otro en el encabezado (celular): solo se ve uno.
+  const logo = page.getByAltText(brand.logos.compact.alt, { exact: true }).filter({ visible: true });
+  await expect(logo).toHaveCount(1);
+  await expect
+    .poll(() => logo.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBeGreaterThan(0);
+  await expect(page.getByAltText(brand.logos.full.alt).filter({ visible: true })).toHaveCount(0);
+  await expect(page.getByRole("contentinfo")).toContainText(RIGHTS);
+
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/portal$/);
+
+  await page.getByRole("button", { name: "Cerrar sesión" }).click();
+  await expect(page.getByRole("combobox", { name: "Proyecto" })).toContainText(project);
+  await expect(page).toHaveURL(/:\d+\/$/);
+});
+
+test("/ingresar redirige a la portada", async ({ page }) => {
   await page.goto("/ingresar");
+  await expect(page).toHaveURL(/:\d+\/$/);
+  await expect(page.getByRole("combobox", { name: "Proyecto" })).toBeVisible();
+});
+
+test("el ingreso exige elegir el proyecto", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("Manzana").fill("4");
+  await page.getByLabel("Lote").fill("12");
   await page.getByLabel("Número de cédula").fill("1020304050");
-  await page.getByRole("button", { name: /Enviar código/ }).click();
-  await expect(page.getByText(/número del apartamento/)).toBeVisible();
-  await page.getByLabel("Número de cédula").fill("");
-  await page.getByLabel("Apartamento").fill("802");
-  await page.getByRole("button", { name: /Enviar código/ }).click();
-  await expect(page.getByText(/Escribe tu cédula/)).toBeVisible();
+  await page.getByRole("button", { name: "Ingresar" }).click();
+  await expect(page.getByText("Elige tu proyecto de la lista.")).toBeVisible();
 });
 
-test("el panel muestra los pagos con formato COP", async ({ page }) => {
-  await page.goto("/admin/pagos");
-  await expect(page.getByRole("heading", { name: "Pagos" })).toBeVisible();
-  await expect(page.getByText(/\$\d{1,3}(\.\d{3})+/).filter({ visible: true }).first()).toBeVisible();
-});
+for (const path of ["/admin", "/admin/pagos", "/admin/secciones", "/admin/secciones/reservas"]) {
+  test(`${path} sin sesión lleva al ingreso de administración`, async ({ page }) => {
+    await page.goto(path);
+    await expect(page).toHaveURL(/\/admin\/ingresar$/);
+    await expect(page.getByLabel("Correo")).toBeVisible();
+    await expect(page.getByLabel("Contraseña")).toBeVisible();
+  });
+}
 
-test("un módulo no contratado se ve bloqueado", async ({ page }) => {
-  await page.goto("/admin/modulos/reservas");
-  await expect(page.getByText("Disponible en el plan completo")).toBeVisible();
-});
-
-test("el portal sin sesión lleva al ingreso", async ({ page }) => {
+test("el portal sin sesión lleva a la portada", async ({ page }) => {
   await page.goto("/portal");
-  await expect(page).toHaveURL(/\/ingresar$/);
+  await expect(page).toHaveURL(/:\d+\/$/);
 });

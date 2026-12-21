@@ -15,6 +15,160 @@
       "when": 1797454725420,
       "tag": "0001_immutable_ledger",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797513831237,
+      "tag": "0002_conjunto_status",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797517296042,
+      "tag": "0003_drop_otp",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797517348707,
+      "tag": "0004_projects_and_lots",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797517382488,
+      "tag": "0005_login_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797519098359,
+      "tag": "0006_resident_consent_channel",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797548098817,
+      "tag": "0007_payment_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797549011261,
+      "tag": "0008_payment_intent_fees",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797552835826,
+      "tag": "0009_late_interest",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797554481070,
+      "tag": "0010_checkout_expiration",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797555591906,
+      "tag": "0011_payment_webhook",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797557144882,
+      "tag": "0012_rate_corrections_and_reversals",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797558294709,
+      "tag": "0013_fee_days_lock",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797727715740,
+      "tag": "0014_fines",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797731146050,
+      "tag": "0015_adjustment_credits",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797735618316,
+      "tag": "0016_adjustment_credit_capital",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797737015961,
+      "tag": "0017_one_resident_per_lot",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797741791153,
+      "tag": "0018_resident_soft_delete",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797807383479,
+      "tag": "0019_fee_assigned_on",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797818610510,
+      "tag": "0020_fee_months",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797821808725,
+      "tag": "0021_fee_visibility_days",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797823992618,
+      "tag": "0022_drop_project_modules",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797825381005,
+      "tag": "0023_reset_attempt_scopes",
+      "breakpoints": true
     }
   ]
 }

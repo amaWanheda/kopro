@@ -1,8 +1,46 @@
 # CLAUDE.md
 
-Plataforma web SaaS para administración de propiedad horizontal (Ley 675 de 2001) en Colombia.
-Multi-conjunto: varias copropiedades en el mismo sistema, con datos aislados.
-Primer cliente: 1.800 unidades, plan "Opción 1" (pagos en línea). Nombre comercial: por definir; no lo inventes.
+Idioma: responde siempre en español de España. Solo el código, las tablas y las variables van en inglés; los textos de la interfaz, en español de Colombia.
+
+Plataforma web SaaS para la administración de proyectos de lotes en Colombia.
+Multi-proyecto: varios proyectos en el mismo sistema, con datos aislados.
+Primer proyecto: MONTELUZ (el listado de lotes está en el PDF del proyecto; se ignoran los precios). El software se llama Kopro; en este proyecto lo personalizamos para el cliente SERVIGESTION PROCAMPESTRE S.A.S. (su marca es la que ve el usuario final). Más adelante el mismo software se usará para otros clientes: la marca (nombre, logo, lema, colores, tipografía, datos legales) va en una configuración de marca separada del código, nunca escrita a mano en los componentes, para poder cambiarla por cliente sin tocar la lógica.
+
+## Cliente y marca (configuración actual)
+
+Cliente: SERVIGESTION PROCAMPESTRE S.A.S. (razón social según su RUT). Lema: "Solución Integral 360°". Servicios: Inmobiliaria, Administración, Mantenimiento y Gestión Tributaria.
+
+Colores de marca (los únicos de la identidad; úsalos en toda la UI como variables de tema de Tailwind/shadcn alimentadas por la configuración de marca, nunca repetidos a mano):
+
+- Verde (primario): `#29795E`
+- Azul marino (secundario): `#173250`
+
+Neutros (blanco, grises) solo para fondos, bordes y texto. Verifica contraste AA en texto y botones.
+
+Tipografía: Montserrat (Google Fonts, cargada con `next/font`) como fuente única de la UI, definida en la configuración de marca. Pesos: 800 para títulos principales, 600 para subtítulos y botones, 400/500 para texto.
+
+## Etapa actual: DESARROLLO
+
+Todo es de prueba hasta lograr lo que queremos. No hay datos reales ni producción. Claude puede borrar, editar y crear datos en la base de datos de desarrollo, resetearla, rehacer migraciones y eliminar o reescribir código y archivos sin pedir confirmación. Las reglas de diseño de la app (dinero inmutable, `audit_log`, aislamiento por proyecto) se siguen implementando en el código: lo que se puede borrar libremente son los datos y el código de prueba, no esas garantías del producto. Esta libertad no incluye git ni secretos.
+
+## Modelo de negocio
+
+- **Proyecto** (antes "conjunto"): agrupa los lotes. Lo crea un `superadmin` y la lista crece con cada proyecto nuevo.
+- **Lote** (antes "unidad"/"apartamento"): pertenece a un proyecto y tiene número de manzana, número de lote, área en m², ubicación (`esquinero` o `medianero`) y estado (`disponible` o `vendido`). Único por proyecto + manzana + lote.
+- **Residente/cliente**: persona asociada a uno o más lotes de un proyecto.
+
+### Ingreso del residente al portal
+
+1. Selecciona el proyecto de una lista de proyectos activos.
+2. Número de manzana.
+3. Número de lote.
+4. Número de cédula.
+
+Entra directo, sin código OTP. Toda búsqueda se filtra por el proyecto elegido. Ante cualquier fallo, mensaje genérico que no revele si la cédula o el lote existen. Limita los intentos fallidos por IP y por lote.
+
+### Ingreso de administración
+
+Ingreso de administración (`superadmin`, `admin`, `consejo`, `contador`) al portal del administrador: usuario y contraseña con Supabase Auth. Mensaje genérico ante fallos y límite de intentos fallidos.
 
 ## Comandos
 
@@ -26,7 +64,9 @@ Antes de dar una tarea por terminada: `pnpm typecheck && pnpm lint && pnpm test`
 - Tareas en segundo plano con reintentos (mensajes, comprobantes, conciliación).
 - Hosting: Vercel. Errores: Sentry.
 
-POR DEFINIR (no elijas sin preguntar): proveedor de PostgreSQL (Supabase o Neon), autenticación (Better Auth o Supabase Auth), tareas en segundo plano (Trigger.dev o Inngest), pasarela (Wompi, ePayco o PayU) y proveedor de WhatsApp/SMS.
+Decidido: PostgreSQL en Supabase, autenticación con Supabase Auth, pasarela Wompi. Ingreso del residente: proyecto + manzana + lote + cédula, sin OTP. Ingreso de administración: usuario y contraseña.
+
+POR DEFINIR (no elijas sin preguntar): tareas en segundo plano (Trigger.dev o Inngest); proveedor de WhatsApp/SMS y de correo; dominio para `RESIDENT_AUTH_EMAIL_DOMAIN`.
 
 ## Estructura
 
@@ -44,36 +84,50 @@ POR DEFINIR (no elijas sin preguntar): proveedor de PostgreSQL (Supabase o Neon)
 - Pagos, cargos y ajustes son inmutables: no se borran ni se editan. Las correcciones se hacen con un ajuste o nota registrado.
 - Pago + actualización de saldo + comprobante en una sola transacción.
 - Webhooks: verifica la firma y procésalos de forma idempotente por referencia de transacción.
-- Restricciones en la base de datos (únicos, foreign keys, checks). Ejemplo: una sola cuota por unidad y periodo.
-- Interés de mora: tasa configurable con tope legal (1,5 veces el interés bancario corriente, sin superar la usura, art. 30 de la Ley 675). Nunca la dejes fija en el código.
-- Las cuotas las fija la asamblea: se cargan como parámetro.
+- Restricciones en la base de datos (únicos, foreign keys, checks). Ejemplo: una sola cuota por lote y periodo.
+- Interés de mora: tasa configurable con tope legal (sin superar la usura). Nunca la dejes fija en el código.
+- Las cuotas se cargan como parámetro, nunca fijas en el código.
 - Toda acción sobre dinero o datos personales se registra en `audit_log` (actor, acción, entidad, antes/después, fecha).
 - Todo cálculo de dinero lleva pruebas unitarias, incluidos los casos límite.
+- Si un pago supera el saldo, el excedente queda como saldo a favor del lote y se aplica automáticamente a la próxima cuota. Cada saldo a favor se registra en audit_log y genera una alerta para la administración.
 
-## Multi-conjunto y seguridad
+## Mora (cuotas de administración del condominio)
 
-- Toda tabla de negocio tiene `conjunto_id`, y toda consulta filtra por él. Nunca confíes en un `conjunto_id` que llegue del cliente: tómalo de la sesión.
+- Tasa de mora: 25 % efectivo anual, aprobada por la asamblea y guardada como parámetro por proyecto, nunca fija en el código. Cada mes se aplica la menor entre esa tasa y el tope legal del mes (1,5 × IBC certificado por la Superfinanciera).
+- El admin registra cada mes el IBC certificado en el panel. Se guarda el historial por mes y la mora se liquida por tramos cuando cambia.
+- La cuota ordinaria vence el día 1 de cada mes. Se puede pagar sin intereses hasta el día 5. Si se paga desde el día 6, los intereses se cuentan desde el día 2 (el día siguiente al vencimiento) hasta el día del pago.
+- Cálculo por días exactos de retraso, con la tasa diaria equivalente a la efectiva anual: (1 + tasa)^(1/365) − 1.
+- Interés solo sobre el capital vencido, nunca sobre intereses (sin anatocismo).
+- Cálculo interno con precisión decimal exacta (nunca float). El interés de cada cuota se redondea una sola vez al peso más cercano; se guarda y se cobra como entero.
+- Las cuotas extraordinarias y las multas no generan intereses de mora.
+- Pagos parciales: primero intereses y luego capital, empezando por la cuota más antigua.
+
+## Multi-proyecto y seguridad
+
+- Toda tabla de negocio tiene `project_id`, y toda consulta filtra por él. Nunca confíes en un `project_id` que llegue del cliente: tómalo de la sesión (en el ingreso, valida en el servidor que el proyecto elegido exista y esté activo).
 - Roles: `superadmin`, `admin`, `consejo` (solo lectura), `contador` (solo lectura y exportación), `residente`.
 - Verifica permisos en el servidor en cada server action y route handler.
 - Ley 1581 (Habeas Data): solo los datos mínimos, autorización registrada y nada de cédulas, teléfonos ni tokens en los logs.
 - Secretos solo en variables de entorno. Nunca los subas al repositorio.
 
-## Módulos y feature flags
+## Secciones del software (sin módulos ni planes)
 
-Cada conjunto tiene módulos activables. Lo no contratado se muestra bloqueado ("Disponible en el plan completo") y se protege también en el servidor.
+Kopro no se vende por suscripción ni por módulos: es un software para un cliente único que compra el producto completo y se entrega por versiones. No hay módulos activables por proyecto, feature flags comerciales ni textos de venta como "Disponible en el plan completo" u "Opción 2".
 
-- `payments` (Opción 1, activo): OTP por WhatsApp/SMS con cédula o apartamento, saldo, pago PSE, comprobante automático, panel de pagos, exportación contable a Excel.
-- `portfolio`, `reservations`, `pqr`, `announcements` (Opción 2): recordatorios, estado de cuenta, mora, acuerdos de pago, paz y salvo, reservas, PQR, circulares.
-- `gatehouse`, `assemblies`, `maintenance` (futuro).
+Las secciones son solo partes de la navegación. Las que aún no están desarrolladas se ven en el menú como bloqueadas con un texto neutro ("Próximamente") y su ruta también se bloquea en el servidor hasta que exista el código.
+
+- Versión 1 (en desarrollo): ingreso del residente, saldo, pago PSE, comprobante automático, panel de pagos, exportación contable a Excel.
+- Próximas secciones: recordatorios, estado de cuenta, mora, acuerdos de pago, paz y salvo, reservas, PQR, circulares, portería, asambleas y mantenimiento.
 
 ## Convenciones
 
 - Código, tablas y variables en inglés; textos de la interfaz en español de Colombia.
 - Moneda en formato `$1.234.567` (es-CO, sin decimales) y zona horaria `America/Bogota`.
-- Cambios mínimos y enfocados: no refactorices ni renombres lo que no se pidió.
+- Cambios enfocados en lo pedido; en desarrollo se puede borrar o reescribir lo necesario para lograrlo.
 - En un bug: primero escribe una prueba que lo reproduzca, luego corrígelo desde la causa raíz.
 - Si falta una regla de negocio que involucre dinero, pregunta antes de suponer.
 - No inventes APIs ni opciones de librerías: revisa la documentación o el código existente.
+- Ahorro de tokens: lee solo los archivos que vas a editar o que el prompt nombra. No explores el repositorio salvo que sea imprescindible. Mientras trabajas, ejecuta solo las pruebas afectadas, y la batería completa una vez al final.
 
 ## Git
 

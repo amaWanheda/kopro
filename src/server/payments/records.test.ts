@@ -1,0 +1,346 @@
+import type { PGlite } from "@electric-sql/pglite";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import readXlsxFile from "read-excel-file/node";
+
+import { paymentFiltersSchema } from "@/lib/validation/payment-filters";
+import { ADMIN, L1, L2, L3, NOW, P1, P2, handOverL1ToPedro, pedroSession, residentSession, seedPaymentsFixture, TODAY, TOTAL } from "@/test/payments-fixture";
+import { createTestDb } from "@/test/pglite";
+import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
+
+import type { ProjectSession } from "../auth/staff-session";
+import type { Db } from "../auth/types";
+import { ForbiddenError } from "../session";
+
+import { buildPaymentsWorkbook } from "./export-xlsx";
+import { createPaymentIntent } from "./intents";
+import {
+  exportPaymentRecords,
+  getPaymentDetail,
+  getResidentReceipt,
+  getStaffReceipt,
+  listLotPaymentHistory,
+  listPaymentRecords,
+  paymentTotals,
+} from "./records";
+import { handleWompiWebhook } from "./webhook";
+import type { WompiTransaction } from "./wompi/client";
+
+let pg: PGlite;
+let db: Db;
+let wompi: Map<string, WompiTransaction>;
+
+const staff = (role: ProjectSession["role"] = "admin", over: Partial<ProjectSession> = {}): ProjectSession => ({
+  authUserId: ADMIN,
+  userName: "Ana",
+  role,
+  projectId: P1,
+  projectName: "Proyecto A",
+  ...over,
+});
+const filters = (input: Record<string, string> = {}) => paymentFiltersSchema.parse(input);
+const rows = async <T = Record<string, unknown>>(sql: string) => (await pg.query<T>(sql)).rows;
+
+async function wompiSays(tx: WompiTransaction) {
+  wompi.set(tx.id, tx);
+  const at = tx.finalizedAt ?? NOW;
+  const status = await handleWompiWebhook(
+    db,
+    signedWompiEvent({ ...tx, status: tx.status.toUpperCase() }, { timestamp: Math.floor(at.getTime() / 1000) }),
+    null,
+    { eventsSecret: EVENTS_SECRET, environment: "sandbox", getTransaction: async (id) => wompi.get(id) ?? null },
+  );
+  expect(status).toBe(200);
+}
+
+/** 11:30 p. m. del 17/12/2026 en Bogotá (ya 18 en UTC). */
+const LATE_17 = new Date("2026-12-18T04:30:00.000Z");
+
+/**
+ * - KP-1: Laura abona $1.000.000 el 17/12 (Bogotá) y Wompi luego lo anula: Anulado.
+ * Después de KP-1 y KP-3 el lote pasa de Laura a Pedro.
+ * - KP-2: Pedro paga el total el 18/12: Aplicado, con saldo a favor.
+ * - KP-3: Laura intenta pagar el total y Wompi lo rechaza: Rechazado.
+ * - KP-4: Pedro abona $60.000, pero falta el IBC de una cuota de septiembre: Pendiente de aplicar.
+ */
+async function seedRecords() {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const deps = (reference: string) => ({ today: TODAY, now: NOW, newReference: () => reference });
+  await createPaymentIntent(db, residentSession(), { mode: "partial", amount: 1_000_000 }, deps("KP-1"));
+  await createPaymentIntent(db, residentSession(), { mode: "total" }, deps("KP-3"));
+  // El lote pasa a Pedro (un solo residente por lote); los intentos de Laura siguen vivos.
+  await handOverL1ToPedro(pg);
+  await createPaymentIntent(db, pedroSession(), { mode: "total" }, deps("KP-2"));
+  await createPaymentIntent(db, pedroSession(), { mode: "partial", amount: 60_000 }, deps("KP-4"));
+
+  const kp1 = wompiTransaction({ id: "tx-1", reference: "KP-1", amountInCents: 100_000_000, finalizedAt: LATE_17 });
+  await wompiSays(kp1);
+  await wompiSays(wompiTransaction({ id: "tx-2", reference: "KP-2", amountInCents: TOTAL * 100 }));
+  await wompiSays(wompiTransaction({ id: "tx-3", reference: "KP-3", amountInCents: TOTAL * 100, status: "declined" }));
+  await pg.exec(`insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by)
+    values ('${P1}', '${L1}', '2026-09-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}')`);
+  await wompiSays(wompiTransaction({ id: "tx-4", reference: "KP-4", amountInCents: 6_000_000 }));
+  await wompiSays({ ...kp1, status: "voided" });
+}
+
+beforeEach(async () => {
+  const test = await createTestDb();
+  pg = test.pg;
+  db = test.db;
+  await seedPaymentsFixture(pg);
+  wompi = new Map();
+  vi.restoreAllMocks();
+});
+
+describe("consulta de pagos del panel", () => {
+  it("deriva el estado de cada transacción y muestra la imputación resumida", async () => {
+    await seedRecords();
+    const { rows: list, total, page } = await listPaymentRecords(db, staff("consejo"), filters());
+    expect(total).toBe(4);
+    expect(page).toBe(1);
+    const byRef = Object.fromEntries(list.map((r) => [r.reference, r]));
+    const [credit] = await rows<{ amount: number }>(`select lc.amount from lot_credits lc join payments p on p.id = lc.payment_id where p.provider_transaction_id = 'tx-2'`);
+
+    expect(byRef["KP-1"]).toMatchObject({
+      status: "reversed",
+      amount: 1_000_000,
+      credit: 0,
+      receiptNumber: 1,
+      blockNumber: "4",
+      lotNumber: "12",
+      residentName: "Laura Gómez",
+      transactionId: "tx-1",
+      reversalReason: "Anulación en Wompi de la transacción tx-1",
+    });
+    expect(byRef["KP-1"]?.capital + (byRef["KP-1"]?.interest ?? 0)).toBe(1_000_000);
+    expect(byRef["KP-1"]?.reversalId).toEqual(expect.any(String));
+    expect(byRef["KP-2"]).toMatchObject({ status: "applied", amount: TOTAL, credit: credit?.amount, receiptNumber: 2, residentName: "Pedro Ruiz" });
+    expect((credit?.amount ?? 0) > 0).toBe(true);
+    expect(byRef["KP-3"]).toMatchObject({ status: "declined", paymentId: null, receiptNumber: null, capital: 0 });
+    expect(byRef["KP-4"]).toMatchObject({ status: "unapplied", paymentId: null, amount: 60_000 });
+  });
+
+  it("totales del filtro: recaudado = capital + intereses + saldos a favor; las anulaciones aparte", async () => {
+    await seedRecords();
+    const [credit] = await rows<{ amount: number }>(`select lc.amount from lot_credits lc join payments p on p.id = lc.payment_id where p.provider_transaction_id = 'tx-2'`);
+    const totals = await paymentTotals(db, staff(), filters());
+    expect(totals).toMatchObject({ count: 4, collected: TOTAL, credit: credit?.amount, reversedCount: 1, reversedAmount: 1_000_000 });
+    expect(totals.capital + totals.interest + totals.credit).toBe(totals.collected);
+  });
+
+  it("filtra por fechas de Bogotá, estado, manzana y búsqueda por lote o referencia", async () => {
+    await seedRecords();
+    const refs = async (input: Record<string, string>) =>
+      (await listPaymentRecords(db, staff(), filters(input))).rows.map((r) => r.reference).sort();
+
+    // 11:30 p. m. del 17 en Bogotá es el 17, aunque en UTC ya sea el 18.
+    expect(await refs({ from: "2026-12-17", to: "2026-12-17" })).toEqual(["KP-1"]);
+    expect(await refs({ status: "applied" })).toEqual(["KP-2"]);
+    expect(await refs({ status: "unapplied" })).toEqual(["KP-4"]);
+    expect(await refs({ status: "reversed" })).toEqual(["KP-1"]);
+    expect(await refs({ block: "4" })).toHaveLength(4);
+    expect(await refs({ block: "9" })).toEqual([]);
+    expect(await refs({ q: "kp-2" })).toEqual(["KP-2"]);
+    expect(await refs({ q: "12" })).toHaveLength(4);
+    expect(await refs({ q: "4-12" })).toHaveLength(4);
+    expect(await refs({ q: "4-13" })).toEqual([]);
+    expect(await refs({ q: "%" })).toEqual([]);
+    // Valores inválidos se ignoran.
+    expect(filters({ from: "2026-02-30", status: "otro", page: "-1" })).toMatchObject({ from: undefined, status: undefined, page: 1 });
+  });
+
+  it("solo ve el proyecto de la sesión", async () => {
+    await seedRecords();
+    expect((await listPaymentRecords(db, staff("admin", { projectId: "10000000-0000-4000-8000-000000000002" }), filters())).total).toBe(0);
+  });
+});
+
+describe("detalle de un pago", () => {
+  it("anulado: imputación por cuota, comprobante, ajuste de reversión y bitácora", async () => {
+    await seedRecords();
+    const [intent] = await rows<{ id: string }>(`select id from payment_intents where reference = 'KP-1'`);
+    const detail = await getPaymentDetail(db, staff("consejo"), intent?.id ?? "");
+    expect(detail?.record).toMatchObject({ status: "reversed", receiptNumber: 1, transactionId: "tx-1" });
+    expect(detail?.allocations.map((a) => a.period)).toEqual(["2026-10-01", "2026-11-01", "2026-12-01"]);
+    expect(detail?.allocations.reduce((s, a) => s + a.interest + a.capital, 0)).toBe(1_000_000);
+    expect(detail?.adjustments).toEqual([
+      expect.objectContaining({ id: detail?.record.reversalId, kind: "payment_reversal", amount: 1_000_000, reversedCredit: 0 }),
+    ]);
+    const actions = detail?.audit.map((a) => a.action) ?? [];
+    expect(actions).toEqual(expect.arrayContaining(["payment_intent.created", "payment.approved", "payment.reversed"]));
+  });
+
+  it("no muestra pagos de otro proyecto ni ids inválidos", async () => {
+    await seedRecords();
+    const [intent] = await rows<{ id: string }>(`select id from payment_intents where reference = 'KP-2'`);
+    expect(await getPaymentDetail(db, staff("admin", { projectId: "10000000-0000-4000-8000-000000000002" }), intent?.id ?? "")).toBeNull();
+    expect(await getPaymentDetail(db, staff(), "no-es-un-id")).toBeNull();
+  });
+});
+
+describe("exportación contable", () => {
+  it("solo superadmin, admin y contador; queda en la bitácora", async () => {
+    await seedRecords();
+    await expect(exportPaymentRecords(db, staff("consejo"), filters())).rejects.toThrow(ForbiddenError);
+    await exportPaymentRecords(db, staff("contador"), filters({ status: "applied" }));
+    expect(await rows(`select action, actor_user_id, after from audit_log where action = 'payments.exported'`)).toEqual([
+      {
+        action: "payments.exported",
+        actor_user_id: ADMIN,
+        after: { filters: { q: "", status: "applied" }, payments: 1, adjustments: 1 },
+      },
+    ]);
+  });
+
+  it("archivo .xlsx: muestra el tipo de cada cargo, también las multas, después de la ordinaria del periodo", async () => {
+    await pg.exec(`insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, reason, created_by)
+      values ('${P1}', '${L1}', '2026-12-01', 'fine', 80000, 'Decisión del consejo 3', 'Ruido', '${ADMIN}')`);
+    const deps = { today: TODAY, now: NOW, newReference: () => "KP-9" };
+    await createPaymentIntent(db, residentSession(), { mode: "total" }, deps);
+    await wompiSays(wompiTransaction({ id: "tx-9", reference: "KP-9", amountInCents: (TOTAL + 80_000) * 100 }));
+
+    const [sheet] = await readXlsxFile(await buildPaymentsWorkbook(await exportPaymentRecords(db, staff(), filters())));
+    const concepts = (sheet?.data ?? []).filter((l) => l[4] === "KP-9").map((l) => [l[8], l[9], l[10]]);
+    expect(concepts).toEqual([
+      ["Cuota ordinaria 2026-10", 16_600, 348_000],
+      ["Cuota ordinaria 2026-11", 10_002, 348_000],
+      ["Cuota ordinaria 2026-12", 3_618, 348_000],
+      ["Multa 2026-12", 0, 80_000],
+    ]);
+  });
+
+  it("archivo .xlsx: hoja de pagos con imputación por cuota y hoja de ajustes y anulaciones, en pesos enteros", async () => {
+    await seedRecords();
+    const data = await exportPaymentRecords(db, staff(), filters());
+    const file = await buildPaymentsWorkbook(data);
+
+    const sheets = await readXlsxFile(file);
+    expect(sheets.map((s) => s.sheet)).toEqual(["Pagos", "Ajustes y anulaciones"]);
+    const [header, ...lines] = sheets[0]?.data ?? [];
+    expect(header).toEqual([
+      "Fecha",
+      "Manzana",
+      "Lote",
+      "Residente",
+      "Referencia",
+      "Transacción Wompi",
+      "Comprobante",
+      "Estado",
+      "Concepto",
+      "Intereses",
+      "Capital",
+      "Saldo a favor",
+      "Total",
+      "Ajuste de reversión",
+    ]);
+    // KP-1 (3 cuotas), KP-2 (cuotas que cubrió + saldo a favor), KP-3 y KP-4 (una línea sin imputación).
+    const kp1 = lines.filter((l) => l[4] === "KP-1");
+    expect(kp1).toHaveLength(3);
+    expect(kp1.every((l) => l[7] === "Anulado")).toBe(true);
+    expect(kp1.reduce((s, l) => s + Number(l[12]), 0)).toBe(1_000_000);
+    const kp2 = lines.filter((l) => l[4] === "KP-2");
+    expect(kp2.at(-1)?.slice(8, 13)).toEqual(["Saldo a favor", 0, 0, data.lines.find((l) => l.record.reference === "KP-2")?.record.credit, data.lines.find((l) => l.record.reference === "KP-2")?.record.credit]);
+    expect(kp2.reduce((s, l) => s + Number(l[12]), 0)).toBe(TOTAL);
+    expect(lines.filter((l) => l[4] === "KP-3")).toEqual([[expect.anything(), "4", "12", "Laura Gómez", "KP-3", "tx-3", null, "Rechazado", "Sin imputación", 0, 0, 0, 0, null]]);
+    // Montos como números enteros, nunca texto con decimales.
+    expect(lines.flatMap((l) => l.slice(9, 13)).every((v) => Number.isInteger(v))).toBe(true);
+    // Sin cédulas.
+    expect(JSON.stringify(sheets)).not.toContain("4050");
+
+    const [adjHeader, ...adjustments] = sheets[1]?.data ?? [];
+    expect(adjHeader).toEqual([
+      "Fecha",
+      "Manzana",
+      "Lote",
+      "Tipo",
+      "Referencia del pago",
+      "Comprobante anulado",
+      "Motivo",
+      "Intereses revertidos",
+      "Capital revertido",
+      "Saldo a favor revertido",
+      "Monto",
+      "Id del ajuste",
+    ]);
+    expect(adjustments).toHaveLength(1);
+    expect(adjustments[0]?.slice(1, 7)).toEqual(["4", "12", "Anulación de pago", "KP-1", 1, "Anulación en Wompi de la transacción tx-1"]);
+    expect(adjustments[0]?.[10]).toBe(1_000_000);
+  });
+});
+
+describe("historial del portal", () => {
+  it("el residente ve los pagos de su lote; el anulado, como Anulado con el motivo", async () => {
+    await seedRecords();
+    const history = await listLotPaymentHistory(db, residentSession());
+    expect(history.map((h) => [h.reference, h.status]).sort()).toEqual([
+      ["KP-1", "reversed"],
+      ["KP-2", "applied"],
+      ["KP-4", "unapplied"],
+    ]);
+    expect(history.find((h) => h.reference === "KP-1")?.reversalReason).toBe("Anulación en Wompi de la transacción tx-1");
+    expect(await listLotPaymentHistory(db, residentSession({ lotId: "20000000-0000-4000-8000-000000000002" }))).toEqual([]);
+  });
+});
+
+describe("comprobante", () => {
+  const intentOf = async (reference: string) =>
+    (await rows<{ id: string }>(`select id from payment_intents where reference = '${reference}'`))[0]?.id ?? "";
+
+  it("pago aplicado: número, fecha, lote, valor, medio, referencia, imputación y saldo a favor; sin cédula ni nombre", async () => {
+    await seedRecords();
+    const id = await intentOf("KP-2");
+    const receipt = await getResidentReceipt(db, residentSession(), id);
+    expect(receipt).toMatchObject({
+      id,
+      number: 2,
+      projectName: "Proyecto A",
+      projectNit: "900123456",
+      blockNumber: "4",
+      lotNumber: "12",
+      amount: TOTAL,
+      transactionId: "tx-2",
+      reference: "KP-2",
+      status: "applied",
+      reversalReason: null,
+    });
+    const allocated = (receipt?.allocations ?? []).reduce((t, a) => t + a.interest + a.capital, 0);
+    expect(allocated + (receipt?.credit ?? 0)).toBe(TOTAL);
+    expect(receipt?.credit).toBeGreaterThan(0);
+    // Lo mismo para la administración, con cualquier rol de lectura.
+    for (const role of ["admin", "consejo", "contador", "superadmin"] as const) {
+      expect(await getStaffReceipt(db, staff(role), id)).toEqual(receipt);
+    }
+    expect(JSON.stringify(receipt)).not.toMatch(/4050|Laura|Pedro/);
+  });
+
+  it("pago anulado: el comprobante sigue disponible y dice que se anuló", async () => {
+    await seedRecords();
+    expect(await getResidentReceipt(db, residentSession(), await intentOf("KP-1"))).toMatchObject({
+      number: 1,
+      status: "reversed",
+      reversalReason: expect.stringContaining("Anulación en Wompi"),
+    });
+  });
+
+  it("sin comprobante para pagos rechazados o pendientes de aplicar", async () => {
+    await seedRecords();
+    for (const reference of ["KP-3", "KP-4"]) {
+      const id = await intentOf(reference);
+      expect(await getResidentReceipt(db, residentSession(), id)).toBeNull();
+      expect(await getStaffReceipt(db, staff(), id)).toBeNull();
+    }
+  });
+
+  it("acceso denegado a pagos de otro lote o de otro proyecto", async () => {
+    await seedRecords();
+    const id = await intentOf("KP-2");
+    // Otro lote del mismo proyecto.
+    expect(await getResidentReceipt(db, residentSession({ lotId: L2 }), id)).toBeNull();
+    // Otro proyecto (residente y administración).
+    expect(await getResidentReceipt(db, residentSession({ projectId: P2, lotId: L3 }), id)).toBeNull();
+    expect(await getStaffReceipt(db, staff("admin", { projectId: P2 }), id)).toBeNull();
+    // Ids inválidos o inexistentes.
+    expect(await getStaffReceipt(db, staff(), "no-es-un-id")).toBeNull();
+    expect(await getStaffReceipt(db, staff(), "00000000-0000-4000-8000-000000000000")).toBeNull();
+  });
+
+});

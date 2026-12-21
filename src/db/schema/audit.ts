@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { check, index, jsonb, pgEnum, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { authUsers } from "drizzle-orm/supabase";
 
-import { conjuntos } from "./conjuntos";
+import { projects } from "./projects";
 
 export const auditActorType = pgEnum("audit_actor_type", ["user", "system"]);
 
@@ -14,9 +14,8 @@ export const auditLog = pgTable(
   "audit_log",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    conjuntoId: uuid("conjunto_id")
-      .notNull()
-      .references(() => conjuntos.id),
+    /** Null solo en lo que no es de un proyecto: usuarios del panel e IBC (nacional). */
+    projectId: uuid("project_id").references(() => projects.id),
     actorType: auditActorType("actor_type").notNull(),
     /** Null cuando actúa el sistema (p. ej. el webhook de la pasarela). */
     actorUserId: uuid("actor_user_id").references(() => authUsers.id),
@@ -33,8 +32,12 @@ export const auditLog = pgTable(
       "audit_log_actor_consistent",
       sql`(${t.actorType} = 'user') = (${t.actorUserId} is not null)`,
     ),
+    check(
+      "audit_log_project_required",
+      sql`${t.projectId} is not null or ${t.entityType} in ('staff', 'ibc_rate')`,
+    ),
     check("audit_log_action_not_empty", sql`length(trim(${t.action})) > 0`),
-    index("audit_log_conjunto_created_idx").on(t.conjuntoId, t.createdAt),
-    index("audit_log_entity_idx").on(t.conjuntoId, t.entityType, t.entityId),
+    index("audit_log_project_created_idx").on(t.projectId, t.createdAt),
+    index("audit_log_entity_idx").on(t.projectId, t.entityType, t.entityId),
   ],
 ).enableRLS();

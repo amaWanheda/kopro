@@ -1,54 +1,54 @@
 import { describe, expect, it } from "vitest";
 
-import { identifySchema, otpSchema, resendSchema } from "./login";
+import { residentLoginSchema, staffLoginSchema } from "./login";
 
-describe("identifySchema", () => {
-  it("acepta cédula, torre y apartamento juntos", () => {
-    const parsed = identifySchema.parse({ cedula: " 1020304050 ", tower: "4", unit: "802" });
-    expect(parsed).toEqual({ cedula: "1020304050", tower: "4", unit: "802" });
+const PROJECT = "10000000-0000-4000-8000-000000000001";
+const base = { projectId: PROJECT, blockNumber: "4", lotNumber: "12", cedula: "1020304050" };
+
+describe("residentLoginSchema", () => {
+  it("acepta proyecto, manzana, lote y cédula", () => {
+    expect(residentLoginSchema.parse({ ...base, cedula: " 1020304050 " })).toEqual(base);
   });
 
-  it("exige la cédula y el apartamento a la vez", () => {
-    expect(identifySchema.safeParse({ cedula: "1020304050", tower: "4" }).success).toBe(false);
-    expect(identifySchema.safeParse({ tower: "4", unit: "802" }).success).toBe(false);
-    expect(identifySchema.safeParse({ cedula: "1020304050", tower: "4", unit: "" }).success).toBe(
-      false,
-    );
+  it("normaliza manzana y lote igual que la base", () => {
+    expect(residentLoginSchema.parse({ ...base, blockNumber: " b ", lotNumber: "012a" })).toEqual({
+      ...base,
+      blockNumber: "B",
+      lotNumber: "12A",
+    });
   });
 
-  it("rechaza cédulas con puntos o muy cortas", () => {
-    const base = { tower: "4", unit: "802" };
-    expect(identifySchema.safeParse({ ...base, cedula: "1.020.304" }).success).toBe(false);
-    expect(identifySchema.safeParse({ ...base, cedula: "12345" }).success).toBe(false);
-    expect(identifySchema.safeParse({ ...base, cedula: "12345678901" }).success).toBe(false);
+  it("exige un proyecto con formato de id", () => {
+    for (const projectId of [undefined, null, "", "1", "' or 1=1 --", [PROJECT], { id: PROJECT }]) {
+      const parsed = residentLoginSchema.safeParse({ ...base, projectId });
+      expect(parsed.error?.issues[0]?.message).toBe("Elige tu proyecto de la lista.");
+    }
   });
 
-  it("deja la torre vacía como null y normaliza letras a mayúscula", () => {
-    expect(identifySchema.parse({ cedula: "1020304050", tower: "", unit: "12" }).tower).toBeNull();
-    expect(identifySchema.parse({ cedula: "1020304050", tower: "b", unit: "12" }).tower).toBe("B");
+  it("rechaza manzana o lote vacíos, en cero, largos o con símbolos", () => {
+    for (const value of [undefined, "", "0", "4-A", "123456"]) {
+      expect(residentLoginSchema.safeParse({ ...base, blockNumber: value }).success).toBe(false);
+      expect(residentLoginSchema.safeParse({ ...base, lotNumber: value }).success).toBe(false);
+    }
   });
 
-  it("rechaza torres con símbolos o muy largas", () => {
-    expect(identifySchema.safeParse({ cedula: "1020304050", tower: "4-A", unit: "1" }).success).toBe(
-      false,
-    );
-    expect(identifySchema.safeParse({ cedula: "1020304050", tower: "ABCD", unit: "1" }).success).toBe(
-      false,
-    );
-  });
-});
-
-describe("otpSchema", () => {
-  it("exige seis dígitos", () => {
-    expect(otpSchema.safeParse({ code: "123456" }).success).toBe(true);
-    expect(otpSchema.safeParse({ code: "12345" }).success).toBe(false);
-    expect(otpSchema.safeParse({ code: "12a456" }).success).toBe(false);
+  it("rechaza cédulas con puntos, cortas o largas", () => {
+    for (const cedula of ["1.020.304", "12345", "12345678901"]) {
+      expect(residentLoginSchema.safeParse({ ...base, cedula }).success).toBe(false);
+    }
   });
 });
 
-describe("resendSchema", () => {
-  it("solo acepta WhatsApp o SMS", () => {
-    expect(resendSchema.safeParse({ channel: "sms" }).success).toBe(true);
-    expect(resendSchema.safeParse({ channel: "email" }).success).toBe(false);
+describe("staffLoginSchema", () => {
+  it("normaliza el correo y no toca la contraseña", () => {
+    expect(staffLoginSchema.parse({ email: " Ana@Demo.CO ", password: " Clave 1 " })).toEqual({
+      email: "ana@demo.co",
+      password: " Clave 1 ",
+    });
+  });
+
+  it("rechaza correo inválido o contraseña vacía", () => {
+    expect(staffLoginSchema.safeParse({ email: "ana", password: "x" }).success).toBe(false);
+    expect(staffLoginSchema.safeParse({ email: "ana@demo.co", password: "" }).success).toBe(false);
   });
 });

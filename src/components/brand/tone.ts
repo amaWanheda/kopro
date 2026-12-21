@@ -1,4 +1,4 @@
-import type { Tone } from "@/config/modules";
+import type { Tone } from "@/config/sections";
 
 /** Clases de fondo y tinta para cada tono pastel. */
 export const toneClasses: Record<Tone, { bg: string; ink: string }> = {

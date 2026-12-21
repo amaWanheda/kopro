@@ -1,30 +1,70 @@
-import { Download } from "lucide-react";
+import { Ban, Coins, Download, Landmark, Percent, PiggyBank, Wallet } from "lucide-react";
+import Link from "next/link";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { PaymentsTable } from "@/components/payments/payments-table";
 import { Button } from "@/components/ui/button";
-import { demoPayments } from "@/server/demo-data";
-import { assertModuleEnabled } from "@/server/modules";
-import { getSession } from "@/server/session";
+import { StatCard } from "@/components/ui/stat-card";
+import { EXPORT_ROLES, hasRole } from "@/config/roles";
+import { getDb } from "@/db/client";
+import { formatCOP } from "@/lib/money";
+import { paymentFiltersSchema, paymentFiltersToParams } from "@/lib/validation/payment-filters";
+import { requireProjectSession } from "@/server/auth/staff-session";
+import { listBlocks } from "@/server/lots";
+import { listPaymentRecords } from "@/server/payments/records";
+
+// La sesión se lee en cada petición (cookies): no hay shell estático útil.
+export const instant = false;
 
 export const metadata = { title: "Pagos" };
 
-export default async function AdminPaymentsPage() {
-  const session = await getSession("admin");
-  assertModuleEnabled(session, "payments");
+export default async function AdminPaymentsPage({ searchParams }: PageProps<"/admin/pagos">) {
+  const session = await requireProjectSession();
+  const filters = paymentFiltersSchema.parse(await searchParams);
+  const db = getDb();
+  const [{ rows, total, page, totals }, blocks] = await Promise.all([
+    listPaymentRecords(db, session, filters),
+    listBlocks(db, session),
+  ]);
+  const exportParams = paymentFiltersToParams(filters);
 
   return (
     <>
       <PageHeader
         title="Pagos"
-        description="Pagos recibidos por PSE. Busca, filtra y exporta para contabilidad."
+        description={`Pagos recibidos por PSE en ${session.projectName}. Filtra por fechas (hora de Bogotá), estado, manzana o lote.`}
         actions={
-          <Button variant="outline" disabled title="Próximamente">
-            <Download /> Exportar a Excel
-          </Button>
+          <>
+            <Button asChild variant="outline">
+              <Link href="/admin/mora">
+                <Percent /> Mora e IBC
+              </Link>
+            </Button>
+            {hasRole(session.role, EXPORT_ROLES) ? (
+              <Button asChild variant="outline">
+                {/* Descarga: con <a> para que Next no la precargue. */}
+                <a href={`/admin/pagos/exportar?${exportParams}`} download>
+                  <Download /> Exportar a Excel
+                </a>
+              </Button>
+            ) : null}
+          </>
         }
       />
-      <PaymentsTable data={[...demoPayments]} />
+      <section aria-label="Totales del periodo" className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-5" data-testid="payment-totals">
+        <StatCard label="Recaudado" value={formatCOP(totals.collected)} hint="Pagos aplicados" icon={Wallet} tone="mint" />
+        <StatCard label="Capital" value={formatCOP(totals.capital)} icon={Landmark} tone="sky" />
+        <StatCard label="Intereses" value={formatCOP(totals.interest)} icon={Coins} tone="butter" />
+        <StatCard label="Saldos a favor generados" value={formatCOP(totals.credit)} icon={PiggyBank} tone="lavender" />
+        <StatCard
+          label="Anulaciones"
+          value={formatCOP(totals.reversedAmount)}
+          hint={`${totals.reversedCount} ${totals.reversedCount === 1 ? "pago anulado" : "pagos anulados"}`}
+          icon={Ban}
+          tone="rose"
+        />
+      </section>
+      <PaymentsTable rows={rows} total={total} page={page} blocks={blocks} />
     </>
   );
 }
