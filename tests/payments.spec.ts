@@ -25,7 +25,7 @@ function monthStart(back: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Año siguiente al actual (Bogotá): el selector de meses ofrece el anterior, este y el siguiente. */
+/** Año siguiente al actual (Bogotá): «Desde» ofrece los meses libres de los próximos 24 meses. */
 const NEXT_YEAR = String(Number(TODAY.slice(0, 4)) + 1);
 
 /** Despliega los lotes del grupo de la tabla de cuotas cuyo mes es `month` («Enero de 2027»). */
@@ -482,19 +482,18 @@ test("cuotas: el admin genera la ordinaria con vista previa, no se duplica y el 
   await page.goto("/admin/cuotas");
   await expect(page.getByText("No hay cuotas con esos filtros.")).toBeVisible();
 
-  /** Abre «Generar cuotas» con el tipo ordinario y el año siguiente a la vista. */
+  /** Abre «Generar cuotas»: el tipo viene en «Ordinaria». */
   const openGenerate = async () => {
     await page.getByRole("button", { name: "Generar cuotas" }).click();
     const dialog = page.getByRole("dialog");
-    await dialog.getByLabel("Tipo").selectOption("ordinary");
-    await dialog.getByLabel("Año").selectOption(NEXT_YEAR);
-    await expect(dialog.getByTestId("month-picker")).toBeVisible();
+    await expect(dialog.getByLabel("Tipo")).toHaveValue("ordinary");
+    await expect(dialog.getByTestId("month-range")).toBeVisible();
     return dialog;
   };
 
   let dialog = await openGenerate();
-  await dialog.getByRole("checkbox", { name: "Enero" }).check();
-  await dialog.getByRole("checkbox", { name: "Febrero" }).check();
+  await dialog.getByLabel("Desde", { exact: true }).selectOption(`${NEXT_YEAR}-01`);
+  await dialog.getByLabel("Hasta", { exact: true }).selectOption(`${NEXT_YEAR}-02`);
   await dialog.getByLabel("Valor por lote y mes (pesos)").fill("348.000");
   await dialog.getByLabel("Acta de asamblea").fill("Acta 3 de 2026");
   await dialog.getByRole("button", { name: "Ver vista previa" }).click();
@@ -514,10 +513,20 @@ test("cuotas: el admin genera la ordinaria con vista previa, no se duplica y el 
 
   // Una sola ordinaria por mes: los meses que ya la tienen no se ofrecen.
   dialog = await openGenerate();
-  await expect(dialog.getByRole("checkbox", { name: "Enero" })).toHaveCount(0);
-  await expect(dialog.getByRole("checkbox", { name: "Febrero" })).toHaveCount(0);
-  await expect(dialog.getByRole("checkbox", { name: "Marzo" })).toBeVisible();
-  await expect(dialog).toContainText(`No aparecen 2 meses de ${NEXT_YEAR} que ya tienen la cuota ordinaria.`);
+  const from = dialog.getByLabel("Desde", { exact: true });
+  await expect(from.locator(`option[value="${NEXT_YEAR}-01"]`)).toHaveCount(0);
+  await expect(from.locator(`option[value="${NEXT_YEAR}-02"]`)).toHaveCount(0);
+  await expect(from.locator(`option[value="${NEXT_YEAR}-03"]`)).toHaveCount(1);
+  // Desde diciembre, «Hasta» se detiene antes de enero, que ya tiene cuota.
+  const december = `${Number(NEXT_YEAR) - 1}-12`;
+  await from.selectOption(december);
+  const to = dialog.getByLabel("Hasta", { exact: true });
+  await expect(to.locator(`option[value="${december}"]`)).toHaveCount(1);
+  await expect(to.locator(`option[value="${NEXT_YEAR}-01"]`)).toHaveCount(0);
+  // La extraordinaria sí ofrece los meses que ya tienen la ordinaria.
+  await dialog.getByLabel("Tipo").selectOption("extraordinary");
+  await expect(from.locator(`option[value="${NEXT_YEAR}-01"]`)).toHaveCount(1);
+  await expect(to.locator(`option[value="${NEXT_YEAR}-01"]`)).toHaveCount(1);
   await page.keyboard.press("Escape");
 
   await page.getByLabel("Filtrar por tipo").selectOption("extraordinary");
@@ -545,8 +554,8 @@ test("ajustes: el admin corrige una cuota desde su detalle, ve el historial y el
   await page.getByRole("button", { name: "Generar cuotas" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Tipo").selectOption("extraordinary");
-  await dialog.getByLabel("Año").selectOption(NEXT_YEAR);
-  await dialog.getByRole("checkbox", { name: "Enero" }).check();
+  await dialog.getByLabel("Desde", { exact: true }).selectOption(`${NEXT_YEAR}-01`);
+  await dialog.getByLabel("Hasta", { exact: true }).selectOption(`${NEXT_YEAR}-01`);
   await dialog.getByLabel("Valor por lote y mes (pesos)").fill("100.000");
   await dialog.getByLabel("Acta de asamblea").fill("Acta 4");
   await dialog.getByRole("button", { name: "Ver vista previa" }).click();

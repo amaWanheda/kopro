@@ -14,6 +14,9 @@ export type GeneratedFeeKind = (typeof GENERATED_FEE_KINDS)[number];
 /** Meses que abarca como máximo una generación de cuotas (mes desde a mes hasta, ambos incluidos). */
 export const MAX_GENERATION_MONTHS = 24;
 
+/** Meses hacia adelante, desde el mes en curso, que ofrece «Desde» al generar cuotas. */
+export const GENERATION_HORIZON_MONTHS = 24;
+
 /** Etiqueta corta (tablas, filtros). */
 export const FEE_KIND_LABELS: Record<FeeKind, string> = {
   ordinary: "Ordinaria",

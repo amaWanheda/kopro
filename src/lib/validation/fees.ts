@@ -39,9 +39,6 @@ const month = (message: string) =>
     .regex(MONTH, message)
     .transform((v) => `${v}-01`);
 
-/** Año de la lista de meses del formulario de generación. */
-export const feeYearSchema = z.coerce.number().int().min(2000).max(2099);
-
 /**
  * Meses elegidos (`YYYY-MM`), sin repetir, como su primer día y en orden. No
  * tienen que ser seguidos: se marcan los que aún no tienen cuota.

@@ -305,33 +305,29 @@ export async function generateFees(
   });
 }
 
-export type FeeMonth = {
-  /** Primer día del mes: `2027-01-01`. */
-  period: string;
-  /** El mes ya tiene la cuota ordinaria (su definición): no se puede volver a generar. */
-  defined: boolean;
+export type FeeGenerationOptions = {
+  /** Lotes del proyecto con residente: los que reciben la cuota. */
+  lots: number;
+  /** Meses (`2027-01`) que ya tienen la cuota ordinaria, del más antiguo al más reciente. */
+  occupiedMonths: string[];
 };
 
 /**
- * Los 12 meses de `year` y si ya tienen la cuota ordinaria, para que el
- * formulario muestre solo los que faltan. También cuántos lotes tienen residente.
+ * Meses del proyecto de la sesión que ya tienen la ordinaria, para que el
+ * formulario no los ofrezca, y cuántos lotes tienen residente. La generación
+ * los vuelve a validar (`assertMonthsFree`): esto solo evita ofrecerlos.
  */
-export async function listFeeMonths(
-  db: Db,
-  session: ProjectSession,
-  year: number,
-): Promise<{ lots: number; months: FeeMonth[] }> {
+export async function listFeeGenerationOptions(db: Db, session: ProjectSession): Promise<FeeGenerationOptions> {
   assertCanGenerate(session);
-  const periods = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, "0")}-01`);
   const [lotIds, defined] = await Promise.all([
     lotsWithResident(db, session.projectId, false),
     db
       .select({ period: feeMonths.period })
       .from(feeMonths)
-      .where(and(eq(feeMonths.projectId, session.projectId), inArray(feeMonths.period, periods))),
+      .where(eq(feeMonths.projectId, session.projectId))
+      .orderBy(asc(feeMonths.period)),
   ]);
-  const taken = new Set(defined.map((d) => d.period));
-  return { lots: lotIds.length, months: periods.map((period) => ({ period, defined: taken.has(period) })) };
+  return { lots: lotIds.length, occupiedMonths: defined.map((d) => d.period.slice(0, 7)) };
 }
 
 /**

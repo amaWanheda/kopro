@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState, useTransition, type FormEvent, type ReactNode } from "react";
+import { useId, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -15,12 +15,18 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
-import { FEE_KIND_LABELS, GENERATED_FEE_KINDS, MAX_GENERATION_MONTHS } from "@/config/fees";
-import { todayInBogota } from "@/lib/dates";
+import {
+  FEE_KIND_LABELS,
+  GENERATED_FEE_KINDS,
+  GENERATION_HORIZON_MONTHS,
+  MAX_GENERATION_MONTHS,
+  type GeneratedFeeKind,
+} from "@/config/fees";
+import { generationMonthOptions, monthRange } from "@/lib/fee-months";
 import { formatCOP } from "@/lib/money";
-import type { FeeGenerationPreview, FeeGenerationResult, FeeMonth } from "@/server/fees";
+import type { FeeGenerationOptions, FeeGenerationPreview, FeeGenerationResult } from "@/server/fees";
 
-import { generateFeesAction, listFeeMonthsAction, previewFeeGenerationAction } from "./actions";
+import { generateFeesAction, previewFeeGenerationAction } from "./actions";
 
 /** `periods`: meses elegidos como `YYYY-MM`. */
 type Values = { periods: string[]; kind: string; amount: string; assemblyReference: string };
@@ -52,6 +58,9 @@ export const FULL_MONTH_NAMES = [
   "Diciembre",
 ] as const;
 
+/** `2027-01` → «Enero 2027». */
+const longMonth = (month: string) => `${FULL_MONTH_NAMES[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
+
 /** `2027-01-01` o `2027-01` → «ene 2027». */
 const shortMonth = (period: string) => `${MONTH_NAMES[Number(period.slice(5, 7)) - 1]} ${period.slice(0, 4)}`;
 
@@ -62,15 +71,51 @@ function periodsText(periods: readonly string[]): string {
 }
 
 /**
- * Generar cuotas en dos pasos: datos (los meses se marcan de una lista del año
- * con los que aún no tienen la ordinaria) y vista previa (meses, lotes, cuotas
- * nuevas y las omitidas por existir). Nada se crea hasta confirmar.
+ * Generar cuotas en dos pasos: datos (rango «Desde»–«Hasta» que solo ofrece
+ * meses sin la ordinaria) y vista previa (meses, lotes, cuotas nuevas y las
+ * omitidas por existir). Nada se crea hasta confirmar.
+ *
+ * `options.occupiedMonths` viene del servidor (proyecto de la sesión) y
+ * `currentMonth` es el mes en curso en America/Bogota (`2026-12`). El servidor
+ * vuelve a validar los meses al generar.
  */
-export function GenerateFees({ projectId }: { projectId: string }) {
+export function GenerateFees({
+  projectId,
+  options,
+  currentMonth,
+}: {
+  projectId: string;
+  options: FeeGenerationOptions;
+  currentMonth: string;
+}) {
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState<Values>(EMPTY);
-  const [kind, setKind] = useState("");
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [kind, setKind] = useState<GeneratedFeeKind>("ordinary");
+  const [range, setRange] = useState({ from: "", to: "" });
+
+  // Las opciones se recalculan en cada render a partir del tipo: la ordinaria
+  // excluye los meses ocupados; la extraordinaria ofrece todos.
+  const monthOptions = (from: string) =>
+    generationMonthOptions({
+      kind,
+      occupied: options.occupiedMonths,
+      currentMonth,
+      from,
+      horizon: GENERATION_HORIZON_MONTHS,
+      maxMonths: MAX_GENERATION_MONTHS,
+    });
+  const { fromOptions } = monthOptions("");
+  // Si al cambiar el tipo el mes elegido deja de ser válido, se descarta.
+  const from = fromOptions.includes(range.from) ? range.from : "";
+  const { toOptions } = monthOptions(from);
+  const to = toOptions.includes(range.to) ? range.to : "";
+  const noFreeMonths = fromOptions.length === 0;
+
+  function changeFrom(next: string) {
+    // «Hasta» se reinicia si queda fuera del rango que permite el nuevo «Desde».
+    const allowed = monthOptions(next).toOptions;
+    setRange({ from: next, to: allowed.includes(to) ? to : "" });
+  }
   const [step, setStep] = useState<Step>({ name: "form" });
   const [error, setError] = useState<{ message: string; fields: Record<string, string> } | null>(null);
   const [pending, startTransition] = useTransition();
@@ -81,8 +126,8 @@ export function GenerateFees({ projectId }: { projectId: string }) {
     setStep({ name: "form" });
     if (!next) {
       setValues(EMPTY);
-      setKind("");
-      setSelected(new Set());
+      setKind("ordinary");
+      setRange({ from: "", to: "" });
     }
   }
 
@@ -90,7 +135,7 @@ export function GenerateFees({ projectId }: { projectId: string }) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
     const data: Values = {
-      periods: [...selected].sort(),
+      periods: from && to ? monthRange(from, to) : [],
       kind,
       amount: String(form.get("amount") ?? ""),
       assemblyReference: String(form.get("assemblyReference") ?? ""),
@@ -137,10 +182,11 @@ export function GenerateFees({ projectId }: { projectId: string }) {
           <form onSubmit={handlePreview} className="mt-5 flex flex-col gap-4" noValidate autoComplete="off">
             <Field label="Tipo" name="kind" error={error?.fields.kind}>
               {(control) => (
-                <NativeSelect {...control} value={kind} onChange={(e) => setKind(e.target.value)}>
-                  <option value="" disabled>
-                    Elige el tipo
-                  </option>
+                <NativeSelect
+                  {...control}
+                  value={kind}
+                  onChange={(e) => setKind(e.target.value === "extraordinary" ? "extraordinary" : "ordinary")}
+                >
                   {GENERATED_FEE_KINDS.map((kind) => (
                     <option key={kind} value={kind}>
                       {FEE_KIND_LABELS[kind]}
@@ -149,11 +195,15 @@ export function GenerateFees({ projectId }: { projectId: string }) {
                 </NativeSelect>
               )}
             </Field>
-            <MonthPicker
-              projectId={projectId}
-              kind={kind}
-              selected={selected}
-              onChange={setSelected}
+            <MonthRange
+              lots={options.lots}
+              ordinaryOnly={kind === "ordinary"}
+              from={from}
+              to={to}
+              fromOptions={fromOptions}
+              toOptions={toOptions}
+              onFromChange={changeFrom}
+              onToChange={(next) => setRange({ from, to: next })}
               error={error?.fields.periods}
             />
             <Field
@@ -179,7 +229,7 @@ export function GenerateFees({ projectId }: { projectId: string }) {
                   Cancelar
                 </Button>
               </DialogClose>
-              <Button type="submit" disabled={pending}>
+              <Button type="submit" disabled={pending || noFreeMonths}>
                 {pending ? "Calculando…" : "Ver vista previa"}
               </Button>
             </div>
@@ -273,110 +323,88 @@ function Summary({ preview }: { preview: FeeGenerationPreview }) {
 }
 
 /**
- * Meses del año para marcar. En la ordinaria solo aparecen los que aún tienen
- * lotes con residente sin cuota; en la extraordinaria, los 12. Se pueden marcar
- * meses de varios años: la selección se conserva al cambiar de año.
+ * Rango de meses. «Desde» ofrece solo meses sin la ordinaria desde el mes en
+ * curso; «Hasta», desde el elegido hasta el mes anterior al siguiente ocupado,
+ * para que el rango nunca incluya un mes con cuota.
  */
-function MonthPicker({
-  projectId,
-  kind,
-  selected,
-  onChange,
+function MonthRange({
+  lots,
+  ordinaryOnly,
+  from,
+  to,
+  fromOptions,
+  toOptions,
+  onFromChange,
+  onToChange,
   error,
 }: {
-  projectId: string;
-  kind: string;
-  selected: ReadonlySet<string>;
-  onChange: (next: ReadonlySet<string>) => void;
+  lots: number;
+  ordinaryOnly: boolean;
+  from: string;
+  to: string;
+  fromOptions: readonly string[];
+  toOptions: readonly string[];
+  onFromChange: (month: string) => void;
+  onToChange: (month: string) => void;
   error?: string;
 }) {
-  const thisYear = Number(todayInBogota().slice(0, 4));
-  const [year, setYear] = useState(thisYear);
-  const [data, setData] = useState<{ year: number; lots: number; months: FeeMonth[] } | { year: number; error: string } | null>(
-    null,
-  );
   const id = useId();
-
-  useEffect(() => {
-    let active = true;
-    void listFeeMonthsAction(projectId, year).then((result) => {
-      if (!active) return;
-      setData(result.ok ? { year, ...result.data } : { year, error: result.error });
-    });
-    return () => {
-      active = false;
-    };
-  }, [projectId, year]);
-
-  const toggle = (value: string) => {
-    const next = new Set(selected);
-    if (next.has(value)) next.delete(value);
-    else next.add(value);
-    onChange(next);
-  };
-
-  const loaded = data && data.year === year ? data : null;
-  const months = loaded && "months" in loaded ? loaded.months : [];
-  // Una sola ordinaria por mes: los meses que ya la tienen no aparecen.
-  const visible = kind === "ordinary" ? months.filter((m) => !m.defined) : months;
-  const hidden = months.length - visible.length;
+  const chosen = from && to ? monthRange(from, to).length : 0;
 
   return (
     <fieldset className="flex flex-col gap-2" aria-describedby={error ? `${id}-error` : `${id}-hint`}>
-      <div className="flex items-center justify-between gap-3">
-        <legend className="text-sm font-semibold">Meses</legend>
-        <NativeSelect
-          aria-label="Año"
-          className="w-28"
-          value={String(year)}
-          onChange={(e) => setYear(Number(e.target.value))}
-        >
-          {[thisYear - 1, thisYear, thisYear + 1].map((y) => (
-            <option key={y} value={y}>
-              {y}
-            </option>
-          ))}
-        </NativeSelect>
-      </div>
-      {!loaded ? (
-        <p className="text-sm text-muted-foreground">Cargando meses…</p>
-      ) : "error" in loaded ? (
-        <p role="alert" className="text-sm text-destructive">
-          {loaded.error}
-        </p>
-      ) : loaded.lots === 0 ? (
+      <legend className="text-sm font-semibold">Meses</legend>
+      {lots === 0 ? (
         <p className="text-sm text-muted-foreground">Ningún lote del proyecto tiene residente asignado.</p>
-      ) : visible.length === 0 ? (
+      ) : null}
+      {fromOptions.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="no-months">
-          Todos los meses de {year} ya tienen la cuota ordinaria. Para cambiar su monto, usa «Editar monto» en la lista.
+          Todos los meses ya tienen cuota. Para cambiar su monto, usa «Editar monto» en la lista.
         </p>
       ) : (
-        <div className="grid grid-cols-3 gap-2 sm:grid-cols-4" data-testid="month-picker">
-          {visible.map((m) => {
-            const value = m.period.slice(0, 7);
-            return (
-              <label
-                key={m.period}
-                className="flex cursor-pointer items-start gap-2 rounded-lg border p-2 text-sm has-[:checked]:border-primary has-[:checked]:bg-primary/5"
-              >
-                <input
-                  type="checkbox"
-                  className="mt-0.5 accent-primary"
-                  checked={selected.has(value)}
-                  onChange={() => toggle(value)}
-                />
-                <span>{FULL_MONTH_NAMES[Number(value.slice(5, 7)) - 1]}</span>
-              </label>
-            );
-          })}
+        <div className="grid grid-cols-2 gap-3" data-testid="month-range">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${id}-from`}>Desde</Label>
+            <NativeSelect
+              id={`${id}-from`}
+              aria-invalid={error ? true : undefined}
+              value={from}
+              onChange={(e) => onFromChange(e.target.value)}
+            >
+              <option value="" disabled>
+                Elige el mes
+              </option>
+              {fromOptions.map((month) => (
+                <option key={month} value={month}>
+                  {longMonth(month)}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${id}-to`}>Hasta</Label>
+            <NativeSelect
+              id={`${id}-to`}
+              aria-invalid={error ? true : undefined}
+              value={to}
+              disabled={!from}
+              onChange={(e) => onToChange(e.target.value)}
+            >
+              <option value="" disabled>
+                {from ? "Elige el mes" : "Elige primero «Desde»"}
+              </option>
+              {toOptions.map((month) => (
+                <option key={month} value={month}>
+                  {longMonth(month)}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
         </div>
       )}
       <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-        {selected.size > 0 ? `Elegidos: ${periodsText([...selected].sort())}. ` : ""}
-        {kind === "ordinary" && hidden > 0
-          ? `No aparecen ${plural(hidden, "mes", "meses")} de ${year} que ya tienen la cuota ordinaria. `
-          : ""}
-        {kind === "" ? "Elige el tipo para ver solo los meses sin cuota. " : ""}
+        {chosen > 0 ? `Rango de ${monthsText(chosen)}, ambos incluidos. ` : ""}
+        {ordinaryOnly ? "No se ofrecen los meses que ya tienen la cuota ordinaria. " : ""}
         Máximo {MAX_GENERATION_MONTHS} meses.
       </p>
       {error ? (

@@ -16,7 +16,7 @@ import {
   generateFees,
   listFeeGroupItems,
   listFeeGroups,
-  listFeeMonths,
+  listFeeGenerationOptions,
   listFeePeriods,
   previewFeeGeneration,
   recordFine,
@@ -323,33 +323,30 @@ describe("generación", () => {
   });
 });
 
-describe("meses del año para elegir", () => {
-  it("marca los meses que ya tienen la ordinaria (el formulario no los muestra)", async () => {
-    const { lots, months } = await listFeeMonths(db, staff(), 2026);
+describe("meses con ordinaria para el formulario", () => {
+  it("devuelve los meses que ya tienen la ordinaria (el formulario no los ofrece)", async () => {
+    const { lots, occupiedMonths } = await listFeeGenerationOptions(db, staff());
     expect(lots).toBe(3);
-    expect(months).toHaveLength(12);
     // Del fixture: septiembre (L2), octubre, noviembre y diciembre (L1).
-    expect(months.filter((m) => m.defined).map((m) => m.period)).toEqual([
-      "2026-09-01",
-      "2026-10-01",
-      "2026-11-01",
-      "2026-12-01",
-    ]);
-    expect((await listFeeMonths(db, staff(), 2027)).months.some((m) => m.defined)).toBe(false);
+    expect(occupiedMonths).toEqual(["2026-09", "2026-10", "2026-11", "2026-12"]);
     await generateFees(db, staff(), confirm(9));
-    expect((await listFeeMonths(db, staff(), 2027)).months.filter((m) => m.defined).map((m) => m.period)).toEqual([
-      "2027-01-01",
-      "2027-02-01",
-      "2027-03-01",
+    expect((await listFeeGenerationOptions(db, staff())).occupiedMonths).toEqual([
+      "2026-09",
+      "2026-10",
+      "2026-11",
+      "2026-12",
+      "2027-01",
+      "2027-02",
+      "2027-03",
     ]);
   });
 
   it("solo el proyecto de la sesión, y solo superadmin y admin", async () => {
-    const p2Months = await listFeeMonths(db, p2, 2026);
-    expect(p2Months.lots).toBe(1);
-    expect(p2Months.months.filter((m) => m.defined).map((m) => m.period)).toEqual(["2026-09-01"]);
-    await expect(listFeeMonths(db, staff("consejo"), 2026)).rejects.toThrow(ForbiddenError);
-    await expect(listFeeMonths(db, staff("contador"), 2026)).rejects.toThrow(ForbiddenError);
+    const p2Options = await listFeeGenerationOptions(db, p2);
+    expect(p2Options.lots).toBe(1);
+    expect(p2Options.occupiedMonths).toEqual(["2026-09"]);
+    await expect(listFeeGenerationOptions(db, staff("consejo"))).rejects.toThrow(ForbiddenError);
+    await expect(listFeeGenerationOptions(db, staff("contador"))).rejects.toThrow(ForbiddenError);
   });
 });
 

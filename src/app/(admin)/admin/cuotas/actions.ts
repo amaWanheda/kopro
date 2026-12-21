@@ -8,7 +8,6 @@ import {
   feeGroupSchema,
   feeMonthEditConfirmSchema,
   feeMonthEditSchema,
-  feeYearSchema,
   fineSchema,
 } from "@/lib/validation/fees";
 import { runProjectAction, runProjectQuery } from "@/server/admin-action";
@@ -16,14 +15,12 @@ import {
   editFeeMonth,
   generateFees,
   listFeeGroupItems,
-  listFeeMonths,
   previewFeeGeneration,
   previewFeeMonthEdit,
   recordFine,
   type FeeGenerationPreview,
   type FeeGenerationResult,
   type FeeGroupItem,
-  type FeeMonth,
   type FeeMonthEditPreview,
 } from "@/server/fees";
 
@@ -44,16 +41,6 @@ export async function editFeeMonthAction(
 ): Promise<ActionResult<{ adjusted: number; totalDifference: number; credit: number }>> {
   return runProjectAction("editFeeMonth", WRITE_ROLES, renderedProjectId, async ({ db, session }) =>
     editFeeMonth(db, session, feeMonthEditConfirmSchema.parse(input)),
-  );
-}
-
-/** Meses del año y cuántos lotes con residente aún no tienen la ordinaria de cada uno. */
-export async function listFeeMonthsAction(
-  renderedProjectId: unknown,
-  year: unknown,
-): Promise<ActionResult<{ lots: number; months: FeeMonth[] }>> {
-  return runProjectQuery("listFeeMonths", WRITE_ROLES, renderedProjectId, async ({ db, session }) =>
-    listFeeMonths(db, session, feeYearSchema.parse(year)),
   );
 }
 
