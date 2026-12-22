@@ -79,3 +79,20 @@ export function formatPeriodDay(day: string): string {
 export function formatDay(day: string): string {
   return formatDate(fromDay(day));
 }
+
+const DATETIME_TEXT = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)$/;
+
+/**
+ * Valor DATETIME de MariaDB guardado en UTC. Las columnas de Drizzle ya llegan
+ * como `Date`, pero una expresión SQL cruda (`coalesce`, uniones) llega como
+ * texto `2026-12-18 04:30:00.000` sin zona: `new Date(texto)` lo leería como
+ * hora local del servidor. Aquí se lee siempre como UTC.
+ */
+export function parseUtcDateTime(value: Date | string): Date {
+  if (value instanceof Date) return value;
+  const match = DATETIME_TEXT.exec(value.trim());
+  if (!match) throw new RangeError(`Fecha y hora inválida: ${value}`);
+  const date = new Date(`${match[1]}T${match[2]}Z`);
+  if (Number.isNaN(date.getTime())) throw new RangeError(`Fecha y hora inválida: ${value}`);
+  return date;
+}

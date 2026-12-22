@@ -29,6 +29,7 @@ import { UserError } from "./errors";
 import { lotLabel, rejectDuplicate, syncResidentLots } from "./residents";
 import { assertRole } from "./session";
 import { cellText, isBlank, normalize, readTable, type Cell } from "./table-file";
+import { inTransaction } from "./transaction";
 
 export type ImportError = { row: number; message: string };
 
@@ -295,21 +296,20 @@ export async function importResidentFile(
   const { projectId } = session;
 
   await rejectDuplicate(() =>
-    db.transaction(async (tx) => {
+    inTransaction(db, async (tx) => {
       const importId = randomUUID();
       for (const r of review.residents) {
-        const [created] = await tx
-          .insert(residents)
-          .values({
-            projectId,
-            fullName: r.fullName,
-            documentHash: hashDocument(secret, r.cedula),
-            documentLast4: documentLast4(r.cedula),
-            phone: r.phone,
-            email: r.email,
-          })
-          .returning({ id: residents.id });
-        if (!created) throw new Error("No se creó el residente.");
+        // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
+        const created = { id: randomUUID() };
+        await tx.insert(residents).values({
+          id: created.id,
+          projectId,
+          fullName: r.fullName,
+          documentHash: hashDocument(secret, r.cedula),
+          documentLast4: documentLast4(r.cedula),
+          phone: r.phone,
+          email: r.email,
+        });
         const assigned = await syncResidentLots(
           tx,
           session,

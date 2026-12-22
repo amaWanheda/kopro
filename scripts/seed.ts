@@ -1,0 +1,290 @@
+import { randomBytes } from "node:crypto";
+import { parseArgs } from "node:util";
+
+import { hashPassword } from "better-auth/crypto";
+import { sql } from "drizzle-orm";
+
+import { getDb } from "@/db/client";
+import { seedMode } from "@/db/seed-guard";
+import {
+  accounts,
+  feeMonths,
+  fees,
+  ibcRates,
+  lotResidents,
+  lots,
+  projects,
+  residents,
+  staffMembers,
+  users,
+} from "@/db/schema";
+import { todayInBogota } from "@/lib/dates";
+import { documentLast4, hashDocument } from "@/server/auth/crypto";
+import { createPaymentIntent } from "@/server/payments/intents";
+import { safeErrorDetail } from "@/server/errors";
+import { processFinalTransaction } from "@/server/payments/webhook";
+
+import { confirmPreview } from "./lib/preview";
+
+/**
+ * Datos de prueba para la base LOCAL de desarrollo (`pnpm db:seed`) o para la
+ * base de pruebas remota (`pnpm db:seed:preview`, ver `seedMode`).
+ *
+ * Repetible: vacía todas las tablas (no las migraciones) y vuelve a sembrar con
+ * ids fijos. Las cuotas se fechan respecto al mes actual en Bogotá, así que
+ * siempre hay cuotas pagadas, vencidas, del mes y futuras.
+ *
+ * Se niega a correr en producción, y fuera de local salvo en preview con
+ * SEED_ALLOW_PREVIEW=true y confirmación. En preview no crea un superadmin ni
+ * muestra contraseñas: el autor de los registros es un usuario sin acceso.
+ * Todo es ficticio: nombres, cédulas y teléfonos inventados.
+ */
+
+const PROJECT_ID = "5eed0000-0000-4000-8000-000000000001";
+/** Superadmin de prueba: autor de los registros sembrados y usuario para entrar al panel. */
+const SEED_ACTOR = "5eed0000-0000-4000-8000-0000000000ad";
+const SEED_ADMIN_EMAIL = "superadmin@kopro.local";
+/** En preview, el autor sembrado es un usuario sin contraseña ni rol: no puede entrar. */
+const SEED_SYSTEM_EMAIL = "siembra@kopro.invalid";
+/** Sesión (ficticia, no se guarda) de Laura (residente) en su pago de ejemplo. */
+const SEED_RESIDENT_SESSION_ID = "5eed0000-0000-4000-8000-0000000000ae";
+const ORDINARY_FEE = 350_000;
+const LATE_RATE_PCT = "25";
+const IBC_PCT = "17.5";
+/** Meses de cuotas antes del actual. */
+const PAST_MONTHS = 3;
+
+type SeedLot = {
+  id: string;
+  block: string;
+  lot: string;
+  area: string;
+  location: "corner" | "middle";
+  resident?: { id: string; name: string; cedula: string; phone: string };
+};
+
+const LOTS: SeedLot[] = [
+  {
+    id: "5eed0000-0000-4000-8000-000000000101",
+    block: "1",
+    lot: "1",
+    area: "180.50",
+    location: "corner",
+    resident: { id: "5eed0000-0000-4000-8000-000000000201", name: "Laura Gómez (demo)", cedula: "1000000001", phone: "+573000000001" },
+  },
+  {
+    id: "5eed0000-0000-4000-8000-000000000102",
+    block: "1",
+    lot: "2",
+    area: "120.00",
+    location: "middle",
+    resident: { id: "5eed0000-0000-4000-8000-000000000202", name: "Pedro Ruiz (demo)", cedula: "1000000002", phone: "+573000000002" },
+  },
+  {
+    id: "5eed0000-0000-4000-8000-000000000103",
+    block: "1",
+    lot: "3",
+    area: "120.00",
+    location: "middle",
+    resident: { id: "5eed0000-0000-4000-8000-000000000203", name: "Marta Díaz (demo)", cedula: "1000000003", phone: "+573000000003" },
+  },
+  {
+    id: "5eed0000-0000-4000-8000-000000000104",
+    block: "2",
+    lot: "1",
+    area: "200.00",
+    location: "corner",
+    resident: { id: "5eed0000-0000-4000-8000-000000000204", name: "Jorge Pérez (demo)", cedula: "1000000004", phone: "+573000000004" },
+  },
+  { id: "5eed0000-0000-4000-8000-000000000105", block: "2", lot: "2", area: "115.25", location: "middle" },
+  { id: "5eed0000-0000-4000-8000-000000000106", block: "2", lot: "3", area: "115.25", location: "middle" },
+];
+
+/** Primer día del mes `offset` meses después del de `today` (`YYYY-MM-DD`). */
+function monthStart(today: string, offset: number): string {
+  const [year, month] = today.split("-").map(Number) as [number, number];
+  const index = year * 12 + (month - 1) + offset;
+  return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}-01`;
+}
+
+async function main(): Promise<void> {
+  const { values: args } = parseArgs({ options: { preview: { type: "boolean", default: false } } });
+  const mode = seedMode(process.env, args.preview);
+  if (mode === "preview") await confirmPreview("Sembrar datos ficticios, BORRANDO todos los datos actuales,");
+  const secret = process.env.DOCUMENT_HMAC_SECRET;
+  if (!secret || secret.length < 32) throw new Error("Falta DOCUMENT_HMAC_SECRET (mínimo 32 caracteres).");
+
+  const db = getDb();
+  const today = todayInBogota();
+  const current = monthStart(today, 0);
+  const periods = Array.from({ length: PAST_MONTHS + 2 }, (_, i) => monthStart(today, i - PAST_MONTHS));
+
+  // Vacía todo (no las migraciones). `truncate` no dispara los triggers de inmutabilidad.
+  const [tables] = (await db.execute(
+    sql`select table_name as name from information_schema.tables
+        where table_schema = database() and table_type = 'BASE TABLE' and table_name <> '__drizzle_migrations'`,
+  )) as unknown as [{ name: string }[]];
+  // En una transacción para que todo vaya por la MISMA conexión (el pool, o ProxySQL en
+  // Layerbase, podría usar otra): `foreign_key_checks` es de la sesión.
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`set foreign_key_checks = 0`);
+    try {
+      for (const { name } of tables) await tx.execute(sql.raw(`truncate table \`${name}\``));
+    } finally {
+      await tx.execute(sql`set foreign_key_checks = 1`);
+    }
+  });
+
+  await db.insert(projects).values({
+    id: PROJECT_ID,
+    name: "Monteluz (demo)",
+    nit: "900999001",
+    status: "active",
+    lateInterestRatePct: LATE_RATE_PCT,
+    minPartialPayment: 50_000,
+  });
+
+  // Local: superadmin de prueba con una contraseña nueva en cada siembra (se muestra al final).
+  // Preview: solo un usuario autor, sin contraseña ni rol (el superadmin se crea con admin:create:preview).
+  let adminPassword: string | null = null;
+  if (mode === "local") {
+    adminPassword = `${randomBytes(9).toString("base64url")}7a`;
+    await db.insert(users).values({ id: SEED_ACTOR, name: "Superadmin de prueba", email: SEED_ADMIN_EMAIL, emailVerified: true });
+    await db.insert(accounts).values({
+      accountId: SEED_ACTOR,
+      providerId: "credential",
+      userId: SEED_ACTOR,
+      password: await hashPassword(adminPassword),
+    });
+    await db
+      .insert(staffMembers)
+      .values({ userId: SEED_ACTOR, role: "superadmin", status: "active", activeProjectId: PROJECT_ID });
+  } else {
+    await db.insert(users).values({ id: SEED_ACTOR, name: "Siembra de prueba (sin acceso)", email: SEED_SYSTEM_EMAIL, emailVerified: false });
+  }
+
+  // IBC de ejemplo en todos los meses con cuotas: sin él no se liquida mora.
+  await db.insert(ibcRates).values(periods.map((month) => ({ month, ratePct: IBC_PCT, recordedBy: SEED_ACTOR })));
+
+  await db.insert(lots).values(
+    LOTS.map((l) => ({
+      id: l.id,
+      projectId: PROJECT_ID,
+      blockNumber: l.block,
+      lotNumber: l.lot,
+      areaM2: l.area,
+      location: l.location,
+      status: l.resident ? ("sold" as const) : ("available" as const),
+    })),
+  );
+
+  const sold = LOTS.filter((l): l is SeedLot & { resident: NonNullable<SeedLot["resident"]> } => !!l.resident);
+  await db.insert(residents).values(
+    sold.map(({ resident: r }) => ({
+      id: r.id,
+      projectId: PROJECT_ID,
+      fullName: r.name,
+      documentHash: hashDocument(secret, r.cedula),
+      documentLast4: documentLast4(r.cedula),
+      phone: r.phone,
+    })),
+  );
+  await db.insert(lotResidents).values(
+    sold.map((l) => ({ projectId: PROJECT_ID, lotId: l.id, residentId: l.resident.id, relation: "owner" as const })),
+  );
+
+  await db.insert(feeMonths).values(
+    periods.map((period) => ({
+      projectId: PROJECT_ID,
+      period,
+      amount: ORDINARY_FEE,
+      assemblyReference: "Acta 1 (demo)",
+      createdBy: SEED_ACTOR,
+    })),
+  );
+  // Cada cuota se genera el día 1 de su periodo, como en la operación real.
+  await db.insert(fees).values(
+    sold.flatMap((l) =>
+      periods.map((period) => ({
+        projectId: PROJECT_ID,
+        lotId: l.id,
+        period,
+        kind: "ordinary" as const,
+        amount: ORDINARY_FEE,
+        assemblyReference: "Acta 1 (demo)",
+        createdBy: SEED_ACTOR,
+        createdAt: new Date(`${period}T12:00:00.000Z`),
+      })),
+    ),
+  );
+
+  // Un pago aprobado por el camino real (intento + transacción de Wompi en estado final):
+  // Laura paga hoy el total exigible. Sus cuotas vencidas quedan pagadas con su mora.
+  const laura = sold[0];
+  if (!laura) throw new Error("Falta el lote de Laura.");
+  const now = new Date();
+  const intent = await createPaymentIntent(
+    db,
+    {
+      role: "residente",
+      userName: laura.resident.name,
+      sessionId: SEED_RESIDENT_SESSION_ID,
+      residentId: laura.resident.id,
+      projectId: PROJECT_ID,
+      projectName: "Monteluz (demo)",
+      lotId: laura.id,
+      lotLabel: `Manzana ${laura.block} · Lote ${laura.lot}`,
+    },
+    { mode: "total" },
+    { now },
+  );
+  const outcome = await processFinalTransaction(
+    db,
+    {
+      id: `seed-${intent.reference}`,
+      reference: intent.reference,
+      status: "approved",
+      statusMessage: null,
+      amountInCents: intent.amount * 100,
+      currency: "COP",
+      paymentMethodType: "PSE",
+      createdAt: now,
+      finalizedAt: now,
+    },
+    intent.reference,
+    now,
+  );
+
+  const cop = new Intl.NumberFormat("es-CO", { style: "currency", currency: "COP", maximumFractionDigits: 0 });
+  const lotsSummary =
+    mode === "local"
+      ? `Panel (/admin/ingresar): ${SEED_ADMIN_EMAIL}  contraseña ${adminPassword ?? ""}
+
+Ingreso de residentes (cédulas ficticias):
+${sold.map((l) => `  Manzana ${l.block} · Lote ${l.lot}: ${l.resident.cedula}  ${l.resident.name}`).join("\n")}`
+      : `Sin superadmin: créalo con pnpm admin:create:preview.
+Residentes ficticios en los lotes ${sold.map((l) => `${l.block}-${l.lot}`).join(", ")} (cédulas en scripts/seed.ts).`;
+  console.log(`Base ${mode === "local" ? "local" : "de pruebas (preview)"} sembrada (${today}).
+Proyecto: Monteluz (demo)  id ${PROJECT_ID}
+Cuotas ordinarias de ${cop.format(ORDINARY_FEE)}: ${periods.join(", ")} (mes actual ${current}).
+IBC ${IBC_PCT} % en esos meses; mora del proyecto ${LATE_RATE_PCT} % EA.
+Pago de Laura (1-1): ${cop.format(intent.amount)}, resultado ${outcome}.
+
+${lotsSummary}
+Lotes sin vender: ${LOTS.filter((l) => !l.resident)
+    .map((l) => `${l.block}-${l.lot}`)
+    .join(", ")}`);
+}
+
+main().then(
+  () => process.exit(0),
+  (error: unknown) => {
+    // Los errores de la base traen la consulta y sus parámetros (hashes de cédula): solo el código.
+    if (error instanceof Error && error.message.startsWith("Failed query")) {
+      console.error(`La base de datos rechazó la operación: ${safeErrorDetail(error)}.`);
+    } else {
+      console.error(error instanceof Error ? error.message : "No se pudo sembrar la base.");
+    }
+    process.exit(1);
+  },
+);

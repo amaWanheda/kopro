@@ -1,246 +1,253 @@
-import { createClient } from "@supabase/supabase-js";
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { ACTOR, createPanelDb, P1, P2, panelSession } from "@/test/panel";
+import { sessions, staffMembers, staffPasswordTokens, users } from "@/db/schema";
+import { ACTOR, sharedPanelDb, P1, P2, panelSession, SUPERADMIN } from "@/test/panel";
+import {
+  failingMailer,
+  LINK_SETTINGS,
+  memoryMailer,
+  seedStaffUser,
+  sessionCookie,
+  testAuth,
+  tokenFromMail,
+} from "@/test/staff-auth";
 
+import { findValidPasswordLink } from "./auth/password-links";
 import { ForbiddenError } from "./session";
 import { inviteStaff, listStaff, sendStaffPasswordReset, updateStaff } from "./staff";
 
-const LUIS = "90000000-0000-4000-8000-000000000002";
-const OTHER = "90000000-0000-4000-8000-000000000003";
-const SUPER = "90000000-0000-4000-8000-000000000004";
-const RESIDENT = "90000000-0000-4000-8000-000000000005";
-const NEW = "90000000-0000-4000-8000-000000000006";
-const INVITED = "90000000-0000-4000-8000-000000000007";
-const REDIRECT = "https://app.test/restablecer/confirmar";
+const panelDb = sharedPanelDb();
 
-let ctx: Awaited<ReturnType<typeof createPanelDb>>;
-let calls: { method: string; path: string; body: unknown }[];
-/** Respuesta de Auth por método y ruta; por defecto, 200 con el usuario nuevo. */
-let failures: Record<string, { status: number; body: object }>;
-let sent: string[];
+const LUIS = "90000000-0000-4000-8000-000000000010";
+const OTHER = "90000000-0000-4000-8000-000000000011";
+const INVITED = "90000000-0000-4000-8000-000000000012";
+const PASSWORD = "clave-segura-123";
 
-const admin = createClient("http://auth.test", "key", {
-  auth: { autoRefreshToken: false, persistSession: false },
-  global: {
-    fetch: async (url, init) => {
-      const method = String(init?.method);
-      const path = new URL(String(url)).pathname;
-      calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : null });
-      const response = failures[`${method} ${path}`] ?? { status: 200, body: { id: NEW } };
-      return new Response(JSON.stringify(response.body), {
-        status: response.status,
-        headers: { "content-type": "application/json" },
-      });
-    },
-  },
-});
+let ctx: Awaited<ReturnType<typeof panelDb.fresh>>;
+let mailer: ReturnType<typeof memoryMailer>;
 
 const session = (role: Parameters<typeof panelSession>[0] = "superadmin", projectId = P1) =>
   panelSession(role, projectId);
 const deps = (role?: Parameters<typeof panelSession>[0], projectId?: string) => ({
   db: ctx.db,
-  admin,
   session: session(role, projectId),
-});
-const resetDeps = (role?: Parameters<typeof panelSession>[0]) => ({
-  db: ctx.db,
-  session: session(role),
-  sendResetLink: async (email: string) => {
-    sent.push(email);
-  },
+  mailer,
+  settings: LINK_SETTINGS,
 });
 
+async function status(userId: string) {
+  const [row] = await ctx.db
+    .select({ role: staffMembers.role, status: staffMembers.status, projectId: staffMembers.projectId })
+    .from(staffMembers)
+    .where(eq(staffMembers.userId, userId));
+  return row;
+}
+
 beforeEach(async () => {
-  ctx = await createPanelDb();
-  calls = [];
-  failures = {};
-  sent = [];
-  await ctx.pg.exec(`
-    insert into auth.users (id, email, raw_app_meta_data) values
-      ('${LUIS}', 'luis@demo.co', '{"role":"consejo","project_id":"${P1}","name":"Luis","disabled":true}'),
-      ('${OTHER}', 'otro@demo.co', '{"role":"admin","project_id":"${P2}","name":"Otro"}'),
-      ('${SUPER}', 'super@demo.co', '{"role":"superadmin","active_project_id":"${P1}","name":"Super"}'),
-      ('${INVITED}', 'inv@demo.co', '{"role":"contador","project_id":"${P1}","name":"Inés","invitation_pending":true}'),
-      ('${RESIDENT}', 'r@demo.co', '{"role":"residente","project_id":"${P1}"}');
-  `);
+  ctx = await panelDb.fresh();
+  mailer = memoryMailer();
+  await seedStaffUser(ctx.db, {
+    id: LUIS,
+    email: "luis@demo.co",
+    name: "Luis",
+    role: "consejo",
+    projectId: P1,
+    status: "disabled",
+    password: PASSWORD,
+  });
+  await seedStaffUser(ctx.db, { id: OTHER, email: "otro@demo.co", name: "Otro", role: "admin", projectId: P2, password: PASSWORD });
+  await seedStaffUser(ctx.db, { id: INVITED, email: "inv@demo.co", name: "Inés", role: "contador", projectId: P1 });
 });
 
 describe("listStaff", () => {
   it("lista los usuarios del proyecto de la sesión y los superadmin, con su estado", async () => {
     expect(await listStaff(ctx.db, session())).toEqual([
-      { id: ACTOR, name: "Ana", email: "ana@demo.co", role: "admin", status: "active", projectId: P1 },
+      { id: ACTOR, name: "Ana", email: "ana@demo.test", role: "admin", status: "active", projectId: P1 },
       { id: INVITED, name: "Inés", email: "inv@demo.co", role: "contador", status: "invited", projectId: P1 },
       { id: LUIS, name: "Luis", email: "luis@demo.co", role: "consejo", status: "disabled", projectId: P1 },
-      { id: SUPER, name: "Super", email: "super@demo.co", role: "superadmin", status: "active", projectId: null },
+      { id: SUPERADMIN, name: "Sara", email: "sara@demo.test", role: "superadmin", status: "active", projectId: null },
     ]);
   });
 
   it("aislamiento: desde otro proyecto no ve los usuarios del primero", async () => {
-    const ids = (await listStaff(ctx.db, session("superadmin", P2))).map((u) => u.id);
-    expect(ids).toEqual([OTHER, SUPER]);
+    expect((await listStaff(ctx.db, session("superadmin", P2))).map((u) => u.id)).toEqual([OTHER, SUPERADMIN]);
   });
 });
 
 describe("inviteStaff", () => {
-  const input = { name: "Nora", email: "nora@demo.co", role: "contador" as const };
+  const input = { name: "Nora", email: "nora@demo.co", role: "contador" } as const;
 
-  it("Supabase invita, el rol queda en el proyecto de la sesión y se audita", async () => {
-    await inviteStaff({ ...deps(), redirectTo: REDIRECT }, input);
-    expect(calls).toMatchObject([
-      { method: "POST", path: "/auth/v1/invite", body: { email: "nora@demo.co" } },
-      {
-        method: "PUT",
-        path: `/auth/v1/admin/users/${NEW}`,
-        body: {
-          app_metadata: { role: "contador", project_id: P1, name: "Nora", invitation_pending: true },
-        },
-      },
-    ]);
-    // Nunca viaja una contraseña.
-    expect(JSON.stringify(calls)).not.toMatch(/password/);
-    expect(await ctx.audit()).toMatchObject([
-      { project_id: P1, action: "staff.invited", entity_id: NEW, actor_user_id: ACTOR, after: { role: "contador" } },
-    ]);
+  it("crea el usuario invitado en el proyecto de la sesión, sin contraseña, le envía el enlace y lo audita", async () => {
+    const id = await inviteStaff(deps(), input);
+    expect(await status(id)).toEqual({ role: "contador", status: "invited", projectId: P1 });
+    expect(mailer.sent).toHaveLength(1);
+    expect(mailer.sent[0]).toMatchObject({ to: "nora@demo.co", subject: expect.stringMatching(/invitaron/) });
+    expect(mailer.sent[0]?.text).toMatch(/vence en 3 días/);
+    const link = await findValidPasswordLink(ctx.db, tokenFromMail(mailer.sent[0]), new Date());
+    expect(link).toMatchObject({ userId: id, purpose: "invitation" });
+    // Sin contraseña no puede ingresar.
+    await expect(
+      testAuth(ctx.db).api.signInEmail({ body: { email: input.email, password: PASSWORD }, headers: new Headers() }),
+    ).rejects.toBeTruthy();
+    const log = await ctx.audit();
+    expect(log.map((l) => [l.action, l.entity_id, l.actor_user_id])).toEqual([["staff.invited", id, ACTOR]]);
+    // Ni el correo ni el token en la bitácora.
+    expect(JSON.stringify(log)).not.toMatch(/nora@demo\.co|token/);
+  });
+
+  it("solo guarda el hash del token", async () => {
+    await inviteStaff(deps(), input);
+    const token = tokenFromMail(mailer.sent[0]);
+    const rows = await ctx.db.select({ hash: staffPasswordTokens.tokenHash }).from(staffPasswordTokens);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(rows[0]?.hash).not.toContain(token);
   });
 
   it("un superadmin invitado no queda atado a un proyecto", async () => {
-    await inviteStaff({ ...deps(), redirectTo: REDIRECT }, { ...input, role: "superadmin" });
-    expect(calls[1]?.body).toMatchObject({ app_metadata: { role: "superadmin", project_id: null } });
+    const id = await inviteStaff(deps(), { ...input, role: "superadmin" });
+    expect(await status(id)).toEqual({ role: "superadmin", status: "invited", projectId: null });
   });
 
-  it("si el correo ya existe, lo explica y no audita", async () => {
-    failures["POST /auth/v1/invite"] = { status: 422, body: { error_code: "email_exists", msg: "x" } };
-    await expect(inviteStaff({ ...deps(), redirectTo: REDIRECT }, input)).rejects.toThrow(/ya tiene un usuario/);
+  it("si el correo ya existe, lo explica, no envía nada y no audita", async () => {
+    await expect(inviteStaff(deps(), { ...input, email: "luis@demo.co" })).rejects.toThrow(
+      /ya tiene un usuario/,
+    );
+    expect(mailer.sent).toEqual([]);
     expect(await ctx.audit()).toEqual([]);
   });
 
-  it("si no puede asignar el rol, borra el usuario invitado", async () => {
-    failures[`PUT /auth/v1/admin/users/${NEW}`] = { status: 500, body: { message: "x" } };
-    await expect(inviteStaff({ ...deps(), redirectTo: REDIRECT }, input)).rejects.toThrow();
-    expect(calls.at(-1)).toMatchObject({ method: "DELETE", path: `/auth/v1/admin/users/${NEW}` });
+  it("si el correo no sale, no queda el usuario ni la bitácora", async () => {
+    await expect(inviteStaff({ ...deps(), mailer: failingMailer }, input)).rejects.toThrow(/correo falló/);
+    expect(await ctx.db.select().from(users).where(eq(users.email, input.email))).toEqual([]);
     expect(await ctx.audit()).toEqual([]);
   });
 });
 
 describe("updateStaff", () => {
-  it("desactiva: lo bloquea en Auth (cierra sus sesiones) y audita el rol antes/después", async () => {
-    await updateStaff(deps(), INVITED, { role: "admin", active: false });
-    expect(calls).toMatchObject([
-      {
-        method: "PUT",
-        path: `/auth/v1/admin/users/${INVITED}`,
-        body: {
-          app_metadata: { role: "admin", disabled: true, project_id: P1 },
-          ban_duration: "876000h",
-        },
-      },
-    ]);
-    expect(await ctx.audit()).toMatchObject([
-      {
-        action: "staff.deactivated",
-        entity_id: INVITED,
-        actor_user_id: ACTOR,
-        before: { role: "contador", status: "invited" },
-        after: { role: "admin", status: "disabled" },
-      },
-      { action: "staff.role_changed" },
-    ]);
-  });
-
-  it("reactiva y quita el bloqueo", async () => {
-    await updateStaff(deps(), LUIS, { role: "consejo", active: true });
-    expect(calls[0]?.body).toEqual({
-      app_metadata: { role: "consejo", disabled: false },
-      ban_duration: "none",
+  async function openSession(email: string) {
+    const { headers } = await testAuth(ctx.db).api.signInEmail({
+      body: { email, password: PASSWORD },
+      headers: new Headers(),
+      returnHeaders: true,
     });
-    expect(await ctx.audit()).toMatchObject([
-      { action: "staff.reactivated", before: { status: "disabled" }, after: { status: "active" } },
-    ]);
+    return sessionCookie(headers);
+  }
+
+  it("desactiva: cierra sus sesiones al instante, anula sus enlaces y audita antes/después", async () => {
+    const auth = testAuth(ctx.db);
+    await seedStaffUser(ctx.db, { id: "90000000-0000-4000-8000-000000000013", email: "eva@demo.co", role: "admin", projectId: P1, password: PASSWORD });
+    const cookie = await openSession("eva@demo.co");
+    expect(await auth.api.getSession({ headers: new Headers({ cookie }) })).not.toBeNull();
+    await sendStaffPasswordReset(deps(), "90000000-0000-4000-8000-000000000013");
+    const token = tokenFromMail(mailer.sent[0]);
+
+    await updateStaff(deps(), "90000000-0000-4000-8000-000000000013", { role: "admin", active: false });
+
+    expect(await auth.api.getSession({ headers: new Headers({ cookie }) })).toBeNull();
+    expect(await ctx.db.select().from(sessions)).toEqual([]);
+    expect(await findValidPasswordLink(ctx.db, token, new Date())).toBeNull();
+    // Y no puede abrir sesiones nuevas.
+    await expect(openSession("eva@demo.co")).rejects.toBeTruthy();
+    const log = await ctx.audit();
+    expect(log.at(-1)).toMatchObject({
+      action: "staff.deactivated",
+      before: { role: "admin", status: "active" },
+      after: { role: "admin", status: "disabled" },
+    });
   });
 
-  it("sin cambios no llama a Auth ni audita", async () => {
+  it("reactiva: vuelve a activo si ya tenía contraseña, o a invitado si no", async () => {
+    await updateStaff(deps(), LUIS, { role: "consejo", active: true });
+    expect((await status(LUIS))?.status).toBe("active");
+    await updateStaff(deps(), INVITED, { role: "contador", active: false });
+    await updateStaff(deps(), INVITED, { role: "contador", active: true });
+    expect((await status(INVITED))?.status).toBe("invited");
+  });
+
+  it("cambia el rol: el nuevo rige desde la siguiente petición y se audita", async () => {
+    await updateStaff(deps(), INVITED, { role: "consejo", active: true });
+    expect(await status(INVITED)).toEqual({ role: "consejo", status: "invited", projectId: P1 });
+    expect((await ctx.audit()).map((l) => l.action)).toEqual(["staff.role_changed"]);
+  });
+
+  it("sin cambios no audita", async () => {
     await updateStaff(deps(), LUIS, { role: "consejo", active: false });
-    expect(calls).toEqual([]);
     expect(await ctx.audit()).toEqual([]);
   });
 
   it.each([
     ["de otro proyecto", OTHER],
-    ["residente", RESIDENT],
-  ])("aislamiento: no toca a un usuario %s", async (_case, id) => {
+    ["que no existe", "90000000-0000-4000-8000-000000000099"],
+    ["con un id inválido", "no-es-uuid"],
+  ])("no cambia a un usuario %s", async (_case, id) => {
     await expect(updateStaff(deps(), id, { role: "admin", active: false })).rejects.toThrow(/no existe/);
-    expect(calls).toEqual([]);
+    expect(await ctx.audit()).toEqual([]);
   });
 
   it("un superadmin no se desactiva ni se quita el rol a sí mismo", async () => {
-    await expect(updateStaff(deps(), ACTOR, { role: "superadmin", active: false })).rejects.toThrow(/propio/);
-    await expect(updateStaff(deps(), ACTOR, { role: "admin", active: true })).rejects.toThrow(/propio/);
-    expect(calls).toEqual([]);
+    await expect(updateStaff(deps(), ACTOR, { role: "admin", active: false })).rejects.toThrow(/tu propio rol/);
   });
 
   it("no deja sin superadmin activo: ni desactivarlo ni quitarle el rol", async () => {
-    // Los invitados no cuentan como superadmin activo.
-    await ctx.pg.exec(`
-      insert into auth.users (id, email, raw_app_meta_data) values
-        ('${NEW}', 'nuevo@demo.co', '{"role":"superadmin","name":"Nuevo","invitation_pending":true}');
-    `);
-    await expect(updateStaff(deps(), SUPER, { role: "superadmin", active: false })).rejects.toThrow(
+    await expect(updateStaff(deps(), SUPERADMIN, { role: "superadmin", active: false })).rejects.toThrow(
       /al menos un superadmin/,
     );
-    await expect(updateStaff(deps(), SUPER, { role: "admin", active: true })).rejects.toThrow(
+    await expect(updateStaff(deps(), SUPERADMIN, { role: "admin", active: true })).rejects.toThrow(
       /al menos un superadmin/,
     );
-    expect(calls).toEqual([]);
+    expect((await status(SUPERADMIN))?.status).toBe("active");
     expect(await ctx.audit()).toEqual([]);
   });
 
   it("con otro superadmin activo, sí puede desactivarlo", async () => {
-    await ctx.pg.exec(`
-      insert into auth.users (id, email, raw_app_meta_data) values
-        ('${NEW}', 'nuevo@demo.co', '{"role":"superadmin","name":"Nuevo"}');
-    `);
-    await updateStaff(deps(), SUPER, { role: "admin", active: true });
-    expect(calls[0]?.body).toMatchObject({
-      app_metadata: { role: "admin", project_id: P1, active_project_id: null },
-    });
-  });
-
-  it("si Auth falla, no queda registro en la bitácora", async () => {
-    failures[`PUT /auth/v1/admin/users/${LUIS}`] = { status: 500, body: { message: "x" } };
-    await expect(updateStaff(deps(), LUIS, { role: "admin", active: true })).rejects.toThrow();
-    expect(await ctx.audit()).toEqual([]);
+    await seedStaffUser(ctx.db, { email: "otro-super@demo.co", role: "superadmin", projectId: null, password: PASSWORD });
+    await updateStaff(deps(), SUPERADMIN, { role: "superadmin", active: false });
+    expect((await status(SUPERADMIN))?.status).toBe("disabled");
   });
 });
 
 describe("sendStaffPasswordReset", () => {
-  it("envía el enlace al correo del usuario y lo audita sin datos sensibles", async () => {
-    await sendStaffPasswordReset(resetDeps(), INVITED);
-    expect(sent).toEqual(["inv@demo.co"]);
-    const [entry] = await ctx.audit();
-    expect(entry).toMatchObject({ action: "staff.password_reset_sent", entity_id: INVITED, actor_user_id: ACTOR });
-    expect(JSON.stringify(entry)).not.toMatch(/inv@demo\.co/);
+  it("envía el enlace de restablecimiento al correo del usuario y lo audita sin datos sensibles", async () => {
+    await sendStaffPasswordReset(deps(), ACTOR);
+    expect(mailer.sent.map((m) => m.to)).toEqual(["ana@demo.test"]);
+    expect(mailer.sent[0]?.subject).toMatch(/Restablece/);
+    expect(mailer.sent[0]?.text).toMatch(/vence en 1 hora/);
+    const log = await ctx.audit();
+    expect(log).toMatchObject([{ action: "staff.password_reset_sent", entity_id: ACTOR, after: { role: "admin", purpose: "reset" } }]);
+    expect(JSON.stringify(log)).not.toMatch(/ana@demo/);
+  });
+
+  it("a un invitado le reenvía la invitación y anula el enlace anterior", async () => {
+    await sendStaffPasswordReset(deps(), INVITED);
+    const first = tokenFromMail(mailer.sent[0]);
+    await sendStaffPasswordReset(deps(), INVITED);
+    expect(mailer.sent[1]?.subject).toMatch(/invitaron/);
+    expect(await findValidPasswordLink(ctx.db, first, new Date())).toBeNull();
+    expect(await findValidPasswordLink(ctx.db, tokenFromMail(mailer.sent[1]), new Date())).not.toBeNull();
   });
 
   it("no lo envía a un desactivado ni a otro proyecto", async () => {
-    await expect(sendStaffPasswordReset(resetDeps(), LUIS)).rejects.toThrow(/Reactiva/);
-    await expect(sendStaffPasswordReset(resetDeps(), OTHER)).rejects.toThrow(/no existe/);
-    expect(sent).toEqual([]);
+    await expect(sendStaffPasswordReset(deps(), LUIS)).rejects.toThrow(/Reactiva/);
+    await expect(sendStaffPasswordReset(deps(), OTHER)).rejects.toThrow(/no existe/);
+    expect(mailer.sent).toEqual([]);
   });
 
-  it("si el envío falla, no queda en la bitácora", async () => {
-    const failing = { ...resetDeps(), sendResetLink: () => Promise.reject(new Error("smtp")) };
-    await expect(sendStaffPasswordReset(failing, INVITED)).rejects.toThrow();
+  it("si el envío falla, no queda en la bitácora ni el enlace", async () => {
+    await expect(sendStaffPasswordReset({ ...deps(), mailer: failingMailer }, ACTOR)).rejects.toThrow();
     expect(await ctx.audit()).toEqual([]);
+    expect(await ctx.db.select().from(staffPasswordTokens)).toEqual([]);
   });
 });
 
 it.each(["admin", "consejo", "contador"] as const)("solo el superadmin gestiona usuarios: %s no", async (role) => {
-  const input = { name: "N", email: "n@demo.co", role: "admin" as const };
   await expect(listStaff(ctx.db, session(role))).rejects.toThrow(ForbiddenError);
-  await expect(inviteStaff({ ...deps(role), redirectTo: REDIRECT }, input)).rejects.toThrow(ForbiddenError);
+  await expect(inviteStaff(deps(role), { name: "X", email: "x@demo.co", role: "admin" })).rejects.toThrow(
+    ForbiddenError,
+  );
   await expect(updateStaff(deps(role), LUIS, { role: "admin", active: true })).rejects.toThrow(ForbiddenError);
-  await expect(sendStaffPasswordReset(resetDeps(role), INVITED)).rejects.toThrow(ForbiddenError);
-  expect(calls).toEqual([]);
-  expect(sent).toEqual([]);
+  await expect(sendStaffPasswordReset(deps(role), ACTOR)).rejects.toThrow(ForbiddenError);
+  expect(mailer.sent).toEqual([]);
+  expect(await ctx.audit()).toEqual([]);
 });

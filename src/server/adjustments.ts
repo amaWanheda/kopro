@@ -12,6 +12,7 @@ import type { ManualAdjustmentInput } from "@/lib/validation/adjustments";
 import { recordAudit } from "./audit";
 import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
+import { toSafeInteger } from "./db-values";
 import { UserError } from "./errors";
 import { type LotStatement, lotStatement } from "./payments/balance";
 import { LateInterestConfigError, MissingIbcError } from "./payments/late-interest";
@@ -23,6 +24,7 @@ import {
   loadLotLedger,
 } from "./payments/lot-fees";
 import { assertRole } from "./session";
+import { inTransaction } from "./transaction";
 
 /**
  * Ajustes manuales (`adjustments.kind = 'manual'`): la única forma de corregir
@@ -183,7 +185,7 @@ export async function recordManualAdjustment(
   now: Date = new Date(),
 ): Promise<AdjustmentResult> {
   assertRole(session, WRITE_ROLES);
-  return db.transaction((tx) => applyManualAdjustment(tx, session, input, now));
+  return inTransaction(db, (tx) => applyManualAdjustment(tx, session, input, now));
 }
 
 /**
@@ -199,7 +201,9 @@ export async function applyManualAdjustment(
 ): Promise<AdjustmentResult> {
   const scope = { projectId: session.projectId, lotId: input.lotId };
   {
-    // Un ajuste a la vez por lote, y nunca a la par de un pago del mismo lote.
+    // Un ajuste a la vez por lote, y nunca a la par de un pago del mismo lote. Antes de leer
+    // cuotas y pagos: en REPEATABLE READ la instantánea se fija en la primera lectura sin
+    // bloqueo, y debe incluir lo que el pago que tenía el lote dejó al terminar.
     const [lot] = await tx
       .select({ id: lots.id })
       .from(lots)
@@ -215,20 +219,19 @@ export async function applyManualAdjustment(
       );
     }
 
-    const [created] = await tx
-      .insert(adjustments)
-      .values({
-        projectId: scope.projectId,
-        lotId: scope.lotId,
-        feeId: plan.feeId,
-        kind: "manual",
-        amount: input.amount,
-        reason: input.reason,
-        feeMonthId: input.feeMonthId ?? null,
-        createdBy: session.authUserId,
-      })
-      .returning({ id: adjustments.id });
-    if (!created) throw new Error("No se creó el ajuste.");
+    // Ids generados aquí: MariaDB no tiene `returning` en Drizzle.
+    const created = { id: crypto.randomUUID() };
+    await tx.insert(adjustments).values({
+      id: created.id,
+      projectId: scope.projectId,
+      lotId: scope.lotId,
+      feeId: plan.feeId,
+      kind: "manual",
+      amount: input.amount,
+      reason: input.reason,
+      feeMonthId: input.feeMonthId ?? null,
+      createdBy: session.authUserId,
+    });
 
     // Capital y mora causada de la cuota a hoy, antes y después (mora null si falta un parámetro).
     await recordAudit(tx, session, {
@@ -251,18 +254,16 @@ export async function applyManualAdjustment(
     });
 
     if (plan.credit > 0) {
-      const [lotCredit] = await tx
-        .insert(lotCredits)
-        .values({
-          ...scope,
-          adjustmentId: created.id,
-          amount: plan.credit,
-          refundedCapital: plan.creditCapital,
-          refundedInterest: plan.creditInterest,
-          creditedAt: now,
-        })
-        .returning({ id: lotCredits.id });
-      if (!lotCredit) throw new Error("No se creó el saldo a favor.");
+      const lotCredit = { id: crypto.randomUUID() };
+      await tx.insert(lotCredits).values({
+        id: lotCredit.id,
+        ...scope,
+        adjustmentId: created.id,
+        amount: plan.credit,
+        refundedCapital: plan.creditCapital,
+        refundedInterest: plan.creditInterest,
+        creditedAt: now,
+      });
       await tx.insert(paymentAlerts).values({ ...scope, kind: "credit", adjustmentId: created.id, amount: plan.credit });
       await recordAudit(tx, session, {
         projectId: scope.projectId,
@@ -358,8 +359,8 @@ export async function getFeeDetail(
         amount: adjustments.amount,
         reason: adjustments.reason,
         createdAt: adjustments.createdAt,
-        credit: sql<number>`coalesce(${lotCredits.amount}, 0)`.mapWith(Number),
-        creditCapital: sql<number>`coalesce(${lotCredits.refundedCapital}, 0)`.mapWith(Number),
+        credit: sql`coalesce(${lotCredits.amount}, 0)`.mapWith(toSafeInteger),
+        creditCapital: sql`coalesce(${lotCredits.refundedCapital}, 0)`.mapWith(toSafeInteger),
       })
       .from(adjustments)
       .leftJoin(

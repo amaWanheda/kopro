@@ -1,6 +1,7 @@
 import "server-only";
 
 import { cache } from "react";
+import { io } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
@@ -10,15 +11,9 @@ import { getDb } from "@/db/client";
 import { findActiveProject, findProject } from "@/server/projects";
 import { assertRole, type Session } from "@/server/session";
 
-import {
-  activityCookieOptions,
-  getActivityConfig,
-  isActivityFresh,
-  signActivity,
-  STAFF_ACTIVITY_COOKIE,
-} from "./staff-activity";
-import { staffMetadataSchema } from "./staff-claims";
-import { createSupabaseServerClient } from "./supabase";
+import { getAuth } from "./staff-auth";
+import { findStaffMember } from "./staff-members";
+import type { Db } from "./types";
 
 export type StaffSession = Session & { authUserId: string } & (
     /** El superadmin puede no haber elegido aún un proyecto activo. */
@@ -30,44 +25,48 @@ export type StaffSession = Session & { authUserId: string } & (
 export type ProjectSession = StaffSession & { projectId: string };
 
 /**
- * Sesión de la administración. Usa `getUser`, que consulta a Supabase en cada
- * petición (no solo el JWT): quitarle el rol a alguien corta el acceso de
- * inmediato. `cache` evita repetirla entre el layout y la página.
+ * Arma la sesión del panel para el usuario de una sesión de Better Auth válida.
+ * El rol, el proyecto y el estado se leen en `staff_members` en cada petición:
+ * desactivar a alguien o cambiarle el rol rige de inmediato.
  */
-export const getStaffSession = cache(async (): Promise<StaffSession | null> => {
-  const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.auth.getUser();
-  if (error) return null;
+export async function loadStaffSession(db: Db, userId: string): Promise<StaffSession | null> {
+  const member = await findStaffMember(db, userId);
+  if (!member || member.status !== "active") return null;
+  const base = { authUserId: member.userId, userName: member.name };
 
-  const staff = staffMetadataSchema.safeParse(data.user.app_metadata);
-  if (!staff.success) return null;
-  // Comprobación definitiva de la inactividad (el proxy, además, cierra la sesión en Supabase).
-  const activity = getActivityConfig();
-  const lastActivity = (await cookies()).get(STAFF_ACTIVITY_COOKIE)?.value;
-  if (!activity || !isActivityFresh(activity, lastActivity, data.user.id, new Date())) return null;
-  const db = getDb();
-  const base = { authUserId: data.user.id, userName: staff.data.name };
-
-  if (staff.data.role === "superadmin") {
-    const activeId = staff.data.active_project_id;
+  if (member.role === "superadmin") {
     // Puede trabajar también en un proyecto inactivo, p. ej. mientras lo prepara.
-    const project = activeId ? await findProject(db, activeId) : null;
+    const project = member.activeProjectId ? await findProject(db, member.activeProjectId) : null;
     return {
       ...base,
-      role: staff.data.role,
+      role: member.role,
       projectId: project?.id ?? null,
       projectName: project?.name ?? "Sin proyecto activo",
     };
   }
 
-  const project = await findActiveProject(db, staff.data.project_id);
+  if (!member.projectId) return null;
+  const project = await findActiveProject(db, member.projectId);
   if (!project) return null;
-  return {
-    ...base,
-    role: staff.data.role,
-    projectId: project.id,
-    projectName: project.name,
-  };
+  return { ...base, role: member.role, projectId: project.id, projectName: project.name };
+}
+
+/**
+ * Sesión de la administración. Better Auth la busca en la base en cada petición
+ * (sin caché en cookie) y la vence por inactividad. `cache` evita repetirla
+ * entre el layout y la página.
+ */
+export const getStaffSession = cache(async (): Promise<StaffSession | null> => {
+  // Primero las cookies: así el prerender se detiene aquí y no exige la configuración.
+  // `cookies()` y no el encabezado de la petición: dentro de una server action que
+  // acaba de cambiar la sesión (cambio de contraseña), el encabezado aún trae la
+  // cookie anterior, ya revocada, y la página se volvería a pintar sin sesión.
+  const cookieHeader = (await cookies()).toString();
+  // Better Auth lee la hora para saber si la sesión venció: solo al atender la petición.
+  await io();
+  const result = await getAuth().api.getSession({ headers: new Headers({ cookie: cookieHeader }) });
+  if (!result) return null;
+  return loadStaffSession(getDb(), result.user.id);
 });
 
 /**
@@ -90,18 +89,4 @@ export async function requireProjectSession(
   const session = await requireStaffSession(allowed);
   if (session.projectId === null) redirect("/admin/proyectos");
   return { ...session, projectId: session.projectId };
-}
-
-/**
- * Marca actividad al abrir una sesión del panel (ingreso o nueva contraseña).
- * Después la renueva el proxy en cada petición. Solo en server actions y route handlers.
- */
-export async function touchStaffActivity(userId: string): Promise<void> {
-  const config = getActivityConfig();
-  if (!config) return;
-  (await cookies()).set(
-    STAFF_ACTIVITY_COOKIE,
-    signActivity(config, userId, new Date()),
-    activityCookieOptions(config),
-  );
 }

@@ -1,11 +1,10 @@
 import "server-only";
 
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { and, asc, eq } from "drizzle-orm";
 import type { z } from "zod";
 
 import { SUPERADMIN_ONLY } from "@/config/roles";
-import { projects } from "@/db/schema";
+import { projects, staffMembers } from "@/db/schema";
 import type {
   createProjectSchema,
   updateProjectSchema,
@@ -13,9 +12,9 @@ import type {
 
 import { recordAudit } from "./audit";
 import type { StaffSession } from "./auth/staff-session";
-import { AuthProviderError } from "./auth/supabase";
 import type { Db } from "./auth/types";
 import { uniqueViolation, UserError } from "./errors";
+import { inTransaction } from "./transaction";
 import { assertRole } from "./session";
 
 /** Lo único del proyecto que se publica en el ingreso. */
@@ -67,10 +66,12 @@ export async function createProject(
 ): Promise<string> {
   assertRole(session, SUPERADMIN_ONLY);
   try {
-    return await db.transaction(async (tx) => {
-      const [created] = await tx.insert(projects).values(input).returning();
+    return await inTransaction(db, async (tx) => {
+      // Id generado aquí (MariaDB no tiene `returning` en Drizzle); se relee lo guardado.
+      const projectId = crypto.randomUUID();
+      await tx.insert(projects).values({ ...input, id: projectId });
+      const [created] = await tx.select().from(projects).where(eq(projects.id, projectId));
       if (!created) throw new Error("No se creó el proyecto.");
-      const projectId = created.id;
       await recordAudit(tx, session, {
         projectId,
         action: "project.created",
@@ -95,7 +96,7 @@ export async function updateProject(
   input: z.infer<typeof updateProjectSchema>,
 ): Promise<void> {
   assertRole(session, SUPERADMIN_ONLY);
-  await db.transaction(async (tx) => {
+  await inTransaction(db, async (tx) => {
     const [current] = await tx
       .select({ name: projects.name, status: projects.status })
       .from(projects)
@@ -115,15 +116,15 @@ export async function updateProject(
   });
 }
 
-/** Guarda el proyecto activo en la sesión del superadmin (`app_metadata`, solo servidor). */
+/** Guarda el proyecto activo del superadmin (solo lo escribe el servidor). */
 export async function setActiveProject(
-  deps: { db: Db; admin: SupabaseClient; session: StaffSession },
+  deps: { db: Db; session: StaffSession },
   projectId: string,
 ): Promise<void> {
   assertRole(deps.session, SUPERADMIN_ONLY);
   if (!(await findProject(deps.db, projectId))) throw new UserError("El proyecto no existe.");
-  const { error } = await deps.admin.auth.admin.updateUserById(deps.session.authUserId, {
-    app_metadata: { active_project_id: projectId },
-  });
-  if (error) throw new AuthProviderError("updateUserById", error);
+  await deps.db
+    .update(staffMembers)
+    .set({ activeProjectId: projectId })
+    .where(eq(staffMembers.userId, deps.session.authUserId));
 }

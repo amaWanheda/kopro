@@ -1,8 +1,8 @@
 import "server-only";
 
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
+import { drizzle } from "drizzle-orm/mysql2";
 
+import { createMariaDbPool, poolSizeFromEnv } from "./connection";
 import * as schema from "./schema";
 
 function createDb() {
@@ -10,8 +10,9 @@ function createDb() {
   if (!url) {
     throw new Error("Falta la variable de entorno DATABASE_URL.");
   }
-  // Pooler de Supabase en modo transacción: sin sentencias preparadas.
-  return drizzle(postgres(url, { prepare: false }), { schema });
+  const pool = createMariaDbPool(url, { connectionLimit: poolSizeFromEnv() });
+  // `planetscale`: las consultas relacionales no usan LATERAL, que MariaDB no admite.
+  return drizzle({ client: pool, schema, mode: "planetscale" });
 }
 
 let instance: ReturnType<typeof createDb> | null = null;

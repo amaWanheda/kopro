@@ -27,3 +27,16 @@ export const ADMIN_LOGIN_PATH = "/admin/ingresar";
 export const ADMIN_FORGOT_PASSWORD_PATH = "/admin/ingresar/olvide";
 /** Donde la administración fija su contraseña (tras una invitación o un restablecimiento). */
 export const PASSWORD_RESET_PATH = "/restablecer";
+
+/** Destino de los enlaces de invitación y de restablecimiento de los correos. */
+export const PASSWORD_LINK_PATH = "/restablecer/confirmar";
+
+/** Motivo en la URL del ingreso, para explicar por qué se cerró la sesión. */
+export const IDLE_LOGOUT_REASON = "inactividad";
+
+/**
+ * Cookie httpOnly con el token del enlace mientras se crea la contraseña: así no
+ * queda en la URL (historial, encabezado Referer).
+ */
+export const PASSWORD_LINK_COOKIE = "staff_password_link";
+export const PASSWORD_LINK_COOKIE_MAX_AGE_SECONDS = 30 * 60;

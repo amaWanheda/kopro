@@ -1,4 +1,3 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -8,7 +7,7 @@ import {
   fineSchema,
 } from "@/lib/validation/fees";
 import { ADMIN, L1, L2, L3, P1, P2, R2, seedPaymentsFixture, TODAY } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 
 import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
@@ -24,7 +23,9 @@ import {
 import { computeLotBalance } from "./payments/lot-fees";
 import { ForbiddenError } from "./session";
 
-let pg: PGlite;
+const shared = sharedTestDb();
+
+let sql: TestSql;
 let db: Db;
 
 /**
@@ -59,23 +60,23 @@ type Over = Record<string, string | string[]>;
 const input = (over: Over = {}) => feeGenerationSchema.parse({ ...form, ...over });
 const confirm = (expectedNewFees: number, over: Over = {}) =>
   feeGenerationConfirmSchema.parse({ ...form, ...over, expectedNewFees });
-const rows = async <T = Record<string, unknown>>(sql: string) => (await pg.query<T>(sql)).rows;
+const rows = async <T = Record<string, unknown>>(statement: string) => (await sql.query<T>(statement)).rows;
 const countFees = async (where: string) =>
-  (await rows<{ n: number }>(`select count(*)::int as n from fees where ${where}`))[0]?.n;
+  (await rows<{ n: number }>(`select count(*) as n from fees where ${where}`))[0]?.n;
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
-  await pg.exec(`
+  await seedPaymentsFixture(sql);
+  await sql.exec(`
     insert into lots (id, project_id, block_number, lot_number, area_m2, location, status) values
       ('${L4}', '${P1}', '5', '1', 100, 'middle', 'sold'), ('${L5}', '${P1}', '5', '2', 100, 'middle', 'available'),
       ('${L6}', '${P1}', '5', '3', 100, 'middle', 'sold');
     update lots set status = 'sold' where id in ('${L1}', '${L2}', '${L3}');
     insert into residents (id, project_id, full_name, document_hash, document_last4, deleted_at, deleted_by) values
       ('${R3}', '${P1}', 'Marta Díaz', '${"c".repeat(64)}', '1111', null, null),
-      ('${R4}', '${P1}', 'Jorge Peña', '${"d".repeat(64)}', '2222', now(), '${ADMIN}'),
+      ('${R4}', '${P1}', 'Jorge Peña', '${"d".repeat(64)}', '2222', utc_timestamp(3), '${ADMIN}'),
       ('${R5}', '${P2}', 'Sofía Ríos', '${"e".repeat(64)}', '3333', null, null);
     insert into lot_residents (project_id, lot_id, resident_id, relation) values
       ('${P1}', '${L4}', '${R3}', 'owner'), ('${P1}', '${L5}', '${R2}', 'tenant'),
@@ -183,7 +184,7 @@ describe("vista previa", () => {
     const before = await countFees("true");
     await previewFeeGeneration(db, staff(), input(), TODAY);
     expect(await countFees("true")).toBe(before);
-    expect(await rows(`select count(*)::int as n from audit_log`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from audit_log`)).toEqual([{ n: 0 }]);
   });
 });
 
@@ -194,7 +195,7 @@ describe("una sola cuota ordinaria por proyecto y mes", () => {
       /ya tiene(n)? cuota ordinaria/,
     );
     expect(await countFees(`period = '2026-12-01' and project_id = '${P1}'`)).toBe(1);
-    expect(await rows(`select count(*)::int as n from audit_log`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from audit_log`)).toEqual([{ n: 0 }]);
   });
 
   it("si un solo mes del rango ya existe, se rechaza todo y lo dice la vista previa", async () => {
@@ -204,7 +205,7 @@ describe("una sola cuota ordinaria por proyecto y mes", () => {
     );
     await expect(generateFees(db, staff(), confirm(3, mixed))).rejects.toThrow(/ya tiene cuota ordinaria/);
     expect(await countFees(`period = '2027-01-01'`)).toBe(0);
-    expect(await rows(`select count(*)::int as n from fee_months where period = '2027-01-01'`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from fee_months where period = '2027-01-01'`)).toEqual([{ n: 0 }]);
   });
 
   it("repetir los mismos meses falla: la segunda generación no crea nada", async () => {
@@ -219,19 +220,19 @@ describe("una sola cuota ordinaria por proyecto y mes", () => {
     const results = await Promise.allSettled([generateFees(db, staff(), confirm(9)), generateFees(db, staff(), confirm(9))]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await countFees(`kind = 'ordinary' and period >= '2027-01-01'`)).toBe(9);
-    expect(await rows(`select count(*)::int as n from fee_months where period >= '2027-01-01'`)).toEqual([{ n: 3 }]);
+    expect(await rows(`select count(*) as n from fee_months where period >= '2027-01-01'`)).toEqual([{ n: 3 }]);
   });
 
   it("la base exige una sola definición por proyecto y mes, y enlaza cada ordinaria a la suya", async () => {
     await expect(
-      pg.exec(`insert into fee_months (project_id, period, amount, assembly_reference, created_by)
-        values ('${P1}', '2026-12-01', 1, 'Acta', '${ADMIN}')`),
+      sql.exec(`insert into fee_months (id, project_id, period, amount, assembly_reference, created_by)
+        values (uuid(), '${P1}', '2026-12-01', 1, 'Acta', '${ADMIN}')`),
     ).rejects.toThrow(/fee_months_project_period_unique/);
     // Otro proyecto sí puede tener el mismo mes.
-    await pg.exec(`insert into fee_months (project_id, period, amount, assembly_reference, created_by)
-      values ('${P2}', '2026-12-01', 1, 'Acta', '${ADMIN}')`);
+    await sql.exec(`insert into fee_months (id, project_id, period, amount, assembly_reference, created_by)
+      values (uuid(), '${P2}', '2026-12-01', 1, 'Acta', '${ADMIN}')`);
     expect(
-      await rows(`select f.ordinary_period::text, m.amount::int from fees f
+      await rows(`select cast(f.ordinary_period as char) as ordinary_period, m.amount from fees f
         join fee_months m on m.project_id = f.project_id and m.period = f.ordinary_period
         where f.lot_id = '${L1}' order by f.period`),
     ).toEqual([
@@ -248,7 +249,7 @@ describe("generación", () => {
     expect(result).toMatchObject({ created: 9, skipped: 0, totalAmount: 9 * 348_000 });
 
     expect(
-      await rows(`select period::text, amount::int, assembly_reference from fee_months
+      await rows(`select cast(period as char) as period, amount, assembly_reference from fee_months
         where project_id = '${P1}' and period >= '2027-01-01' order by period`),
     ).toEqual(
       ["2027-01-01", "2027-02-01", "2027-03-01"].map((period) => ({
@@ -258,7 +259,7 @@ describe("generación", () => {
       })),
     );
     expect(
-      await rows(`select lot_id, period::text, kind, amount::int from fees
+      await rows(`select lot_id, cast(period as char) as period, kind, amount from fees
         where period >= '2027-01-01' and project_id = '${P1}' order by lot_id, period`),
     ).toEqual(
       [L1, L4, L5].flatMap((lot_id) =>
@@ -267,7 +268,7 @@ describe("generación", () => {
     );
 
     const audit = await rows<{ action: string; actor_user_id: string; project_id: string; after: Record<string, unknown> }>(
-      `select action, actor_user_id, project_id, after from audit_log order by action, after->>'lotId', after->>'period'`,
+      `select action, actor_user_id, project_id, after from audit_log order by action, json_value(\`after\`, '$.lotId'), json_value(\`after\`, '$.period')`,
     );
     expect(audit).toHaveLength(10);
     expect(audit.every((a) => a.actor_user_id === ADMIN && a.project_id === P1)).toBe(true);
@@ -294,11 +295,11 @@ describe("generación", () => {
 
   it("si las cuotas cambiaron desde la vista previa, no genera nada", async () => {
     // A L2 le asignan residente después de la vista previa.
-    await pg.exec(`insert into lot_residents (project_id, lot_id, resident_id, relation) values ('${P1}', '${L2}', '${R3}', 'owner')`);
+    await sql.exec(`insert into lot_residents (project_id, lot_id, resident_id, relation) values ('${P1}', '${L2}', '${R3}', 'owner')`);
     await expect(generateFees(db, staff(), confirm(9))).rejects.toThrow("Las cuotas cambiaron desde la vista previa");
     expect(await countFees(`period >= '2027-01-01' and project_id = '${P1}'`)).toBe(0);
-    expect(await rows(`select count(*)::int as n from fee_months where period >= '2027-01-01'`)).toEqual([{ n: 0 }]);
-    expect(await rows(`select count(*)::int as n from audit_log`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from fee_months where period >= '2027-01-01'`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from audit_log`)).toEqual([{ n: 0 }]);
   });
 
   it("extraordinaria: cada confirmación crea una nueva por lote y mes, sin definición mensual", async () => {
@@ -306,20 +307,20 @@ describe("generación", () => {
     expect(await generateFees(db, staff(), extra(9))).toMatchObject({ created: 9, skipped: 0, totalAmount: 900_000 });
     await generateFees(db, staff(), extra(9));
     expect(await countFees(`kind = 'extraordinary'`)).toBe(18);
-    expect(await rows(`select count(*)::int as n from fee_months where period >= '2027-01-01'`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from fee_months where period >= '2027-01-01'`)).toEqual([{ n: 0 }]);
   });
 
   it("sin lotes con residente no genera nada", async () => {
-    await pg.exec(`delete from lot_residents where project_id = '${P1}'`);
+    await sql.exec(`delete from lot_residents where project_id = '${P1}'`);
     expect(await previewFeeGeneration(db, staff(), input(), TODAY)).toMatchObject({ lots: 0, newFees: 0 });
     await expect(generateFees(db, staff(), confirm(0))).rejects.toThrow("no tiene lotes con residente asignado");
-    expect(await rows(`select count(*)::int as n from fee_months where period >= '2027-01-01'`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from fee_months where period >= '2027-01-01'`)).toEqual([{ n: 0 }]);
   });
 
   it("la cuota generada es inmutable", async () => {
     await generateFees(db, staff(), confirm(9));
-    await expect(pg.exec(`update fees set amount = 1 where lot_id = '${L4}'`)).rejects.toThrow();
-    await expect(pg.exec(`delete from fees where lot_id = '${L4}'`)).rejects.toThrow();
+    await expect(sql.exec(`update fees set amount = 1 where lot_id = '${L4}'`)).rejects.toThrow();
+    await expect(sql.exec(`delete from fees where lot_id = '${L4}'`)).rejects.toThrow();
   });
 });
 
@@ -354,8 +355,8 @@ describe("listado agrupado por mes", () => {
   it("la ordinaria es una fila por mes con su valor vigente; despliega sus lotes", async () => {
     await generateFees(db, staff(), confirm(3, { periods: ["2027-01"] }));
     // L4 recibió la de diciembre a mitad de mes (proporcional): sigue en la misma fila del mes.
-    await pg.exec(`insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by, assigned_on)
-      values ('${P1}', '${L4}', '2026-12-01', 'ordinary', 157161, 'Acta 12', '${ADMIN}', '2026-12-18')`);
+    await sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, assigned_on)
+      values (uuid(), '${P1}', '${L4}', '2026-12-01', 'ordinary', 157161, 'Acta 12', '${ADMIN}', '2026-12-18')`);
     const { rows: groups, total } = await listFeeGroups(db, staff(), feeFiltersSchema.parse({}), TODAY);
     expect(total).toBe(5);
     expect(
@@ -449,8 +450,8 @@ describe("permisos", () => {
 describe("mora sobre las cuotas generadas", () => {
   it("la ordinaria causa mora desde el día siguiente al vencimiento; la extraordinaria no", async () => {
     // La ordinaria de diciembre de L4 (el mes ya existe: se enlaza a su definición).
-    await pg.exec(`insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by)
-      values ('${P1}', '${L4}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}')`);
+    await sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
+      values (uuid(), '${P1}', '${L4}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}')`);
     await generateFees(db, staff(), confirm(3, { periods: ["2026-11"], kind: "extraordinary", amount: "100.000" }));
 
     const balance = await computeLotBalance(db, { projectId: P1, lotId: L4 }, TODAY);
@@ -463,7 +464,7 @@ describe("mora sobre las cuotas generadas", () => {
   });
 
   it("antes de la gracia no hay mora", async () => {
-    await pg.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2027-01-01', 17.5, '${ADMIN}')`);
+    await sql.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2027-01-01', 17.5, '${ADMIN}')`);
     await generateFees(db, staff(), confirm(3, { periods: ["2027-01"] }));
     const balance = await computeLotBalance(db, { projectId: P1, lotId: L4 }, "2027-01-05");
     expect(balance.fees).toMatchObject([{ period: "2027-01-01", capital: 348_000, interest: 0 }]);
@@ -484,7 +485,7 @@ describe("multas", () => {
 
   it("se registra a un solo lote vendido, con motivo y referencia, y queda en audit_log", async () => {
     const { id } = await recordFine(db, staff(), fine());
-    expect(await rows(`select lot_id, period::text, kind, amount::int, reason, assembly_reference from fees where id = '${id}'`)).toEqual([
+    expect(await rows(`select lot_id, cast(period as char) as period, kind, amount, reason, assembly_reference from fees where id = '${id}'`)).toEqual([
       {
         lot_id: L4,
         period: "2026-10-01",
@@ -515,14 +516,14 @@ describe("multas", () => {
   it("permite varias multas por lote y periodo", async () => {
     await recordFine(db, staff(), fine());
     await recordFine(db, staff(), fine({ reason: "Mascota sin correa" }));
-    expect(await rows(`select count(*)::int as n from fees where lot_id = '${L4}' and kind = 'fine' and period = '2026-10-01'`)).toEqual([
+    expect(await rows(`select count(*) as n from fees where lot_id = '${L4}' and kind = 'fine' and period = '2026-10-01'`)).toEqual([
       { n: 2 },
     ]);
   });
 
   it("no genera mora aunque esté vencida y va después de la ordinaria del mismo periodo", async () => {
-    await pg.exec(`insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by)
-      values ('${P1}', '${L4}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}')`);
+    await sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
+      values (uuid(), '${P1}', '${L4}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}')`);
     await recordFine(db, staff(), fine({ month: "12", year: "2026" }));
     const balance = await computeLotBalance(db, { projectId: P1, lotId: L4 }, TODAY);
     expect(balance.fees.map((f) => [f.period, f.kind, f.capital, f.interest])).toEqual([
@@ -555,12 +556,13 @@ describe("multas", () => {
 
   it("la base exige el motivo en las multas y lo prohíbe en las cuotas", async () => {
     const insert = (kind: string, reason: string) =>
-      pg.exec(`insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, reason, created_by)
-        values ('${P1}', '${L4}', '2026-10-01', '${kind}', 1000, 'Acta', ${reason}, '${ADMIN}')`);
+      sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, reason, created_by)
+        values (uuid(), '${P1}', '${L4}', '2026-10-01', '${kind}', 1000, 'Acta', ${reason}, '${ADMIN}')`);
     await expect(insert("fine", "null")).rejects.toThrow();
     await expect(insert("fine", "' '")).rejects.toThrow();
     await expect(insert("ordinary", "'motivo'")).rejects.toThrow();
-    await expect(insert("fine", "'Motivo'")).resolves.toBeDefined();
+    // Con motivo, la multa entra (`exec` no devuelve filas).
+    await expect(insert("fine", "'Motivo'")).resolves.toBeUndefined();
   });
 
   it("lotes disponibles o inexistentes no reciben multas", async () => {
@@ -586,7 +588,7 @@ describe("multas", () => {
   it("permisos: consejo y contador no registran multas", async () => {
     await expect(recordFine(db, staff("consejo"), fine())).rejects.toThrow(ForbiddenError);
     await expect(recordFine(db, staff("contador"), fine())).rejects.toThrow(ForbiddenError);
-    expect(await rows(`select count(*)::int as n from fees where kind = 'fine'`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from fees where kind = 'fine'`)).toEqual([{ n: 0 }]);
   });
 
   it("la generación masiva no acepta multas", () => {

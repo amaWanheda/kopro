@@ -8,6 +8,7 @@ import type { ResidentLoginInput } from "@/lib/validation/login";
 
 import { hashDocument } from "./crypto";
 import { releaseAttempt, reserveAttempt, type LoginDeps } from "./login-attempts";
+import { createResidentSession, type ResidentSessionLimits } from "./resident-sessions";
 import type { Db } from "./types";
 
 export type ResidentTarget = { projectId: string; lotId: string; residentId: string };
@@ -70,9 +71,10 @@ export class ResidentLoginError extends Error {
 }
 
 /**
- * Después de comprobar los datos: vincula al residente con su usuario de
- * Supabase Auth, registra la autorización de datos (Ley 1581) si aún no la
- * había dado, y deja todo en `audit_log`. Una sola transacción.
+ * Después de comprobar los datos: abre la sesión del residente, registra la
+ * autorización de datos (Ley 1581) si aún no la había dado y deja todo en
+ * `audit_log` con el residente como actor. Una sola transacción. Devuelve el
+ * token de la sesión para la cookie.
  */
 export async function recordResidentLogin(
   db: Db,
@@ -80,14 +82,13 @@ export async function recordResidentLogin(
     projectId: string;
     residentId: string;
     lotId: string;
-    authUserId: string;
     now: Date;
+    limits: ResidentSessionLimits;
   },
-): Promise<void> {
-  await db.transaction(async (tx) => {
+): Promise<{ token: string; expiresAt: Date }> {
+  return db.transaction(async (tx) => {
     const [resident] = await tx
       .select({
-        authUserId: residents.authUserId,
         dataConsentAt: residents.dataConsentAt,
         dataConsentVersion: residents.dataConsentVersion,
       })
@@ -102,10 +103,6 @@ export async function recordResidentLogin(
       .for("update");
     if (!resident) throw new ResidentLoginError("El residente no existe en el proyecto.");
 
-    if (resident.authUserId && resident.authUserId !== input.authUserId) {
-      throw new ResidentLoginError("El residente ya está vinculado a otro usuario.");
-    }
-
     const [link] = await tx
       .select({ lotId: lotResidents.lotId })
       .from(lotResidents)
@@ -118,51 +115,38 @@ export async function recordResidentLogin(
       );
     if (!link) throw new ResidentLoginError("El residente ya no está asociado al lote.");
 
-    const changes: Partial<typeof residents.$inferInsert> = {};
-    if (!resident.authUserId) changes.authUserId = input.authUserId;
-    if (!resident.dataConsentAt) {
-      changes.dataConsentAt = input.now;
-      changes.dataConsentVersion = DATA_CONSENT_VERSION;
-      changes.dataConsentChannel = "portal";
-    }
+    const actor = { actorType: "resident" as const, actorResidentId: input.residentId };
 
-    if (Object.keys(changes).length > 0) {
+    if (!resident.dataConsentAt) {
       await tx
         .update(residents)
-        .set(changes)
+        .set({ dataConsentAt: input.now, dataConsentVersion: DATA_CONSENT_VERSION, dataConsentChannel: "portal" })
         .where(and(eq(residents.id, input.residentId), eq(residents.projectId, input.projectId)));
 
       // Solo campos no sensibles en antes/después (nada de cédula ni teléfono).
       await tx.insert(auditLog).values({
         projectId: input.projectId,
-        actorType: "user",
-        actorUserId: input.authUserId,
+        ...actor,
         action: "resident.updated",
         entityType: "resident",
         entityId: input.residentId,
-        before: {
-          authUserId: resident.authUserId,
-          dataConsentAt: resident.dataConsentAt?.toISOString() ?? null,
-          dataConsentVersion: resident.dataConsentVersion,
-        },
-        after: {
-          authUserId: changes.authUserId ?? resident.authUserId,
-          dataConsentAt: (changes.dataConsentAt ?? resident.dataConsentAt)?.toISOString() ?? null,
-          dataConsentVersion: changes.dataConsentVersion ?? resident.dataConsentVersion,
-        },
+        before: { dataConsentAt: null, dataConsentVersion: resident.dataConsentVersion },
+        after: { dataConsentAt: input.now.toISOString(), dataConsentVersion: DATA_CONSENT_VERSION },
         createdAt: input.now,
       });
     }
 
+    const session = await createResidentSession(tx, input);
+
     await tx.insert(auditLog).values({
       projectId: input.projectId,
-      actorType: "user",
-      actorUserId: input.authUserId,
+      ...actor,
       action: "auth.login",
       entityType: "resident",
       entityId: input.residentId,
       after: { lotId: input.lotId },
       createdAt: input.now,
     });
+    return session;
   });
 }

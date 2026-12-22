@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { lotFiltersSchema } from "@/lib/validation/lot";
 import {
-  createPanelDb,
+  sharedPanelDb,
   LOT_1,
   LOT_OTHER_PROJECT,
   P1,
@@ -21,6 +21,8 @@ import {
 } from "./lots";
 import { ForbiddenError } from "./session";
 
+const panelDb = sharedPanelDb();
+
 const filters = (input: Record<string, string> = {}) => lotFiltersSchema.parse(input);
 const input = {
   blockNumber: "5",
@@ -32,7 +34,7 @@ const input = {
 
 describe("consultas", () => {
   it("solo ven el proyecto de la sesión, en orden natural", async () => {
-    const { db } = await createPanelDb();
+    const { db } = await panelDb.fresh();
     const session = panelSession("consejo");
     const { rows, total } = await listLots(db, session, filters());
     expect(total).toBe(3);
@@ -60,13 +62,13 @@ describe("consultas", () => {
     [{ block: "'; drop", page: "x" }, ["4-2", "4-12", "10-2"]],
     [{ page: "99" }, ["4-2", "4-12", "10-2"]],
   ])("filtra con %j", async (query, expected) => {
-    const { db } = await createPanelDb();
+    const { db } = await panelDb.fresh();
     const { rows } = await listLots(db, panelSession("admin"), filters(query));
     expect(rows.map((r) => `${r.blockNumber}-${r.lotNumber}`)).toEqual(expected);
   });
 
   it("pagina en el servidor", async () => {
-    const { db } = await createPanelDb();
+    const { db } = await panelDb.fresh();
     const session = panelSession("admin");
     await insertImportedLots(
       db,
@@ -90,8 +92,8 @@ describe("residente del lote", () => {
    * P2: su 4-12 vendido con Pedro.
    */
   async function withResidents() {
-    const panel = await createPanelDb();
-    await panel.pg.exec(`
+    const panel = await panelDb.fresh();
+    await panel.sql.exec(`
       update lots set status = 'sold' where id = '${LOT_OTHER_PROJECT}';
       insert into lots (id, project_id, block_number, lot_number, area_m2, location, status) values
         ('${LOT_SOLD_FREE}', '${P1}', '5', '1', 90, 'middle', 'sold'),
@@ -176,7 +178,7 @@ describe("residente del lote", () => {
 
 describe("permisos", () => {
   it.each(["superadmin", "admin"] as const)("%s crea, edita y exporta", async (role) => {
-    const { db } = await createPanelDb();
+    const { db } = await panelDb.fresh();
     const session = panelSession(role);
     const id = await createLot(db, session, input);
     await updateLot(db, session, id, { ...input, status: "sold" });
@@ -184,7 +186,7 @@ describe("permisos", () => {
   });
 
   it.each(["consejo", "contador"] as const)("%s no crea ni edita", async (role) => {
-    const { db, audit } = await createPanelDb();
+    const { db, audit } = await panelDb.fresh();
     const session = panelSession(role);
     await expect(createLot(db, session, input)).rejects.toThrow(ForbiddenError);
     await expect(updateLot(db, session, LOT_1, input)).rejects.toThrow(ForbiddenError);
@@ -193,7 +195,7 @@ describe("permisos", () => {
   });
 
   it("el contador exporta solo su proyecto; el consejo no exporta", async () => {
-    const { db } = await createPanelDb();
+    const { db } = await panelDb.fresh();
     expect(await exportLots(db, panelSession("contador"), filters())).toHaveLength(3);
     await expect(exportLots(db, panelSession("consejo"), filters())).rejects.toThrow(ForbiddenError);
   });
@@ -201,7 +203,7 @@ describe("permisos", () => {
 
 describe("cambios", () => {
   it("audita la edición con antes y después, y no registra si nada cambió", async () => {
-    const { db, audit } = await createPanelDb();
+    const { db, audit } = await panelDb.fresh();
     const session = panelSession("admin");
     const next = { ...input, blockNumber: "4", lotNumber: "12", areaM2: "130" };
     await updateLot(db, session, LOT_1, next);
@@ -218,7 +220,7 @@ describe("cambios", () => {
   });
 
   it("rechaza duplicados y no deja rastro", async () => {
-    const { db, audit } = await createPanelDb();
+    const { db, audit } = await panelDb.fresh();
     const duplicate = { ...input, blockNumber: "4", lotNumber: "2" };
     await expect(createLot(db, panelSession("admin"), duplicate)).rejects.toThrow(/Ya existe/);
     await expect(updateLot(db, panelSession("admin"), LOT_1, duplicate)).rejects.toThrow(/Ya existe/);
@@ -230,11 +232,11 @@ describe("cambios", () => {
   });
 
   it("no edita un lote de otro proyecto aunque se conozca su id", async () => {
-    const { pg, db } = await createPanelDb();
+    const { sql, db } = await panelDb.fresh();
     await expect(updateLot(db, panelSession("admin"), LOT_OTHER_PROJECT, input)).rejects.toThrow(
       /no existe en este proyecto/,
     );
-    const { rows } = await pg.query(`select 1 from lots where project_id = '${P2}' and area_m2 = 999`);
+    const { rows } = await sql.query(`select 1 from lots where project_id = '${P2}' and area_m2 = 999`);
     expect(rows).toHaveLength(1);
   });
 });

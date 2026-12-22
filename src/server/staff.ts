@@ -1,42 +1,37 @@
 import "server-only";
 
-import type { SupabaseClient } from "@supabase/supabase-js";
-import { and, count, eq, inArray, or, sql } from "drizzle-orm";
-import { jsonb, pgSchema, text, uuid } from "drizzle-orm/pg-core";
+import { and, count, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { STAFF_ROLES, SUPERADMIN_ONLY, type StaffRole } from "@/config/roles";
+import { staffMembers, users } from "@/db/schema";
 import { staffEmailSchema } from "@/lib/validation/login";
 
 import { recordAudit, type AuditEntry } from "./audit";
+import { revokePasswordLinks, sendPasswordLink, type LinkSettings } from "./auth/password-links";
+import {
+  findStaffMember,
+  hasPassword,
+  listStaffMembers,
+  revokeSessions,
+  type StaffMember,
+  type StaffStatus,
+} from "./auth/staff-members";
 import type { ProjectSession } from "./auth/staff-session";
-import { AuthProviderError } from "./auth/supabase";
 import type { Db } from "./auth/types";
-import { UserError } from "./errors";
+import { uniqueViolation, UserError } from "./errors";
+import type { Mailer } from "./mail";
+import { withNamedLocks } from "./named-lock";
 import { assertRole } from "./session";
+import { inTransaction } from "./transaction";
 
-/**
- * Los usuarios del panel viven en Supabase Auth: el rol, el proyecto y el
- * estado están en `app_metadata` (solo lo escribe el servidor). Esta tabla es de
- * Supabase, así que no se exporta con el esquema (Drizzle no debe migrarla).
+/*
+ * Los usuarios del panel están en `users` (Better Auth) y su rol, proyecto y
+ * estado en `staff_members`. Nunca se borran: se desactivan.
  */
-const authUsers = pgSchema("auth").table("users", {
-  id: uuid("id").primaryKey(),
-  email: text("email"),
-  metadata: jsonb("raw_app_meta_data"),
-});
 
-const metadataSchema = z.object({
-  role: z.enum(STAFF_ROLES),
-  name: z.string(),
-  project_id: z.uuid().nullish(),
-  disabled: z.boolean().optional(),
-  /** Invitado que aún no ha creado su contraseña. */
-  invitation_pending: z.boolean().optional(),
-});
-
-export const STAFF_STATUSES = ["active", "invited", "disabled"] as const;
-export type StaffStatus = (typeof STAFF_STATUSES)[number];
+export { STAFF_STATUSES } from "@/db/schema";
+export type { StaffStatus };
 
 export type StaffRow = {
   id: string;
@@ -48,70 +43,26 @@ export type StaffRow = {
   projectId: string | null;
 };
 
-/** Bloqueo indefinido en Supabase Auth: no puede ingresar ni refrescar su sesión. */
-const BAN_FOREVER = "876000h";
+const toRow = (m: StaffMember): StaffRow => ({
+  id: m.userId,
+  name: m.name,
+  email: m.email,
+  role: m.role,
+  status: m.status,
+  projectId: m.projectId,
+});
 
-const role = sql<string>`${authUsers.metadata} ->> 'role'`;
-const projectOf = sql<string>`${authUsers.metadata} ->> 'project_id'`;
-const flag = (key: "disabled" | "invitation_pending") =>
-  sql`coalesce((${authUsers.metadata} ->> ${key})::boolean, false)`;
+/** Se ve desde el proyecto: es suyo, o es superadmin (que es de todos). Nunca los de otro proyecto. */
+const visibleFrom = (projectId: string) => (row: { role: StaffRole; projectId: string | null }) =>
+  row.role === "superadmin" || row.projectId === projectId;
 
-function toRow(row: { id: string; email: string | null; metadata: unknown }): StaffRow[] {
-  const parsed = metadataSchema.safeParse(row.metadata);
-  if (!parsed.success) return [];
-  const { name, role, disabled, invitation_pending, project_id } = parsed.data;
-  const status: StaffStatus = disabled ? "disabled" : invitation_pending ? "invited" : "active";
-  return [{ id: row.id, email: row.email ?? "", name, role, status, projectId: project_id ?? null }];
-}
+const byName = (a: StaffRow, b: StaffRow) =>
+  a.name.toLowerCase().localeCompare(b.name.toLowerCase(), "es") || a.id.localeCompare(b.id);
 
-/**
- * Usuarios que se ven desde un proyecto: los suyos y los superadmin (que son de
- * todos). Nunca los de otro proyecto ni los residentes.
- */
-async function selectStaff(db: Db, projectId: string, userId?: string): Promise<StaffRow[]> {
-  const rows = await db
-    .select()
-    .from(authUsers)
-    .where(
-      and(
-        inArray(role, [...STAFF_ROLES]),
-        or(eq(projectOf, projectId), eq(role, "superadmin")),
-        userId ? eq(authUsers.id, userId) : undefined,
-      ),
-    )
-    .orderBy(sql`lower(${authUsers.metadata} ->> 'name')`, authUsers.id);
-  return rows.flatMap(toRow);
-}
-
-/** Superadmin activos (ni desactivados ni con la invitación pendiente). */
-async function countActiveSuperadmins(db: Db): Promise<number> {
-  const [row] = await db
-    .select({ total: count() })
-    .from(authUsers)
-    .where(and(eq(role, "superadmin"), sql`not ${flag("disabled")}`, sql`not ${flag("invitation_pending")}`));
-  return row?.total ?? 0;
-}
-
-/**
- * Usuario de la administración al que se le puede enviar un enlace para fijar
- * la contraseña: activo o invitado, nunca desactivado ni residente.
- */
-export async function findStaffForPasswordReset(
-  db: Db,
-  email: string,
-): Promise<{ id: string; projectId: string | null } | null> {
-  const rows = await db
-    .select()
-    .from(authUsers)
-    .where(and(sql`lower(${authUsers.email}) = ${email.toLowerCase()}`, inArray(role, [...STAFF_ROLES])))
-    .limit(1);
-  const [user] = rows.flatMap(toRow);
-  return user && user.status !== "disabled" ? { id: user.id, projectId: user.projectId } : null;
-}
-
+/** Usuarios que se ven desde el proyecto de la sesión: los suyos y los superadmin. */
 export async function listStaff(db: Db, session: ProjectSession): Promise<StaffRow[]> {
   assertRole(session, SUPERADMIN_ONLY);
-  return selectStaff(db, session.projectId);
+  return (await listStaffMembers(db)).filter(visibleFrom(session.projectId)).map(toRow).sort(byName);
 }
 
 export const inviteStaffSchema = z.object({
@@ -125,67 +76,65 @@ export const updateStaffSchema = z.object({
   active: z.boolean(),
 });
 
-type Deps = { db: Db; admin: SupabaseClient; session: ProjectSession };
+type Deps = { db: Db; session: ProjectSession; now?: Date };
+type MailDeps = Deps & { mailer: Mailer; settings: LinkSettings };
 
 /** El superadmin no tiene proyecto fijo; los demás quedan en el de la sesión. */
 function placement(role: StaffRole, projectId: string) {
   return role === "superadmin"
-    ? { project_id: null }
-    : { project_id: projectId, active_project_id: null };
+    ? { projectId: null, activeProjectId: null }
+    : { projectId, activeProjectId: null };
 }
 
 /**
- * Supabase envía la invitación y el usuario crea su contraseña en
- * `/restablecer`. Quien invita nunca ve ni escribe contraseñas.
+ * Crea el usuario como invitado y le envía el enlace para crear su contraseña.
+ * Quien invita nunca ve ni escribe contraseñas. Todo en una transacción: si el
+ * correo no sale, no queda el usuario.
  */
 export async function inviteStaff(
-  { db, admin, session, redirectTo }: Deps & { redirectTo: string },
+  { db, session, mailer, settings, now = new Date() }: MailDeps,
   input: z.infer<typeof inviteStaffSchema>,
 ): Promise<string> {
   assertRole(session, SUPERADMIN_ONLY);
-  const { data, error } = await admin.auth.admin.inviteUserByEmail(input.email, { redirectTo });
-  if (error?.code === "email_exists") {
-    throw new UserError("No se pudo invitar a ese correo: ya tiene un usuario.", "email");
-  }
-  if (error) throw new AuthProviderError("inviteUserByEmail", error);
-  const userId = data.user.id;
-
+  const userId = crypto.randomUUID();
   try {
-    const { error: metaError } = await admin.auth.admin.updateUserById(userId, {
-      app_metadata: {
-        role: input.role,
-        name: input.name,
-        invitation_pending: true,
-        ...placement(input.role, session.projectId),
-      },
+    await db.transaction(async (tx) => {
+      await tx.insert(users).values({ id: userId, name: input.name, email: input.email, createdAt: now, updatedAt: now });
+      await tx
+        .insert(staffMembers)
+        .values({ userId, role: input.role, status: "invited", createdAt: now, ...placement(input.role, session.projectId) });
+      await recordAudit(tx, session, {
+        projectId: session.projectId,
+        action: "staff.invited",
+        entityType: "staff",
+        entityId: userId,
+        after: { role: input.role, status: "invited" },
+      });
+      await sendPasswordLink({ db: tx, mailer, settings, now }, { userId, email: input.email, name: input.name }, "invitation");
     });
-    if (metaError) throw new AuthProviderError("updateUserById", metaError);
-    await recordAudit(db, session, {
-      projectId: session.projectId,
-      action: "staff.invited",
-      entityType: "staff",
-      entityId: userId,
-      after: { role: input.role, status: "invited" },
-    });
-  } catch (cause) {
-    // Sin rol o sin rastro en la bitácora no se deja el usuario: el enlace ya enviado no servirá.
-    const { error: undoError } = await admin.auth.admin.deleteUser(userId);
-    if (undoError) {
-      throw new Error(`Falló la invitación y no se pudo deshacer: borra el usuario ${userId}.`, { cause });
+  } catch (error) {
+    if (uniqueViolation(error) === "users_email_unique") {
+      throw new UserError("No se pudo invitar a ese correo: ya tiene un usuario.", "email");
     }
-    throw cause;
+    throw error;
   }
   return userId;
 }
 
+/** Un usuario de la administración visible desde el proyecto, o null. */
+async function findVisibleStaff(db: Db, projectId: string, userId: string, forUpdate = false) {
+  if (!z.uuid().safeParse(userId).success) return null;
+  const member = await findStaffMember(db, userId, { forUpdate });
+  return member && visibleFrom(projectId)(member) ? member : null;
+}
+
 /**
- * Cambia el rol o desactiva/reactiva. Nunca se borra un usuario. Desactivar lo
- * bloquea en Supabase Auth (no puede ingresar ni refrescar sus sesiones) y el
- * panel lo rechaza en la siguiente petición, porque `getStaffSession` lee el
- * usuario en Supabase cada vez.
+ * Cambia el rol o desactiva/reactiva. Nunca se borra un usuario. Desactivar
+ * borra sus sesiones (sale del panel en la siguiente petición), anula sus
+ * enlaces pendientes y ya no puede abrir sesiones nuevas.
  */
 export async function updateStaff(
-  { db, admin, session }: Deps,
+  { db, session, now = new Date() }: Deps,
   userId: string,
   input: z.infer<typeof updateStaffSchema>,
 ): Promise<void> {
@@ -194,66 +143,84 @@ export async function updateStaff(
     throw new UserError("No puedes cambiar tu propio rol ni desactivarte.");
   }
 
-  await db.transaction(async (tx) => {
-    // Un solo cambio de usuarios a la vez: dos superadmin no pueden desactivarse en paralelo.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('staff_superadmins', 0))`);
-    const [current] = await selectStaff(tx, session.projectId, userId);
-    if (!current) throw new UserError("El usuario no existe en este proyecto.");
-    // Un invitado se puede desactivar; al reactivarlo vuelve a quedar invitado.
-    const wasActive = current.status !== "disabled";
-    const before = { role: current.role, status: current.status };
-    const after = {
-      role: input.role,
-      status: input.active ? (current.status === "disabled" ? "active" : current.status) : "disabled",
-    } as const;
-    if (before.role === after.role && wasActive === input.active) return;
-
-    const losesSuperadmin =
-      current.role === "superadmin" && current.status === "active" && (after.role !== "superadmin" || !input.active);
-    if (losesSuperadmin && (await countActiveSuperadmins(tx)) <= 1) {
-      throw new UserError("Debe quedar al menos un superadmin activo.");
-    }
-
-    const entry = { projectId: session.projectId, entityType: "staff", entityId: userId } as const;
-    const entries: AuditEntry[] = [];
-    if (before.role !== after.role) entries.push({ ...entry, action: "staff.role_changed", before, after });
-    if (wasActive !== input.active) {
-      entries.push({ ...entry, action: input.active ? "staff.reactivated" : "staff.deactivated", before, after });
-    }
-    // Primero la bitácora: si Supabase falla, la transacción la deshace.
-    await recordAudit(tx, session, ...entries);
-
-    const { error } = await admin.auth.admin.updateUserById(userId, {
-      app_metadata: {
+  // Un solo cambio de usuarios a la vez: dos superadmin no pueden desactivarse en paralelo.
+  await inTransaction(db, (tx) =>
+    withNamedLocks(tx, ["staff_superadmins"], async () => {
+      const current = await findVisibleStaff(tx, session.projectId, userId, true);
+      if (!current) throw new UserError("El usuario no existe en este proyecto.");
+      const wasActive = current.status !== "disabled";
+      // Al reactivarlo vuelve a quedar invitado si aún no ha creado su contraseña.
+      const reactivatedStatus: StaffStatus = (await hasPassword(tx, userId)) ? "active" : "invited";
+      const before = { role: current.role, status: current.status };
+      const after = {
         role: input.role,
-        disabled: !input.active,
-        ...(before.role !== after.role ? placement(input.role, session.projectId) : {}),
-      },
-      ...(wasActive !== input.active ? { ban_duration: input.active ? "none" : BAN_FOREVER } : {}),
-    });
-    if (error) throw new AuthProviderError("updateUserById", error);
-  });
+        status: input.active ? (wasActive ? current.status : reactivatedStatus) : "disabled",
+      } as const;
+      if (before.role === after.role && wasActive === input.active) return;
+
+      const losesSuperadmin =
+        current.role === "superadmin" && current.status === "active" && (after.role !== "superadmin" || !input.active);
+      if (losesSuperadmin && (await countActiveSuperadmins(tx)) <= 1) {
+        throw new UserError("Debe quedar al menos un superadmin activo.");
+      }
+
+      const entry = { projectId: session.projectId, entityType: "staff", entityId: userId } as const;
+      const entries: AuditEntry[] = [];
+      if (before.role !== after.role) entries.push({ ...entry, action: "staff.role_changed", before, after });
+      if (wasActive !== input.active) {
+        entries.push({ ...entry, action: input.active ? "staff.reactivated" : "staff.deactivated", before, after });
+      }
+      await recordAudit(tx, session, ...entries);
+
+      await tx
+        .update(staffMembers)
+        .set({
+          role: input.role,
+          status: after.status,
+          ...(before.role !== after.role ? placement(input.role, session.projectId) : {}),
+        })
+        .where(eq(staffMembers.userId, userId));
+      // El rol se lee en cada petición: un cambio de rol rige desde la siguiente.
+      if (!input.active) {
+        await revokeSessions(tx, userId);
+        await revokePasswordLinks(tx, userId, now);
+      }
+    }),
+  );
 }
 
-/** Envía al usuario el enlace para fijar una nueva contraseña. */
+/** Superadmin activos (ni desactivados ni con la invitación pendiente). */
+async function countActiveSuperadmins(db: Db): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(staffMembers)
+    .where(and(eq(staffMembers.role, "superadmin"), eq(staffMembers.status, "active")));
+  return Number(row?.n ?? 0);
+}
+
+/**
+ * Envía al usuario el enlace para fijar su contraseña: de invitación si aún no
+ * la ha creado, de restablecimiento si ya la tiene.
+ */
 export async function sendStaffPasswordReset(
-  { db, session, sendResetLink }: Omit<Deps, "admin"> & { sendResetLink: (email: string) => Promise<void> },
+  { db, session, mailer, settings, now = new Date() }: MailDeps,
   userId: string,
 ): Promise<void> {
   assertRole(session, SUPERADMIN_ONLY);
-  const [user] = await selectStaff(db, session.projectId, userId);
+  const user = await findVisibleStaff(db, session.projectId, userId);
   if (!user) throw new UserError("El usuario no existe en este proyecto.");
   if (user.status === "disabled") {
     throw new UserError("Reactiva al usuario antes de enviarle el enlace.");
   }
+  const purpose = user.status === "invited" ? "invitation" : "reset";
   await db.transaction(async (tx) => {
     await recordAudit(tx, session, {
       projectId: session.projectId,
       action: "staff.password_reset_sent",
       entityType: "staff",
       entityId: userId,
-      after: { role: user.role },
+      after: { role: user.role, purpose },
     });
-    await sendResetLink(user.email);
+    await sendPasswordLink({ db: tx, mailer, settings, now }, user, purpose);
   });
 }

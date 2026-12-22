@@ -1,21 +1,26 @@
+import { io } from "next/cache";
+import { cookies } from "next/headers";
 import Link from "next/link";
 
 import { BrandLogo } from "@/components/brand/brand-logo";
 import { SiteFooter } from "@/components/layout/site-footer";
-import { ADMIN_FORGOT_PASSWORD_PATH, RESIDENT_LOGIN_PATH } from "@/config/auth";
-import { getResetUser } from "@/server/auth/password-reset";
-import { createSupabaseServerClient } from "@/server/auth/supabase";
+import { ADMIN_FORGOT_PASSWORD_PATH, PASSWORD_LINK_COOKIE, RESIDENT_LOGIN_PATH } from "@/config/auth";
+import { getDb } from "@/db/client";
+import { getPasswordLinkUser } from "@/server/auth/password-reset";
 
 import { NewPasswordForm } from "./new-password-form";
 
-// La sesión del enlace se lee en cada petición (cookies).
+// El enlace se lee en cada petición (cookie).
 export const instant = false;
 
 export const metadata = { title: "Nueva contraseña" };
 
-/** Se llega desde el enlace del correo (`/restablecer/confirmar`), ya con la sesión abierta. */
+/** Se llega desde el enlace del correo (`/restablecer/confirmar`), que deja el token en una cookie. */
 export default async function PasswordResetPage() {
-  const user = await getResetUser(await createSupabaseServerClient());
+  const token = (await cookies()).get(PASSWORD_LINK_COOKIE)?.value ?? "";
+  // La vigencia depende de la hora: solo al atender la petición.
+  await io();
+  const user = token ? await getPasswordLinkUser(getDb(), token, new Date()) : null;
 
   return (
     <div className="flex min-h-dvh flex-col">
@@ -30,7 +35,9 @@ export default async function PasswordResetPage() {
                 {user.invited ? "Crea tu contraseña" : "Nueva contraseña"}
               </h1>
               <p className="mt-2 text-center text-sm text-muted-foreground">
-                Al guardarla se cerrarán tus sesiones en otros dispositivos.
+                {user.invited
+                  ? "La usarás para entrar al panel con tu correo."
+                  : "Al guardarla se cerrarán tus sesiones en otros dispositivos."}
               </p>
               <NewPasswordForm email={user.email} />
             </>

@@ -1,58 +1,56 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { createFakeAuth } from "@/test/fake-auth";
-import { createTestDb } from "@/test/pglite";
+import { sessions } from "@/db/schema";
+import { sharedTestDb, type TestDb, type TestSql } from "@/test/mariadb";
+import { seedStaffUser, testAuth } from "@/test/staff-auth";
 
-import type { LoginDeps } from "./login-attempts";
 import { loginStaff } from "./staff-login";
 
+const shared = sharedTestDb();
+
 const P1 = "10000000-0000-4000-8000-000000000001";
-const INACTIVE = "10000000-0000-4000-8000-000000000002";
+const P_INACTIVE = "10000000-0000-4000-8000-000000000002";
+const PASSWORD = "clave-segura-123";
 const IP = "190.0.0.1";
-const PASSWORD = "clave-de-prueba";
 
-const user = (n: number, name: string, app_metadata: object) => ({
-  id: `90000000-0000-4000-8000-00000000000${n}`,
-  email: `${name}@demo.co`,
-  password: PASSWORD,
-  app_metadata,
-});
-const USERS = [
-  user(1, "superadmin", { role: "superadmin", project_id: null, name: "Ana" }),
-  user(2, "admin", { role: "admin", project_id: P1, name: "Ana" }),
-  user(3, "consejo", { role: "consejo", project_id: P1, name: "Ana" }),
-  user(4, "contador", { role: "contador", project_id: P1, name: "Ana" }),
-  user(5, "residente", { role: "residente", project_id: P1, lot_id: P1, name: "Ana" }),
-  user(6, "sinrol", {}),
-  user(7, "sinproyecto", { role: "admin", name: "Ana" }),
-  user(8, "inactivo", { role: "admin", project_id: INACTIVE, name: "Ana" }),
-  user(9, "desactivado", { role: "admin", project_id: P1, name: "Ana", disabled: true }),
-];
-
-let pg: PGlite;
-let deps: LoginDeps;
-let auth: ReturnType<typeof createFakeAuth>;
-
-const login = (name: string, password = PASSWORD, ip = IP) =>
-  loginStaff(deps, auth.client, { email: `${name}@demo.co`, password }, ip);
+let sql: TestSql;
+let db: TestDb["db"];
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
-  auth = createFakeAuth(USERS);
-  deps = {
-    db: test.db,
-    secret: "s".repeat(32),
-    limits: { windowMinutes: 15, maxPerIp: 6, maxPerTarget: 3 },
-    now: () => new Date(),
-  };
-  await pg.exec(`
-    insert into auth.users (id) values ${USERS.map((u) => `('${u.id}')`).join(", ")};
+  ({ sql, db } = await shared.fresh());
+  await sql.exec(`
     insert into projects (id, name, nit, status) values
-      ('${P1}', 'Proyecto A', '900000001', 'active'), ('${INACTIVE}', 'Proyecto B', '900000002', 'inactive');
+      ('${P1}', 'Uno', '900000001', 'active'), ('${P_INACTIVE}', 'Dos', '900000002', 'inactive');
   `);
+  await seedStaffUser(db, { email: "superadmin@demo.co", role: "superadmin", projectId: null, password: PASSWORD });
+  for (const role of ["admin", "consejo", "contador"] as const) {
+    await seedStaffUser(db, { email: `${role}@demo.co`, role, projectId: P1, password: PASSWORD });
+  }
+  await seedStaffUser(db, { email: "inactivo@demo.co", role: "admin", projectId: P_INACTIVE, password: PASSWORD });
+  await seedStaffUser(db, {
+    email: "desactivado@demo.co",
+    role: "admin",
+    projectId: P1,
+    password: PASSWORD,
+    status: "disabled",
+  });
+  // Invitado que, de algún modo, ya tiene contraseña: igual no entra hasta aceptar la invitación.
+  await seedStaffUser(db, { email: "invitado@demo.co", role: "admin", projectId: P1, password: PASSWORD, status: "invited" });
 });
+
+const login = (name: string, password = PASSWORD, ip = IP) =>
+  loginStaff(
+    {
+      db,
+      secret: "s".repeat(32),
+      limits: { windowMinutes: 15, maxPerIp: 6, maxPerTarget: 3 },
+      now: () => new Date(),
+      auth: testAuth(db),
+      headers: new Headers(),
+    },
+    { email: `${name}@demo.co`, password },
+    ip,
+  );
 
 describe("loginStaff", () => {
   it.each([
@@ -60,33 +58,35 @@ describe("loginStaff", () => {
     ["admin", P1],
     ["consejo", P1],
     ["contador", P1],
-  ])("deja entrar a %s y lo registra en la bitácora", async (role, projectId) => {
+  ])("deja entrar a %s, abre la sesión y lo registra en la bitácora", async (role, projectId) => {
     expect(await login(role)).toBe(true);
-    const r = await pg.query<object>(
-      `select project_id, action, entity_type, after from audit_log`,
-    );
-    expect(r.rows).toEqual([
-      { project_id: projectId, action: "auth.login", entity_type: "staff", after: { role } },
-    ]);
-    expect((await auth.client.auth.getSession()).data.session).not.toBeNull();
+    const r = await sql.query<object>(`select project_id, action, entity_type, after from audit_log`);
+    expect(r.rows).toEqual([{ project_id: projectId, action: "auth.login", entity_type: "staff", after: { role } }]);
+    expect(await db.select().from(sessions)).toHaveLength(1);
   });
 
-  it.each(["residente", "sinrol", "sinproyecto", "inactivo", "desactivado"])(
-    "rechaza a %s con credenciales válidas y cierra la sesión abierta",
+  it("acepta el correo con mayúsculas y espacios", async () => {
+    expect(await login(" ADMIN")).toBe(true);
+  });
+
+  it.each(["nadie", "inactivo", "desactivado", "invitado"])(
+    "rechaza a %s con el mismo resultado y sin abrir sesión",
     async (name) => {
       expect(await login(name)).toBe(false);
-      expect((await auth.client.auth.getSession()).data.session).toBeNull();
-      const r = await pg.query(`select 1 from audit_log`);
-      expect(r.rows).toHaveLength(0);
+      expect(await db.select().from(sessions)).toEqual([]);
+      expect((await sql.query(`select 1 from audit_log`)).rows).toHaveLength(0);
     },
   );
 
+  it("rechaza una contraseña incorrecta", async () => {
+    expect(await login("admin", "otra-clave-1")).toBe(false);
+    expect(await db.select().from(sessions)).toEqual([]);
+  });
+
   it("bloquea al usuario tras el máximo de fallos, aunque cambie la IP y luego acierte", async () => {
     for (let i = 0; i < 3; i++) expect(await login("admin", "mala", `190.0.0.${i}`)).toBe(false);
-    const before = auth.calls.length;
     expect(await login("admin", PASSWORD, "190.0.0.9")).toBe(false);
-    // Bloqueado: ni siquiera se consulta a Supabase.
-    expect(auth.calls).toHaveLength(before);
+    expect(await db.select().from(sessions)).toEqual([]);
     expect(await login("contador", PASSWORD, "190.0.0.9")).toBe(true);
   });
 
@@ -94,5 +94,10 @@ describe("loginStaff", () => {
     for (let i = 0; i < 6; i++) await login(`x${i}`);
     expect(await login("admin")).toBe(false);
     expect(await login("admin", PASSWORD, "190.0.0.9")).toBe(true);
+  });
+
+  it("un ingreso correcto no cuenta como intento fallido", async () => {
+    expect(await login("admin")).toBe(true);
+    expect((await sql.query(`select 1 from login_attempts`)).rows).toEqual([]);
   });
 });

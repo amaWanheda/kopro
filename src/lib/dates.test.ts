@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { bogotaYear, formatDate, formatDay, formatPeriod, formatPeriodDay, formatDateTime } from "./dates";
+import { bogotaYear, formatDate, formatDay, formatPeriod, formatPeriodDay, formatDateTime, parseUtcDateTime } from "./dates";
 
 describe("formatDate", () => {
   it("convierte a la hora de Bogotá (UTC-5)", () => {
@@ -48,5 +48,24 @@ describe("formatDateTime", () => {
     expect(formatDateTime(new Date("2026-12-18T15:30:00Z"))).toBe("18 de dic de 2026, 10:30 a. m.");
     // 2 a. m. UTC del 1 de enero aún es 31 de diciembre en Bogotá.
     expect(formatDateTime(new Date("2027-01-01T02:05:00Z"))).toBe("31 de dic de 2026, 9:05 p. m.");
+  });
+});
+
+describe("parseUtcDateTime", () => {
+  it("lee el texto DATETIME de MariaDB como UTC, sin importar la zona del servidor", () => {
+    expect(parseUtcDateTime("2026-12-18 04:30:00.000").toISOString()).toBe("2026-12-18T04:30:00.000Z");
+    expect(parseUtcDateTime("2026-12-18 04:30:00").toISOString()).toBe("2026-12-18T04:30:00.000Z");
+    expect(parseUtcDateTime("2026-12-31T23:59:59.999").toISOString()).toBe("2026-12-31T23:59:59.999Z");
+  });
+
+  it("devuelve igual un Date que ya viene convertido", () => {
+    const date = new Date("2026-12-18T04:30:00.000Z");
+    expect(parseUtcDateTime(date)).toBe(date);
+  });
+
+  it("rechaza textos que no son DATETIME o fechas imposibles", () => {
+    expect(() => parseUtcDateTime("2026-12-18T04:30:00-05:00")).toThrow(RangeError);
+    expect(() => parseUtcDateTime("18/12/2026")).toThrow(RangeError);
+    expect(() => parseUtcDateTime("2026-13-01 00:00:00")).toThrow(RangeError);
   });
 });

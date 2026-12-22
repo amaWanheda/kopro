@@ -3,9 +3,7 @@ import Link from "next/link";
 
 import { BrandLogo } from "@/components/brand/brand-logo";
 import { SiteFooter } from "@/components/layout/site-footer";
-import { ADMIN_FORGOT_PASSWORD_PATH, RESIDENT_LOGIN_PATH } from "@/config/auth";
-
-import { IDLE_LOGOUT_REASON } from "@/server/auth/staff-activity";
+import { ADMIN_FORGOT_PASSWORD_PATH, IDLE_LOGOUT_REASON, RESIDENT_LOGIN_PATH } from "@/config/auth";
 
 import { StaffLoginForm } from "./login-form";
 

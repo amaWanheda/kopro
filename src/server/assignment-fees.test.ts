@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import type { CurrentFeeChoice } from "@/lib/current-fee";
 import { createResidentSchema, updateResidentSchema } from "@/lib/validation/resident";
-import { ACTOR, createPanelDb, LOT_1, LOT_OTHER_PROJECT, P1, P2, panelSession } from "@/test/panel";
+import { ACTOR, sharedPanelDb, LOT_1, LOT_OTHER_PROJECT, P1, P2, panelSession } from "@/test/panel";
 
 import { CURRENT_FEE_REQUIRED, referenceFees } from "./assignment-fees";
 import { importResidentFile, reviewResidentFile } from "./resident-import";
 import { createResident, deleteResident, reactivateResident, updateResident } from "./residents";
+
+const panelDb = sharedPanelDb();
 
 /**
  * P1 (hoy 18/12/2026): ya hay cuotas ordinarias generadas para otros lotes en
@@ -21,7 +23,7 @@ const LOT_9_9 = "20000000-0000-4000-8000-000000000099";
 const SECRET = "s".repeat(32);
 const NOW = new Date("2026-12-18T15:00:00Z");
 
-let ctx: Awaited<ReturnType<typeof createPanelDb>>;
+let ctx: Awaited<ReturnType<typeof panelDb.fresh>>;
 const deps = (projectId = P1, now = NOW) => ({ db: ctx.db, session: panelSession("admin", projectId), secret: SECRET, now });
 const form = {
   fullName: "María Gómez",
@@ -38,25 +40,26 @@ const create = (choice?: CurrentFeeChoice, over: object = {}, projectId = P1) =>
 type FeeRow = { period: string; amount: number; assembly_reference: string; assigned_on: string | null };
 const feesOf = async (lotId: string) =>
   (
-    await ctx.pg.query<FeeRow>(
-      `select period::text, amount::int, assembly_reference, assigned_on::text from fees
+    await ctx.sql.query<FeeRow>(
+      `select cast(period as char) as period, amount, assembly_reference, cast(assigned_on as char) as assigned_on from fees
         where lot_id = '${lotId}' and kind = 'ordinary' order by period`,
     )
   ).rows;
-const count = async (sql: string) => (await ctx.pg.query<{ n: number }>(sql)).rows[0]?.n;
+const count = async (statement: string) => (await ctx.sql.query<{ n: number }>(statement)).rows[0]?.n;
 
 beforeEach(async () => {
-  ctx = await createPanelDb();
+  ctx = await panelDb.fresh();
   const fee = (lot: string, period: string, amount: number, createdAt: string, ref = "Acta 12") =>
-    `('${P1}', '${lot}', '${period}', 'ordinary', ${amount}, '${ref}', '${ACTOR}', '${createdAt}')`;
-  await ctx.pg.exec(`
+    // MariaDB no acepta la `Z` de ISO en un datetime: la hora va en UTC sin zona.
+    `(uuid(), '${P1}', '${lot}', '${period}', 'ordinary', ${amount}, '${ref}', '${ACTOR}', '${createdAt.replace("T", " ").replace("Z", "")}')`;
+  await ctx.sql.exec(`
     insert into lots (id, project_id, block_number, lot_number, area_m2, location, status) values
       ('${LOT_9_8}', '${P1}', '9', '8', 100, 'middle', 'sold'), ('${LOT_9_9}', '${P1}', '9', '9', 100, 'middle', 'sold');
     -- Definición de cada mes: es la que fija el monto de los lotes que se asignan después.
-    insert into fee_months (project_id, period, amount, assembly_reference, created_by) values
-      ('${P1}', '2026-11-01', 348000, 'Acta 12', '${ACTOR}'), ('${P1}', '2026-12-01', 348000, 'Acta 12', '${ACTOR}'),
-      ('${P1}', '2027-01-01', 350000, 'Acta 13', '${ACTOR}'), ('${P1}', '2027-02-01', 348000, 'Acta 12', '${ACTOR}');
-    insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at) values
+    insert into fee_months (id, project_id, period, amount, assembly_reference, created_by) values
+      (uuid(), '${P1}', '2026-11-01', 348000, 'Acta 12', '${ACTOR}'), (uuid(), '${P1}', '2026-12-01', 348000, 'Acta 12', '${ACTOR}'),
+      (uuid(), '${P1}', '2027-01-01', 350000, 'Acta 13', '${ACTOR}'), (uuid(), '${P1}', '2027-02-01', 348000, 'Acta 12', '${ACTOR}');
+    insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at) values
       ${[
         fee(LOT_1, "2026-11-01", 348_000, "2026-11-01T12:00:00Z"),
         fee(LOT_1, "2026-12-01", 348_000, "2026-12-01T12:00:00Z"),
@@ -95,9 +98,9 @@ describe("alta de un residente cuando ya hay cuotas generadas", () => {
   });
 
   it("proporcional en febrero (28 días), alta el último día", async () => {
-    await ctx.pg.exec(`
-      insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by) values
-        ('${P1}', '${LOT_1}', '2027-03-01', 'ordinary', 348000, 'Acta 12', '${ACTOR}')`);
+    await ctx.sql.exec(`
+      insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by) values
+        (uuid(), '${P1}', '${LOT_1}', '2027-03-01', 'ordinary', 348000, 'Acta 12', '${ACTOR}')`);
     await createResident(
       deps(P1, new Date("2027-02-28T15:00:00Z")),
       createResidentSchema.parse(form),
@@ -128,14 +131,14 @@ describe("alta de un residente cuando ya hay cuotas generadas", () => {
 
   it("monto manual mayor que la completa: no se guarda nada", async () => {
     await expect(create({ option: "manual", amount: 348_001 })).rejects.toThrow(/no puede superar la cuota completa/);
-    expect(await count(`select count(*)::int as n from residents`)).toBe(0);
+    expect(await count(`select count(*) as n from residents`)).toBe(0);
     expect(await feesOf(LOT_10_2)).toEqual([]);
   });
 
   it("sin elegir la opción del mes en curso: no se guarda nada", async () => {
     await expect(create()).rejects.toThrow(CURRENT_FEE_REQUIRED);
-    expect(await count(`select count(*)::int as n from residents`)).toBe(0);
-    expect(await count(`select count(*)::int as n from lot_residents`)).toBe(0);
+    expect(await count(`select count(*) as n from residents`)).toBe(0);
+    expect(await count(`select count(*) as n from lot_residents`)).toBe(0);
   });
 
   it("registra en audit_log la opción, el monto y cada cuota creada", async () => {
@@ -168,9 +171,9 @@ describe("alta de un residente cuando ya hay cuotas generadas", () => {
 
 describe("no se duplican cuotas existentes", () => {
   it("si el lote ya tiene la ordinaria de un mes (de un residente anterior), no se toca", async () => {
-    await ctx.pg.exec(`
-      insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by) values
-        ('${P1}', '${LOT_10_2}', '2027-01-01', 'ordinary', 300000, 'Acta 9', '${ACTOR}')`);
+    await ctx.sql.exec(`
+      insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by) values
+        (uuid(), '${P1}', '${LOT_10_2}', '2027-01-01', 'ordinary', 300000, 'Acta 9', '${ACTOR}')`);
     await create({ option: "full" });
     expect(await feesOf(LOT_10_2)).toMatchObject([
       { period: "2026-12-01", amount: 348_000 },
@@ -182,9 +185,9 @@ describe("no se duplican cuotas existentes", () => {
   });
 
   it("si el lote ya tiene la del mes en curso, no se pide elegir", async () => {
-    await ctx.pg.exec(`
-      insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by) values
-        ('${P1}', '${LOT_10_2}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '${ACTOR}')`);
+    await ctx.sql.exec(`
+      insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by) values
+        (uuid(), '${P1}', '${LOT_10_2}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '${ACTOR}')`);
     await create();
     expect((await feesOf(LOT_10_2)).map((f) => [f.period, f.assigned_on])).toEqual([
       ["2026-12-01", null],
@@ -198,13 +201,13 @@ describe("no se duplican cuotas existentes", () => {
     const update = (lots: object[]) =>
       updateResident(deps(), id, updateResidentSchema.parse({ ...form, cedula: "", lots }), { option: "none" });
     await update([{ lotId: LOT_10_2, relation: "owner" }]);
-    expect(await count(`select count(*)::int as n from fees where lot_id = '${LOT_10_2}'`)).toBe(3);
+    expect(await count(`select count(*) as n from fees where lot_id = '${LOT_10_2}'`)).toBe(3);
 
     await update([
       { lotId: LOT_10_2, relation: "owner" },
       { lotId: LOT_4_2, relation: "tenant" },
     ]);
-    expect(await count(`select count(*)::int as n from fees where lot_id = '${LOT_10_2}'`)).toBe(3);
+    expect(await count(`select count(*) as n from fees where lot_id = '${LOT_10_2}'`)).toBe(3);
     expect((await feesOf(LOT_4_2)).map((f) => f.period)).toEqual(["2027-01-01", "2027-02-01"]);
   });
 });
@@ -234,7 +237,7 @@ describe("aislamiento por proyecto", () => {
   it("un proyecto sin cuotas generadas no crea ninguna ni pide elegir, aunque otro proyecto sí las tenga", async () => {
     await create(undefined, { lots: [{ lotId: LOT_OTHER_PROJECT, relation: "owner" }] }, P2);
     expect(await feesOf(LOT_OTHER_PROJECT)).toEqual([]);
-    expect(await count(`select count(*)::int as n from fees where project_id = '${P2}'`)).toBe(0);
+    expect(await count(`select count(*) as n from fees where project_id = '${P2}'`)).toBe(0);
   });
 });
 

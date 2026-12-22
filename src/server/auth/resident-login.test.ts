@@ -1,11 +1,13 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 
 import { hashDocument } from "./crypto";
 import type { LoginDeps } from "./login-attempts";
 import { authenticateResident, recordResidentLogin } from "./resident-login";
+import { hashSessionToken } from "./resident-sessions";
+
+const shared = sharedTestDb();
 
 const SECRET = "d".repeat(32);
 const P1 = "10000000-0000-4000-8000-000000000001";
@@ -19,14 +21,13 @@ const L5 = "20000000-0000-4000-8000-000000000005"; // P2, manzana 4, lote 13 (Pe
 const R1 = "30000000-0000-4000-8000-000000000001"; // Laura, P1
 const R2 = "30000000-0000-4000-8000-000000000002"; // Pedro, P1
 const R3 = "30000000-0000-4000-8000-000000000003"; // Pedro, P2 (misma cédula)
-const AUTH_USER = "90000000-0000-4000-8000-000000000001";
 const IP = "190.0.0.1";
 
 const laura = { projectId: P1, blockNumber: "4", lotNumber: "12", cedula: "1020304050" };
 const pedro = { ...laura, lotNumber: "13", cedula: "79000111" };
 const wrong = { ...laura, cedula: "11111111" };
 
-let pg: PGlite;
+let sql: TestSql;
 let deps: LoginDeps;
 let clock: Date;
 
@@ -35,13 +36,13 @@ const advanceMinutes = (n: number) => {
 };
 
 async function countRows(table: string): Promise<number> {
-  const r = await pg.query<{ n: number }>(`select count(*)::int as n from ${table}`);
+  const r = await sql.query<{ n: number }>(`select count(*) as n from ${table}`);
   return r.rows[0]?.n ?? 0;
 }
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   clock = new Date("2026-12-17T15:00:00Z");
   deps = {
     db: test.db,
@@ -50,8 +51,7 @@ beforeEach(async () => {
     now: () => clock,
   };
   const h = (c: string) => hashDocument(SECRET, c);
-  await pg.exec(`
-    insert into auth.users (id) values ('${AUTH_USER}');
+  await sql.exec(`
     insert into projects (id, name, nit) values ('${P1}', 'Proyecto A', '900123456'), ('${P2}', 'Proyecto B', '900654321');
     insert into lots (id, project_id, block_number, lot_number, area_m2, location) values
       ('${L1}', '${P1}', '4', '12', 120.5, 'corner'),
@@ -83,7 +83,7 @@ describe("authenticateResident", () => {
   });
 
   it("rechaza un proyecto inactivo o inexistente", async () => {
-    await pg.exec(`update projects set status = 'inactive' where id = '${P1}'`);
+    await sql.exec(`update projects set status = 'inactive' where id = '${P1}'`);
     expect(await authenticateResident(deps, laura, IP)).toBeNull();
     expect(await authenticateResident(deps, { ...laura, projectId: MISSING }, IP)).toBeNull();
   });
@@ -135,7 +135,7 @@ describe("límite de intentos", () => {
 
   it("no guarda la IP, el lote ni la cédula en claro", async () => {
     await authenticateResident(deps, wrong, IP);
-    const r = await pg.query(`select * from login_attempts`);
+    const r = await sql.query(`select * from login_attempts`);
     const dump = JSON.stringify(r.rows);
     for (const value of [IP, wrong.cedula, P1]) expect(dump).not.toContain(value);
   });
@@ -146,25 +146,35 @@ describe("recordResidentLogin", () => {
     projectId: P1,
     residentId: R1,
     lotId: L1,
-    authUserId: AUTH_USER,
     now: clock,
+    limits: { maxHours: 168, idleMinutes: 480 },
   });
 
-  it("vincula el usuario, registra la autorización de datos y audita sin datos personales", async () => {
-    await recordResidentLogin(deps.db, input());
-    const r = await pg.query<{ auth_user_id: string; data_consent_version: string; at: Date }>(
-      `select auth_user_id, data_consent_version, data_consent_at as at from residents where id = $1`,
+  it("abre la sesión, registra la autorización de datos y audita al residente sin datos personales", async () => {
+    const { token, expiresAt } = await recordResidentLogin(deps.db, input());
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(expiresAt.getTime()).toBe(clock.getTime() + 168 * 3_600_000);
+    const r = await sql.query<{ data_consent_version: string; at: Date }>(
+      `select data_consent_version, data_consent_at as at from residents where id = ?`,
       [R1],
     );
-    expect(r.rows[0]).toMatchObject({ auth_user_id: AUTH_USER, data_consent_version: "ingreso-v1" });
+    expect(r.rows[0]).toMatchObject({ data_consent_version: "ingreso-v1" });
     expect(r.rows[0]?.at.getTime()).toBe(clock.getTime());
 
-    const audit = await pg.query<{ action: string; actor_user_id: string }>(
-      `select * from audit_log order by action`,
-    );
+    const sessions = await sql.query<Record<string, unknown>>(`select * from resident_sessions`);
+    expect(sessions.rows).toEqual([
+      expect.objectContaining({ project_id: P1, resident_id: R1, lot_id: L1, token_hash: hashSessionToken(token) }),
+    ]);
+    // El token solo vive en la cookie.
+    expect(JSON.stringify(sessions.rows)).not.toContain(token);
+
+    const audit = await sql.query<Record<string, unknown>>(`select * from audit_log order by action`);
     expect(audit.rows.map((a) => a.action)).toEqual(["auth.login", "resident.updated"]);
-    expect(audit.rows.every((a) => a.actor_user_id === AUTH_USER)).toBe(true);
+    for (const row of audit.rows) {
+      expect(row).toMatchObject({ actor_type: "resident", actor_resident_id: R1, actor_user_id: null });
+    }
     expect(JSON.stringify(audit.rows)).not.toContain(laura.cedula);
+    expect(JSON.stringify(audit.rows)).not.toContain(token);
   });
 
   it("en ingresos siguientes no reescribe la autorización", async () => {
@@ -172,8 +182,8 @@ describe("recordResidentLogin", () => {
     const first = clock.getTime();
     advanceMinutes(60);
     await recordResidentLogin(deps.db, input());
-    const r = await pg.query<{ at: Date }>(
-      `select data_consent_at as at from residents where id = $1`,
+    const r = await sql.query<{ at: Date }>(
+      `select data_consent_at as at from residents where id = ?`,
       [R1],
     );
     expect(r.rows[0]?.at.getTime()).toBe(first);
@@ -188,5 +198,6 @@ describe("recordResidentLogin", () => {
     await expect(recordResidentLogin(deps.db, { ...input(), projectId: P2 })).rejects.toThrow(
       /no existe/,
     );
+    expect(await countRows("resident_sessions")).toBe(0);
   });
 });

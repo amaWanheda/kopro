@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq, isNull, max, sql, sum } from "drizzle-orm";
+import { and, eq, isNull, max, sql } from "drizzle-orm";
 
 import {
   adjustments,
@@ -19,9 +19,11 @@ import {
 import { toBogotaDay } from "@/lib/dates";
 import { copToCents } from "@/lib/money";
 
-import { type AuditEntry, recordAudit, recordSystemAudit } from "../audit";
+import { type AuditActor, type AuditEntry, recordAudit, recordSystemAudit } from "../audit";
 import type { Db } from "../auth/types";
-import { safeErrorDetail } from "../errors";
+import { sumInt } from "../db-values";
+import { insertUnlessDuplicate, safeErrorDetail } from "../errors";
+import { inTransaction } from "../transaction";
 
 import { type AllocationLine, allocatePayment } from "./allocation";
 import { lotStatement } from "./balance";
@@ -53,7 +55,7 @@ const EVENT_ENVIRONMENT = { sandbox: "test", production: "prod" } as const;
 export type Intent = typeof paymentIntents.$inferSelect;
 
 /** Quién hace el cambio: un usuario del panel o el sistema (webhook). */
-export type Actor = { authUserId: string } | null;
+export type Actor = AuditActor | null;
 
 async function audit(db: Db, actor: Actor, entry: AuditEntry): Promise<void> {
   if (actor) await recordAudit(db, actor, entry);
@@ -214,11 +216,14 @@ export type ReversalOutcome = "reversed" | "duplicate" | "no_payment";
  * por transacción (único parcial en `adjustments`). Alerta y `audit_log`.
  */
 export async function reversePayment(db: Db, transaction: WompiTransaction): Promise<ReversalOutcome> {
-  return db.transaction(async (tx) => {
+  return inTransaction(db, async (tx) => {
+    // Lecturas con bloqueo antes de leer saldos: en REPEATABLE READ la instantánea se fija
+    // en la primera lectura sin bloqueo. Una reversión repetida espera a la primera.
     const [payment] = await tx
       .select()
       .from(payments)
-      .where(and(eq(payments.provider, "wompi"), eq(payments.providerTransactionId, transaction.id)));
+      .where(and(eq(payments.provider, "wompi"), eq(payments.providerTransactionId, transaction.id)))
+      .for("update");
     if (!payment) return "no_payment";
     const scope = { projectId: payment.projectId, lotId: payment.lotId };
     await tx
@@ -228,7 +233,7 @@ export async function reversePayment(db: Db, transaction: WompiTransaction): Pro
       .for("update");
 
     const [allocated] = await tx
-      .select({ interest: sum(paymentAllocations.interest).mapWith(Number), capital: sum(paymentAllocations.capital).mapWith(Number) })
+      .select({ interest: sumInt(paymentAllocations.interest), capital: sumInt(paymentAllocations.capital) })
       .from(paymentAllocations)
       .where(and(eq(paymentAllocations.projectId, scope.projectId), eq(paymentAllocations.paymentId, payment.id)));
     const [credited] = await tx
@@ -242,9 +247,11 @@ export async function reversePayment(db: Db, transaction: WompiTransaction): Pro
       throw new Error("La imputación del pago no suma su monto.");
     }
 
-    const [adjustment] = await tx
-      .insert(adjustments)
-      .values({
+    // Id generado aquí: MariaDB no tiene `returning` en Drizzle. Un pago se revierte una sola vez.
+    const adjustment = { id: crypto.randomUUID() };
+    const reversed = await insertUnlessDuplicate("adjustments_payment_reversal_unique", () =>
+      tx.insert(adjustments).values({
+        id: adjustment.id,
         ...scope,
         kind: "payment_reversal",
         amount: payment.amount,
@@ -253,10 +260,9 @@ export async function reversePayment(db: Db, transaction: WompiTransaction): Pro
         reversedInterest,
         reversedCapital,
         reversedCredit,
-      })
-      .onConflictDoNothing()
-      .returning({ id: adjustments.id });
-    if (!adjustment) return "duplicate";
+      }),
+    );
+    if (!reversed) return "duplicate";
 
     await tx.insert(paymentAlerts).values({
       ...scope,
@@ -286,7 +292,7 @@ export async function reversePayment(db: Db, transaction: WompiTransaction): Pro
 
 /** Anulada antes de aplicarse: el intento pendiente se cierra como anulado. */
 async function voidUnappliedIntent(db: Db, transaction: WompiTransaction): Promise<void> {
-  await db.transaction(async (tx) => {
+  await inTransaction(db, async (tx) => {
     const [intent] = await tx
       .select()
       .from(paymentIntents)
@@ -321,13 +327,21 @@ export async function processFinalTransaction(
   eventReference: string | null,
   eventTime: Date,
 ): Promise<WebhookOutcome> {
-  return db.transaction(async (tx) => {
+  return inTransaction(db, async (tx) => {
+    // Primero los bloqueos (intento, y en el plan proyecto, lote e IBC), después las lecturas
+    // de saldos: en REPEATABLE READ la instantánea se fija en la primera lectura sin bloqueo.
+    // Un evento repetido en paralelo espera aquí a que el primero termine.
     const intent = await findIntent(tx, eventReference ?? transaction.reference, transaction.reference);
     if (!intent) {
-      await tx
-        .insert(paymentWebhookEvents)
-        .values({ provider: "wompi", providerTransactionId: transaction.id, status: transaction.status, outcome: "unknown_reference" })
-        .onConflictDoNothing();
+      const recorded = await insertUnlessDuplicate(WEBHOOK_EVENT_UNIQUE, () =>
+        tx.insert(paymentWebhookEvents).values({
+          provider: "wompi",
+          providerTransactionId: transaction.id,
+          status: transaction.status,
+          outcome: "unknown_reference",
+        }),
+      );
+      if (!recorded) return "duplicate";
       console.error(`[webhook] la transacción ${transaction.id} no es de ningún intento`);
       return "unknown_reference";
     }
@@ -359,10 +373,9 @@ export async function processFinalTransaction(
             : "unapplied";
 
     // Primera escritura: el único por transacción hace que un evento repetido, aun
-    // en paralelo, espere a este y luego no haga nada.
-    const [claimed] = await tx
-      .insert(paymentWebhookEvents)
-      .values({
+    // en paralelo, no haga nada (solo ese choque; cualquier otro error se lanza).
+    const claimed = await insertUnlessDuplicate(WEBHOOK_EVENT_UNIQUE, () =>
+      tx.insert(paymentWebhookEvents).values({
         provider: "wompi",
         providerTransactionId: transaction.id,
         projectId: intent.projectId,
@@ -370,9 +383,8 @@ export async function processFinalTransaction(
         status: transaction.status,
         outcome,
         eventAt: eventTime,
-      })
-      .onConflictDoNothing()
-      .returning({ id: paymentWebhookEvents.id });
+      }),
+    );
     if (!claimed) return "duplicate";
 
     if (outcome === "mismatch") await recordMismatch(tx, intent, transaction, closed);
@@ -384,10 +396,16 @@ export async function processFinalTransaction(
   });
 }
 
+/** Una transacción de la pasarela se procesa una sola vez. */
+const WEBHOOK_EVENT_UNIQUE = "payment_webhook_events_provider_tx_unique";
+/** Una alerta por tipo y transacción. */
+const ALERT_TX_UNIQUE = "payment_alerts_kind_tx_unique";
+
+/** El intento de la referencia, bloqueado (`for update`): dos eventos del mismo pago no se cruzan. */
 async function findIntent(db: Db, reference: string, apiReference: string): Promise<Intent | null> {
-  const [byEvent] = await db.select().from(paymentIntents).where(eq(paymentIntents.reference, reference));
+  const [byEvent] = await db.select().from(paymentIntents).where(eq(paymentIntents.reference, reference)).for("update");
   if (byEvent || reference === apiReference) return byEvent ?? null;
-  const [byApi] = await db.select().from(paymentIntents).where(eq(paymentIntents.reference, apiReference));
+  const [byApi] = await db.select().from(paymentIntents).where(eq(paymentIntents.reference, apiReference)).for("update");
   return byApi ?? null;
 }
 
@@ -402,9 +420,8 @@ async function recordMismatch(db: Db, intent: Intent, transaction: WompiTransact
       .where(eq(paymentIntents.id, intent.id));
   }
   const received = transaction.currency === WOMPI_CURRENCY ? centsToWholePesos(transaction.amountInCents) : null;
-  await db
-    .insert(paymentAlerts)
-    .values({
+  await insertUnlessDuplicate(ALERT_TX_UNIQUE, () =>
+    db.insert(paymentAlerts).values({
       projectId: intent.projectId,
       lotId: intent.lotId,
       kind: "mismatch",
@@ -412,8 +429,8 @@ async function recordMismatch(db: Db, intent: Intent, transaction: WompiTransact
       providerTransactionId: transaction.id,
       amount: received,
       expectedAmount: intent.amount,
-    })
-    .onConflictDoNothing();
+    }),
+  );
   await recordSystemAudit(db, {
     projectId: intent.projectId,
     action: "payment_intent.mismatch",
@@ -433,17 +450,16 @@ async function recordMismatch(db: Db, intent: Intent, transaction: WompiTransact
 /** El intento ya estaba cerrado. Si llegó dinero, la administración debe revisarlo. */
 async function recordClosedIntent(db: Db, intent: Intent, transaction: WompiTransaction): Promise<void> {
   if (transaction.status !== "approved") return;
-  await db
-    .insert(paymentAlerts)
-    .values({
+  await insertUnlessDuplicate(ALERT_TX_UNIQUE, () =>
+    db.insert(paymentAlerts).values({
       projectId: intent.projectId,
       lotId: intent.lotId,
       kind: "intent_closed",
       intentId: intent.id,
       providerTransactionId: transaction.id,
       amount: intent.amount,
-    })
-    .onConflictDoNothing();
+    }),
+  );
   await recordSystemAudit(db, {
     projectId: intent.projectId,
     action: "payment_intent.approved_after_close",
@@ -482,13 +498,17 @@ export async function planApprovedPayment(
   amount: number,
   paidAt: Date,
 ): Promise<{ ok: true; plan: PaymentPlan } | { ok: false; reason: string }> {
+  // Bloqueos antes de leer el saldo (en REPEATABLE READ, la instantánea se fija en la primera
+  // lectura sin bloqueo: así ve lo que dejó el pago o ajuste anterior del lote).
   await db.select({ id: projects.id }).from(projects).where(eq(projects.id, scope.projectId)).for("update");
   await db
     .select({ id: lots.id })
     .from(lots)
     .where(and(eq(lots.projectId, scope.projectId), eq(lots.id, scope.lotId)))
     .for("update");
-  await db.select({ month: ibcRates.month }).from(ibcRates).for("share");
+  // Compartido: los pagos de distintos proyectos no se esperan entre sí; una corrección del IBC sí
+  // espera. MariaDB no admite `for share` (lo que genera Drizzle): `lock in share mode`.
+  await db.execute(sql`select ${ibcRates.month} from ${ibcRates} lock in share mode`);
 
   const ledger = await loadLotLedger(db, scope);
   const credits = await loadLotCredits(db, scope);
@@ -542,19 +562,18 @@ export async function writeApprovedPayment(
     .set({ status: "approved", providerTransactionId: transaction.id, finalizedAt: now, updatedAt: now })
     .where(eq(paymentIntents.id, intent.id));
 
-  const [payment] = await db
-    .insert(payments)
-    .values({
-      ...scope,
-      intentId: intent.id,
-      provider: "wompi",
-      providerTransactionId: transaction.id,
-      paymentMethod: transaction.paymentMethodType ?? "DESCONOCIDO",
-      amount: intent.amount,
-      paidAt,
-    })
-    .returning({ id: payments.id });
-  if (!payment) throw new Error("No se creó el pago.");
+  // Ids generados aquí: MariaDB no tiene `returning` en Drizzle.
+  const payment = { id: crypto.randomUUID() };
+  await db.insert(payments).values({
+    id: payment.id,
+    ...scope,
+    intentId: intent.id,
+    provider: "wompi",
+    providerTransactionId: transaction.id,
+    paymentMethod: transaction.paymentMethodType ?? "DESCONOCIDO",
+    amount: intent.amount,
+    paidAt,
+  });
 
   if (lines.length > 0) {
     await db.insert(paymentAllocations).values(
@@ -574,10 +593,8 @@ export async function writeApprovedPayment(
   }
 
   if (credit > 0) {
-    const [created] = await db
-      .insert(lotCredits)
-      .values({ ...scope, paymentId: payment.id, amount: credit, creditedAt: paidAt })
-      .returning({ id: lotCredits.id });
+    const created = { id: crypto.randomUUID() };
+    await db.insert(lotCredits).values({ ...created, ...scope, paymentId: payment.id, amount: credit, creditedAt: paidAt });
     await db.insert(paymentAlerts).values({
       ...scope,
       kind: "credit",
@@ -590,7 +607,7 @@ export async function writeApprovedPayment(
       projectId: scope.projectId,
       action: "lot_credit.created",
       entityType: "lot_credit",
-      entityId: created?.id ?? payment.id,
+      entityId: created.id,
       after: { lotId: scope.lotId, paymentId: payment.id, amount: credit, creditedAt: paidAt.toISOString() },
     });
   }
@@ -640,9 +657,8 @@ async function recordUnapplied(db: Db, intent: Intent, transaction: WompiTransac
     .update(paymentIntents)
     .set({ providerTransactionId: transaction.id, updatedAt: new Date() })
     .where(eq(paymentIntents.id, intent.id));
-  await db
-    .insert(paymentAlerts)
-    .values({
+  await insertUnlessDuplicate(ALERT_TX_UNIQUE, () =>
+    db.insert(paymentAlerts).values({
       projectId: intent.projectId,
       lotId: intent.lotId,
       kind: "unprocessable",
@@ -650,8 +666,8 @@ async function recordUnapplied(db: Db, intent: Intent, transaction: WompiTransac
       providerTransactionId: transaction.id,
       amount: intent.amount,
       reason,
-    })
-    .onConflictDoNothing();
+    }),
+  );
   await recordSystemAudit(db, {
     projectId: intent.projectId,
     action: "payment.unapplied",
@@ -662,18 +678,18 @@ async function recordUnapplied(db: Db, intent: Intent, transaction: WompiTransac
 }
 
 async function alertStatusChanged(db: Db, intentId: string, transactionId: string, from: string, to: string) {
-  await db.transaction(async (tx) => {
+  await inTransaction(db, async (tx) => {
     const [intent] = await tx
       .select({ projectId: paymentIntents.projectId, lotId: paymentIntents.lotId })
       .from(paymentIntents)
       .where(eq(paymentIntents.id, intentId));
     if (!intent) return;
-    const [alert] = await tx
-      .insert(paymentAlerts)
-      .values({ ...intent, kind: "status_changed", intentId, providerTransactionId: transactionId })
-      .onConflictDoNothing()
-      .returning({ id: paymentAlerts.id });
-    if (!alert) return;
+    const created = await insertUnlessDuplicate(ALERT_TX_UNIQUE, () =>
+      tx
+        .insert(paymentAlerts)
+        .values({ ...intent, kind: "status_changed", intentId, providerTransactionId: transactionId }),
+    );
+    if (!created) return;
     await recordSystemAudit(tx, {
       projectId: intent.projectId,
       action: "payment.status_changed",

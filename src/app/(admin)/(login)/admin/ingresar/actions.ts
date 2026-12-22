@@ -1,14 +1,14 @@
 "use server";
 
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { ADMIN_LOGIN_PATH, LOGIN_ERROR } from "@/config/auth";
 import { staffLoginSchema } from "@/lib/validation/login";
 import { getClientIp } from "@/server/auth/client-ip";
 import { getLoginDeps, logLoginFailure } from "@/server/auth/login-service";
+import { getAuth } from "@/server/auth/staff-auth";
 import { loginStaff } from "@/server/auth/staff-login";
-import { touchStaffActivity } from "@/server/auth/staff-session";
-import { createSupabaseServerClient } from "@/server/auth/supabase";
 
 /**
  * Acción pública: no hay sesión todavía. La protegen Zod, el límite de intentos
@@ -19,12 +19,12 @@ export async function staffLoginAction(input: unknown): Promise<{ error: string 
   if (!parsed.success) return { error: LOGIN_ERROR };
 
   try {
-    const supabase = await createSupabaseServerClient();
-    const ok = await loginStaff(getLoginDeps(), supabase, parsed.data, await getClientIp());
+    const ok = await loginStaff(
+      { ...getLoginDeps(), auth: getAuth(), headers: await headers() },
+      parsed.data,
+      await getClientIp(),
+    );
     if (!ok) return { error: LOGIN_ERROR };
-    const { data } = await supabase.auth.getClaims();
-    if (!data?.claims.sub) return { error: LOGIN_ERROR };
-    await touchStaffActivity(data.claims.sub);
   } catch (error) {
     logLoginFailure("staffLogin", error);
     return { error: LOGIN_ERROR };
@@ -32,9 +32,12 @@ export async function staffLoginAction(input: unknown): Promise<{ error: string 
   redirect("/admin");
 }
 
-/** Cerrar sesión de la administración. */
+/** Cerrar sesión de la administración: borra la sesión en la base y la cookie. */
 export async function staffSignOutAction(): Promise<void> {
-  const supabase = await createSupabaseServerClient();
-  await supabase.auth.signOut();
+  try {
+    await getAuth().api.signOut({ headers: await headers() });
+  } catch (error) {
+    logLoginFailure("staffSignOut", error);
+  }
   redirect(ADMIN_LOGIN_PATH);
 }

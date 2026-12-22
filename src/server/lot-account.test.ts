@@ -1,9 +1,8 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { manualAdjustmentSchema } from "@/lib/validation/adjustments";
 import { ADMIN, DIC, L1, L2, L3, NOV, NOW, OCT, P1, P2, handOverL1ToPedro, pedroSession, residentSession, seedPaymentsFixture, TODAY, TOTAL } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
 
 import { recordManualAdjustment } from "./adjustments";
@@ -14,7 +13,9 @@ import { createPaymentIntent } from "./payments/intents";
 import { getResidentBalance, toResidentBalance } from "./payments/lot-fees";
 import { handleWompiWebhook } from "./payments/webhook";
 
-let pg: PGlite;
+const shared = sharedTestDb();
+
+let sql: TestSql;
 let db: Db;
 
 const staff = (role: ProjectSession["role"] = "admin", over: Partial<ProjectSession> = {}): ProjectSession => ({
@@ -45,10 +46,10 @@ async function pay(amount: number, reference: string) {
 }
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
+  await seedPaymentsFixture(sql);
 });
 
 describe("estado de cuenta del lote", () => {
@@ -104,7 +105,7 @@ describe("estado de cuenta del lote", () => {
   it("saldo a favor disponible, igual que el portal", async () => {
     // Laura abona 1.000.000; el lote pasa a Pedro, que paga el total: lo que sobra queda a favor del lote.
     await createPaymentIntent(db, residentSession(), { mode: "partial", amount: 1_000_000 }, { today: TODAY, now: NOW, newReference: () => "KP-1" });
-    await handOverL1ToPedro(pg);
+    await handOverL1ToPedro(sql);
     await createPaymentIntent(db, pedroSession(), { mode: "total" }, { today: TODAY, now: NOW, newReference: () => "KP-2" });
     await approve("KP-1", 1_000_000);
     await approve("KP-2", TOTAL);
@@ -131,7 +132,7 @@ describe("estado de cuenta del lote", () => {
 
   it("si falta la tasa de mora del proyecto, lo dice", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    await pg.exec(`update projects set late_interest_rate_pct = null where id = '${P1}'`);
+    await sql.exec(`update projects set late_interest_rate_pct = null where id = '${P1}'`);
     expect((await getLotAccount(db, staff(), L1, TODAY))?.balance).toEqual({
       ok: false,
       missingParameter: "La tasa de mora del proyecto no está registrada.",

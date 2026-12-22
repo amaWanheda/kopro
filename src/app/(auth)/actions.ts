@@ -11,13 +11,11 @@ import {
 } from "@/config/auth";
 import { residentLoginSchema } from "@/lib/validation/login";
 import { getClientIp } from "@/server/auth/client-ip";
+import { getResidentSessionEnv } from "@/server/auth/env";
 import { getLoginDeps, logLoginFailure } from "@/server/auth/login-service";
 import { authenticateResident, recordResidentLogin } from "@/server/auth/resident-login";
-import {
-  createSupabaseServerClient,
-  establishSession,
-  prepareResidentAuthUser,
-} from "@/server/auth/supabase";
+import { endResidentSession, setResidentSessionCookie } from "@/server/auth/resident-session";
+import { purgeExpiredResidentSessions } from "@/server/auth/resident-sessions";
 
 /** Solo se devuelve cuando falla: si todo va bien, redirige al portal. */
 export type LoginActionResult = { error: string };
@@ -40,12 +38,20 @@ export async function residentLoginAction(input: unknown): Promise<LoginActionRe
     });
 
     const deps = getLoginDeps();
+    const env = getResidentSessionEnv();
     const target = await authenticateResident(deps, parsed.data, await getClientIp());
     if (!target) return { error: LOGIN_ERROR };
 
-    const { userId, tokenHash } = await prepareResidentAuthUser(target);
-    await recordResidentLogin(deps.db, { ...target, authUserId: userId, now: deps.now() });
-    await establishSession(tokenHash);
+    const { token, expiresAt } = await recordResidentLogin(deps.db, {
+      ...target,
+      now: deps.now(),
+      limits: { maxHours: env.RESIDENT_SESSION_MAX_HOURS, idleMinutes: env.RESIDENT_SESSION_IDLE_MINUTES },
+    });
+    await setResidentSessionCookie(token, expiresAt);
+    // Limpieza de las vencidas: si falla, el ingreso ya quedó hecho.
+    await purgeExpiredResidentSessions(deps.db, deps.now(), env.RESIDENT_SESSION_IDLE_MINUTES).catch((error: unknown) =>
+      logLoginFailure("purgeExpiredResidentSessions", error),
+    );
   } catch (error) {
     logLoginFailure("residentLogin", error);
     return { error: LOGIN_ERROR };
@@ -53,9 +59,8 @@ export async function residentLoginAction(input: unknown): Promise<LoginActionRe
   redirect("/portal");
 }
 
-/** Cerrar sesión del residente. */
+/** Cerrar sesión del residente: la revoca en la base. */
 export async function signOutAction(): Promise<void> {
-  const supabase = await createSupabaseServerClient();
-  await supabase.auth.signOut();
+  await endResidentSession();
   redirect(RESIDENT_LOGIN_PATH);
 }

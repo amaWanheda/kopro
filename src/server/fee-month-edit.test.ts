@@ -1,4 +1,3 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { feeFiltersSchema, feeMonthEditConfirmSchema, feeMonthEditSchema } from "@/lib/validation/fees";
@@ -17,7 +16,7 @@ import {
   TODAY,
   TOTAL,
 } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
 
 import type { ProjectSession } from "./auth/staff-session";
@@ -29,6 +28,8 @@ import { handleWompiWebhook } from "./payments/webhook";
 import { createResident } from "./residents";
 import { ForbiddenError } from "./session";
 
+const shared = sharedTestDb();
+
 /**
  * Hoy 18/12/2026. Diciembre de P1 ($348.000) lo tienen L1 (Laura, del fixture),
  * L4 (completa) y L5 (proporcional, $157.161: asignada el 18). L7 está
@@ -39,7 +40,7 @@ const L5 = "20000000-0000-4000-8000-000000000005";
 const L7 = "20000000-0000-4000-8000-000000000007";
 const R3 = "30000000-0000-4000-8000-000000000003";
 
-let pg: PGlite;
+let sql: TestSql;
 let db: Db;
 
 const staff = (role: ProjectSession["role"] = "admin", over: Partial<ProjectSession> = {}): ProjectSession => ({
@@ -54,10 +55,10 @@ const p2 = staff("admin", { projectId: P2, projectName: "Proyecto B" });
 const change = (amount: string, period = "2026-12-01") => feeMonthEditSchema.parse({ period, amount });
 const confirm = (amount: string, expectedLots = 3, period = "2026-12-01") =>
   feeMonthEditConfirmSchema.parse({ period, amount, expectedLots });
-const rows = async <T = Record<string, unknown>>(sql: string) => (await pg.query<T>(sql)).rows;
+const rows = async <T = Record<string, unknown>>(statement: string) => (await sql.query<T>(statement)).rows;
 const monthAdjustments = () =>
   rows<{ lot_id: string; amount: number; reason: string }>(
-    `select lot_id, amount::int, reason from adjustments where fee_month_id is not null order by lot_id, created_at`,
+    `select lot_id, amount, reason from adjustments where fee_month_id is not null order by lot_id, created_at`,
   );
 
 /** Laura paga todo lo que debe el 18/12 (octubre a diciembre con su mora): diciembre queda pagado. */
@@ -74,11 +75,11 @@ async function lauraPaysEverything() {
 }
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
-  await pg.exec(`
+  await seedPaymentsFixture(sql);
+  await sql.exec(`
     insert into lots (id, project_id, block_number, lot_number, area_m2, location, status) values
       ('${L4}', '${P1}', '5', '1', 100, 'middle', 'sold'), ('${L5}', '${P1}', '5', '2', 100, 'middle', 'sold'),
       ('${L7}', '${P1}', '5', '7', 100, 'middle', 'available');
@@ -86,9 +87,9 @@ beforeEach(async () => {
       ('${R3}', '${P1}', 'Marta Díaz', '${"c".repeat(64)}', '1111');
     insert into lot_residents (project_id, lot_id, resident_id, relation) values
       ('${P1}', '${L4}', '${R3}', 'owner'), ('${P1}', '${L5}', '${R2}', 'owner');
-    insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by, assigned_on) values
-      ('${P1}', '${L4}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}', null),
-      ('${P1}', '${L5}', '2026-12-01', 'ordinary', 157161, 'Acta 12', '${ADMIN}', '2026-12-18');
+    insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, assigned_on) values
+      (uuid(), '${P1}', '${L4}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}', null),
+      (uuid(), '${P1}', '${L5}', '2026-12-01', 'ordinary', 157161, 'Acta 12', '${ADMIN}', '2026-12-18');
   `);
 });
 
@@ -115,7 +116,7 @@ describe("subir el monto", () => {
       credit: 0,
     });
     expect(await monthAdjustments()).toEqual([]);
-    expect(await rows(`select count(*)::int as n from audit_log`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from audit_log`)).toEqual([{ n: 0 }]);
   });
 
   it("un ajuste por lote con la diferencia; las cuotas no se tocan; la mora se recalcula", async () => {
@@ -134,13 +135,13 @@ describe("subir el monto", () => {
     );
     // Las filas de cargos por lote siguen como se generaron.
     expect(
-      await rows(`select lot_id, amount::int from fees where period = '2026-12-01' and project_id = '${P1}' order by lot_id`),
+      await rows(`select lot_id, amount from fees where period = '2026-12-01' and project_id = '${P1}' order by lot_id`),
     ).toEqual([
       { lot_id: L1, amount: 348_000 },
       { lot_id: L4, amount: 348_000 },
       { lot_id: L5, amount: 157_161 },
     ]);
-    expect(await rows(`select amount::int from fee_months where project_id = '${P1}' and period = '2026-12-01'`)).toEqual([
+    expect(await rows(`select amount from fee_months where project_id = '${P1}' and period = '2026-12-01'`)).toEqual([
       { amount: 400_000 },
     ]);
     // Mora sobre el capital ajustado: $400.000 del 2 al 18 (17 días) al 25 % EA = $4.158.
@@ -154,7 +155,7 @@ describe("subir el monto", () => {
   it("queda en audit_log: antes, después y número de lotes", async () => {
     await editFeeMonth(db, staff(), confirm("400.000"), NOW);
     const [entry] = await rows<{ actor_user_id: string; project_id: string; before: unknown; after: unknown }>(
-      `select actor_user_id, project_id, before, after from audit_log where action = 'fee_month.updated'`,
+      `select actor_user_id, project_id, \`before\`, \`after\` from audit_log where action = 'fee_month.updated'`,
     );
     expect(entry).toEqual({
       actor_user_id: ADMIN,
@@ -174,7 +175,7 @@ describe("subir el monto", () => {
     await editFeeMonth(db, staff(), confirm("400.000"), NOW);
     await editFeeMonth(db, staff(), confirm("348.000"), NOW);
     const net = await rows<{ lot_id: string; total: number }>(
-      `select lot_id, sum(amount)::int as total from adjustments where fee_month_id is not null group by lot_id order by lot_id`,
+      `select lot_id, cast(sum(amount) as signed) as total from adjustments where fee_month_id is not null group by lot_id order by lot_id`,
     );
     expect(net.every((n) => n.total === 0)).toBe(true);
   });
@@ -196,7 +197,7 @@ describe("bajar el monto", () => {
     });
 
     expect(await editFeeMonth(db, staff(), confirm("300.000"), NOW)).toMatchObject({ adjusted: 3, credit: 48_499 });
-    expect(await rows(`select lot_id, amount::int from lot_credits where adjustment_id is not null`)).toEqual([
+    expect(await rows(`select lot_id, amount from lot_credits where adjustment_id is not null`)).toEqual([
       { lot_id: L1, amount: 48_499 },
     ]);
     const laura = await computeLotBalance(db, { projectId: P1, lotId: L1 }, TODAY);
@@ -224,7 +225,7 @@ describe("lotes asignados después", () => {
       }),
       { option: "full" },
     );
-    expect(await rows(`select period::text, amount::int from fees where lot_id = '${L7}'`)).toEqual([
+    expect(await rows(`select cast(period as char) as period, amount from fees where lot_id = '${L7}'`)).toEqual([
       { period: "2026-12-01", amount: 400_000 },
     ]);
   });
@@ -236,7 +237,7 @@ describe("solo el mes en curso y los futuros (America/Bogota)", () => {
     await expect(previewFeeMonthEdit(db, staff(), change("400.000", "2026-11-01"), NOW)).rejects.toThrow(message);
     await expect(editFeeMonth(db, staff(), confirm("400.000", 1, "2026-11-01"), NOW)).rejects.toThrow(message);
     expect(await monthAdjustments()).toEqual([]);
-    expect(await rows(`select amount::int from fee_months where project_id = '${P1}' and period = '2026-11-01'`)).toEqual([
+    expect(await rows(`select amount from fee_months where project_id = '${P1}' and period = '2026-11-01'`)).toEqual([
       { amount: 348_000 },
     ]);
     const groups = (await listFeeGroups(db, staff(), feeFiltersSchema.parse({}), TODAY)).rows;
@@ -284,12 +285,12 @@ describe("permisos y aislamiento por proyecto", () => {
     // P2 no tiene diciembre: no puede tocar el de P1.
     await expect(previewFeeMonthEdit(db, p2, change("400.000"), NOW)).rejects.toThrow(/no tiene cuota ordinaria/);
     // Con su propio diciembre, editarlo no afecta a P1.
-    await pg.exec(`insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by)
-      values ('${P2}', '${L3}', '2026-12-01', 'ordinary', 200000, 'Acta 1', '${ADMIN}')`);
+    await sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
+      values (uuid(), '${P2}', '${L3}', '2026-12-01', 'ordinary', 200000, 'Acta 1', '${ADMIN}')`);
     expect(await editFeeMonth(db, p2, confirm("250.000", 1), NOW)).toMatchObject({ adjusted: 1, totalDifference: 50_000 });
     expect(await monthAdjustments()).toEqual([{ lot_id: L3, amount: 50_000, reason: "Cambio de cuota de diciembre de 2026" }]);
     expect(
-      await rows(`select project_id, amount::int from fee_months where period = '2026-12-01' order by amount`),
+      await rows(`select project_id, amount from fee_months where period = '2026-12-01' order by amount`),
     ).toEqual([
       { project_id: P2, amount: 250_000 },
       { project_id: P1, amount: 348_000 },

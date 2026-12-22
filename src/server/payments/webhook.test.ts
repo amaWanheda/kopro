@@ -1,4 +1,3 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -17,7 +16,7 @@ import {
   TODAY,
   TOTAL,
 } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 
 import type { Db } from "../auth/types";
 
@@ -26,10 +25,12 @@ import { getResidentBalance } from "./lot-fees";
 import { handleWompiWebhook, type WebhookDeps } from "./webhook";
 import { WompiApiError, type WompiTransaction } from "./wompi/client";
 
+const shared = sharedTestDb();
+
 const SECRET = "test_events_unit";
 const PAID_AT = new Date("2026-12-18T15:10:00.000Z");
 
-let pg: PGlite;
+let sql: TestSql;
 let db: Db;
 /** Wompi simulado: lo que responde la API por id de transacción. */
 let wompi: Map<string, WompiTransaction>;
@@ -82,15 +83,15 @@ function wompiSays(tx: WompiTransaction) {
 
 const send = (body: string, header: string | null = null) => handleWompiWebhook(db, body, header, deps);
 
-const rows = async <T = Record<string, unknown>>(sql: string) => (await pg.query<T>(sql)).rows;
-const count = async (table: string) => (await rows<{ n: number }>(`select count(*)::int as n from ${table}`))[0]?.n;
+const rows = async <T = Record<string, unknown>>(statement: string) => (await sql.query<T>(statement)).rows;
+const count = async (table: string) => (await rows<{ n: number }>(`select count(*) as n from ${table}`))[0]?.n;
 const intentDeps = (reference: string) => ({ today: TODAY, now: NOW, newReference: () => reference });
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
+  await seedPaymentsFixture(sql);
   wompi = new Map();
   deps = {
     eventsSecret: SECRET,
@@ -200,7 +201,7 @@ describe("pago aprobado", () => {
     expect(lines[1]?.fee_id).toBe(NOV);
     expect(lines[1]?.interest).toBeGreaterThan(10_002);
     expect(lines[1]?.capital).toBeLessThan(21_780);
-    expect(await rows(`select sum(interest + capital)::int as total from payment_allocations`)).toEqual([{ total: 400_000 }]);
+    expect(await rows(`select cast(sum(interest + capital) as signed) as total from payment_allocations`)).toEqual([{ total: 400_000 }]);
   });
 
   it("acepta el pago aunque el intento ya haya vencido", async () => {
@@ -221,7 +222,7 @@ describe("pago aprobado", () => {
   it("pago con excedente: el sobrante queda como saldo a favor, con alerta y bitácora, y se aplica a la próxima cuota", async () => {
     // Laura y luego Pedro (el lote cambió de residente) pagan el total; el segundo pago sobra completo.
     await createPaymentIntent(db, residentSession(), { mode: "total" }, intentDeps("KP-1"));
-    await handOverL1ToPedro(pg);
+    await handOverL1ToPedro(sql);
     await createPaymentIntent(db, pedroSession(), { mode: "total" }, intentDeps("KP-2"));
     expect(await send(wompiSays(transaction({ id: "tx-1", reference: "KP-1", amountInCents: TOTAL * 100 })))).toBe(200);
     expect(await send(wompiSays(transaction({ id: "tx-2", reference: "KP-2", amountInCents: TOTAL * 100 })))).toBe(200);
@@ -230,14 +231,14 @@ describe("pago aprobado", () => {
     expect(await rows(`select kind, amount, reviewed_at from payment_alerts`)).toEqual([
       { kind: "credit", amount: TOTAL, reviewed_at: null },
     ]);
-    expect(await rows(`select count(*)::int as n from audit_log where action = 'lot_credit.created'`)).toEqual([{ n: 1 }]);
+    expect(await rows(`select count(*) as n from audit_log where action = 'lot_credit.created'`)).toEqual([{ n: 1 }]);
     expect(await rows(`select number from receipts order by number`)).toEqual([{ number: 1 }, { number: 2 }]);
     expect(await count("payment_allocations")).toBe(3); // el segundo pago no imputa a cuotas
     expect(await getResidentBalance(db, residentSession(), TODAY)).toMatchObject({ fees: [], total: 0, credit: TOTAL });
 
     // Llega la cuota de enero: el saldo a favor la cubre solo.
-    await pg.exec(`insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at)
-      values ('${P1}', '${L1}', '2027-01-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}', '2026-12-20T15:00:00Z')`);
+    await sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at)
+      values (uuid(), '${P1}', '${L1}', '2027-01-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}', '2026-12-20 15:00:00')`);
     expect(await getResidentBalance(db, residentSession(), "2026-12-21")).toMatchObject({
       fees: [],
       total: 0,
@@ -249,10 +250,10 @@ describe("pago aprobado", () => {
     await createPaymentIntent(db, residentSession(), { mode: "total" }, intentDeps("KP-1"));
     expect(await send(wompiSays(transaction({ id: "tx-1", reference: "KP-1", amountInCents: TOTAL * 100 })))).toBe(200);
     const fees = await rows<{ id: string; period: string }>(`
-      insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at)
-        values ('${P1}', '${L1}', '2027-01-01', 'ordinary', 300000, 'Acta 14', '${ADMIN}', '${NOW.toISOString()}'),
-               ('${P1}', '${L1}', '2027-02-01', 'ordinary', 300000, 'Acta 14', '${ADMIN}', '${NOW.toISOString()}')
-        returning id, period::text as period`);
+      insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at)
+        values (uuid(), '${P1}', '${L1}', '2027-01-01', 'ordinary', 300000, 'Acta 14', '${ADMIN}', '${NOW.toISOString().replace("T", " ").replace("Z", "")}'),
+               (uuid(), '${P1}', '${L1}', '2027-02-01', 'ordinary', 300000, 'Acta 14', '${ADMIN}', '${NOW.toISOString().replace("T", " ").replace("Z", "")}')
+        returning id, cast(period as char) as period`);
     const jan = fees.find((f) => f.period === "2027-01-01")!.id;
     const feb = fees.find((f) => f.period === "2027-02-01")!.id;
 
@@ -279,12 +280,12 @@ describe("pago aprobado", () => {
 
   it("parte del pago completa el saldo y el resto queda a favor", async () => {
     await createPaymentIntent(db, residentSession(), { mode: "partial", amount: 1_000_000 }, intentDeps("KP-1"));
-    await handOverL1ToPedro(pg);
+    await handOverL1ToPedro(sql);
     await createPaymentIntent(db, pedroSession(), { mode: "total" }, intentDeps("KP-2"));
     await send(wompiSays(transaction({ id: "tx-1", reference: "KP-1", amountInCents: 100_000_000 })));
     await send(wompiSays(transaction({ id: "tx-2", reference: "KP-2", amountInCents: TOTAL * 100 })));
     expect(await rows(`select amount from lot_credits`)).toEqual([{ amount: 1_000_000 }]);
-    expect(await rows(`select sum(interest + capital)::int as total from payment_allocations`)).toEqual([{ total: TOTAL }]);
+    expect(await rows(`select cast(sum(interest + capital) as signed) as total from payment_allocations`)).toEqual([{ total: TOTAL }]);
   });
 });
 
@@ -384,7 +385,7 @@ describe("rechazado, pendiente y fallas", () => {
       { status, provider_transaction_id: "tx-1" },
     ]);
     expect(await count("payments")).toBe(0);
-    expect(await rows(`select count(*)::int as n from audit_log where action = 'payment_intent.closed'`)).toEqual([{ n: 1 }]);
+    expect(await rows(`select count(*) as n from audit_log where action = 'payment_intent.closed'`)).toEqual([{ n: 1 }]);
     const next = await createPaymentIntent(db, residentSession(), { mode: "total" }, intentDeps("KP-2"));
     expect(next).toMatchObject({ reference: "KP-2", reused: false });
   });
@@ -400,7 +401,7 @@ describe("rechazado, pendiente y fallas", () => {
 
     // Llega el aprobado de la misma transacción: se aplica al intento original.
     expect(await send(wompiSays(transaction({ id: "tx-1", reference: "KP-1", amountInCents: TOTAL * 100 })))).toBe(200);
-    expect(await rows(`select intent_id is not null as ok from payments`)).toEqual([{ ok: true }]);
+    expect(await rows(`select intent_id is not null as ok from payments`)).toEqual([{ ok: 1 }]); // booleano de MariaDB: 1
   });
 
   it("si Wompi no responde, 503 para que reintente, sin escribir nada", async () => {
@@ -417,7 +418,7 @@ describe("rechazado, pendiente y fallas", () => {
   it("aprobado sin IBC del mes: 200, queda pendiente de aplicar con el motivo y una sola alerta", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const intent = await createPaymentIntent(db, residentSession(), { mode: "total" }, intentDeps("KP-1"));
-    await pg.exec(`delete from ibc_rates where month = '2026-11-01'`);
+    await sql.exec(`delete from ibc_rates where month = '2026-11-01'`);
     const body = wompiSays(transaction({ id: "tx-1", reference: "KP-1", amountInCents: TOTAL * 100 }));
     expect(await send(body)).toBe(200);
     expect(await send(body)).toBe(200);

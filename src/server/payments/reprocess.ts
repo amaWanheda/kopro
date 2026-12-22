@@ -12,6 +12,7 @@ import type { ProjectSession } from "../auth/staff-session";
 import type { Db } from "../auth/types";
 import { safeErrorDetail, UserError } from "../errors";
 import { assertRole } from "../session";
+import { inTransaction } from "../transaction";
 
 import { closeIntent, planApprovedPayment, writeApprovedPayment } from "./webhook";
 import type { WompiTransaction } from "./wompi/client";
@@ -57,7 +58,7 @@ export async function reprocessUnappliedPayment(
   const intentId = alert.intentId;
 
   if (await paymentExists(db, session.projectId, transactionId)) {
-    await db.transaction((tx) => closeAlert(tx, session, alert.id, { result: "already_applied" }));
+    await inTransaction(db, (tx) => closeAlert(tx, session, alert.id, { result: "already_applied" }));
     return { status: "already_applied" };
   }
 
@@ -71,7 +72,8 @@ export async function reprocessUnappliedPayment(
   if (!transaction) throw new UserError("Wompi no encuentra esta transacción. Revísala con Wompi.");
   const confirmed = transaction;
 
-  return db.transaction(async (tx): Promise<ReprocessResult> => {
+  // Repetible ante un deadlock: la consulta a Wompi queda fuera de la transacción.
+  return inTransaction(db, async (tx): Promise<ReprocessResult> => {
     const [intent] = await tx
       .select()
       .from(paymentIntents)

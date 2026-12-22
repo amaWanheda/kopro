@@ -22,6 +22,9 @@ import {
   type FineInput,
 } from "@/lib/validation/fees";
 
+import { toSafeInteger } from "./db-values";
+import { insertFeesSkippingExistingOrdinary } from "./fee-insert";
+import { naturalOrder } from "./lots";
 import { applyManualAdjustment, planFeeAdjustment } from "./adjustments";
 
 import { type AuditEntry, recordAudit } from "./audit";
@@ -30,6 +33,7 @@ import type { Db } from "./auth/types";
 import { uniqueViolation, UserError } from "./errors";
 import { feeDates } from "./payments/late-interest";
 import { assertRole } from "./session";
+import { inTransaction } from "./transaction";
 
 /**
  * Generación de cuotas desde el panel. El proyecto sale
@@ -94,7 +98,8 @@ async function lotsWithResident(db: Db, projectId: string, lock: boolean): Promi
     .where(and(eq(lotResidents.projectId, projectId), isNull(residents.deletedAt)))
     .orderBy(asc(lotResidents.lotId));
   // Bloquea la asignación y la baja mientras se generan: la lista no cambia a mitad.
-  const rows = lock ? await query.for("share", { of: [lotResidents, residents] }) : await query;
+  // `for update`: MariaDB no admite `for share` (ni `of`); bloquea las filas leídas de las dos tablas.
+  const rows = lock ? await query.for("update") : await query;
   return rows.map((r) => r.id);
 }
 
@@ -214,7 +219,7 @@ export async function generateFees(
   const { expectedNewFees, ...data } = input;
   const generationId = randomUUID();
 
-  return db.transaction(async (tx) => {
+  return inTransaction(db, async (tx) => {
     // Una generación a la vez por proyecto: la vista previa y lo generado coinciden.
     const [project] = await tx
       .select({ id: projects.id })
@@ -253,7 +258,9 @@ export async function generateFees(
 
     const created: { id: string; lotId: string; period: string }[] = [];
     for (const part of chunks(plan.targets)) {
+      // Ids generados aquí: MariaDB no tiene `returning` en Drizzle.
       const values = part.map(({ lotId, period }) => ({
+        id: randomUUID(),
         projectId: session.projectId,
         lotId,
         period,
@@ -262,19 +269,13 @@ export async function generateFees(
         assemblyReference: data.assemblyReference,
         createdBy: session.authUserId,
       }));
-      const insert = tx.insert(fees).values(values);
-      const returning = { id: fees.id, lotId: fees.lotId, period: fees.period };
-      const rows =
-        data.kind === "ordinary"
-          ? // Respaldo del índice único: una cuota existente no se toca ni se duplica.
-            await insert
-              .onConflictDoNothing({
-                target: [fees.projectId, fees.lotId, fees.period],
-                where: sql`kind = 'ordinary'`,
-              })
-              .returning(returning)
-          : await insert.returning(returning);
-      created.push(...rows);
+      if (data.kind === "ordinary") {
+        // Respaldo del índice único: una cuota existente no se toca ni se duplica.
+        created.push(...(await insertFeesSkippingExistingOrdinary(tx, values)));
+      } else {
+        await tx.insert(fees).values(values);
+        created.push(...values);
+      }
     }
 
     const details = {
@@ -336,7 +337,7 @@ export async function listFeeGenerationOptions(db: Db, session: ProjectSession):
  */
 export async function recordFine(db: Db, session: ProjectSession, input: FineInput): Promise<{ id: string }> {
   assertCanGenerate(session);
-  return db.transaction(async (tx) => {
+  return inTransaction(db, async (tx) => {
     const [lot] = await tx
       .select({ id: lots.id, status: lots.status })
       .from(lots)
@@ -347,25 +348,25 @@ export async function recordFine(db: Db, session: ProjectSession, input: FineInp
           eq(lots.lotNumber, input.lotNumber),
         ),
       )
-      .for("share");
+      // MariaDB no admite `for share`: el lote no cambia de estado mientras se registra la multa.
+      .for("update");
     if (!lot) throw new UserError("Ese lote no existe en este proyecto.", "lotNumber");
     if (lot.status !== "sold") {
       throw new UserError("Ese lote está disponible (sin vender): solo los lotes vendidos reciben multas.", "lotNumber");
     }
-    const [fine] = await tx
-      .insert(fees)
-      .values({
-        projectId: session.projectId,
-        lotId: lot.id,
-        period: input.period,
-        kind: "fine",
-        amount: input.amount,
-        assemblyReference: input.reference,
-        reason: input.reason,
-        createdBy: session.authUserId,
-      })
-      .returning({ id: fees.id });
-    if (!fine) throw new Error("No se creó la multa.");
+    // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
+    const fine = { id: randomUUID() };
+    await tx.insert(fees).values({
+      id: fine.id,
+      projectId: session.projectId,
+      lotId: lot.id,
+      period: input.period,
+      kind: "fine",
+      amount: input.amount,
+      assemblyReference: input.reference,
+      reason: input.reason,
+      createdBy: session.authUserId,
+    });
     await recordAudit(tx, session, {
       projectId: session.projectId,
       action: "fee.created",
@@ -418,8 +419,8 @@ export type FeeGroupItem = {
   reason: string | null;
 };
 
-/** Valor de una cuota más sus ajustes manuales. */
-const adjustedAmount = sql<number>`(${fees.amount} + coalesce((select sum(${adjustments.amount}) from ${adjustments}
+/** Valor de una cuota más sus ajustes manuales (`sum` de bigint es decimal: se lee con `toSafeInteger`). */
+const adjustedAmount = sql`(${fees.amount} + coalesce((select sum(${adjustments.amount}) from ${adjustments}
   where ${adjustments.projectId} = ${fees.projectId} and ${adjustments.feeId} = ${fees.id}), 0))`;
 
 function whereFees(projectId: string, filters: FeeFilters): SQL | undefined {
@@ -469,12 +470,12 @@ export async function listFeeGroups(
     .select({
       period: fees.period,
       kind: fees.kind,
-      key: groupAmount.mapWith(Number),
+      key: groupAmount.mapWith(toSafeInteger),
       // Ordinaria: el valor vigente del mes (su definición).
       amount: sql<number>`case when ${fees.kind} = 'ordinary' then max(${feeMonths.amount})
-        else max(${fees.amount}) end`.mapWith(Number),
+        else max(${fees.amount}) end`.mapWith(toSafeInteger),
       lots: count(),
-      totalAmount: sql<number>`sum(${adjustedAmount})::bigint`.mapWith(Number),
+      totalAmount: sql`sum(${adjustedAmount})`.mapWith(toSafeInteger),
     })
     .from(fees)
     .leftJoin(feeMonths, and(eq(feeMonths.projectId, fees.projectId), eq(feeMonths.period, fees.ordinaryPeriod)))
@@ -506,7 +507,7 @@ export async function listFeeGroupItems(db: Db, session: ProjectSession, group: 
       blockNumber: lots.blockNumber,
       lotNumber: lots.lotNumber,
       amount: fees.amount,
-      adjustedAmount: sql<number>`${adjustedAmount}::bigint`.mapWith(Number),
+      adjustedAmount: sql`${adjustedAmount}`.mapWith(toSafeInteger),
       assemblyReference: fees.assemblyReference,
       reason: fees.reason,
     })
@@ -523,10 +524,7 @@ export async function listFeeGroupItems(db: Db, session: ProjectSession, group: 
     )
     .orderBy(
       // Orden natural de manzana y lote: 2 antes que 10.
-      sql`substring(${lots.blockNumber} from '^[0-9]+')::int nulls last`,
-      lots.blockNumber,
-      sql`substring(${lots.lotNumber} from '^[0-9]+')::int nulls last`,
-      lots.lotNumber,
+      ...naturalOrder,
       desc(fees.createdAt),
       fees.id,
     )
@@ -594,7 +592,7 @@ async function planMonthEdit(db: Db, session: ProjectSession, input: FeeMonthEdi
     .select({
       feeId: fees.id,
       lotId: fees.lotId,
-      derived: sql<number>`(${fees.amount} + (${monthAdjustments}))::bigint`.mapWith(Number),
+      derived: sql`(${fees.amount} + (${monthAdjustments}))`.mapWith(toSafeInteger),
     })
     .from(fees)
     .where(and(eq(fees.projectId, session.projectId), eq(fees.kind, "ordinary"), eq(fees.period, input.period)))
@@ -667,9 +665,31 @@ export async function editFeeMonth(
   const today = toBogotaDay(now);
   const { expectedLots, ...data } = input;
 
-  return db.transaction(async (tx) => {
+  return inTransaction(db, async (tx) => {
     // A la par de la generación y de la asignación de lotes (que también bloquean el proyecto).
     await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, session.projectId)).for("update");
+    // Antes de leer cuotas y pagos, los lotes del mes, en orden: en REPEATABLE READ la
+    // instantánea se fija en la primera lectura sin bloqueo, y debe incluir los pagos que
+    // terminaron mientras se esperaba el bloqueo (un pago bloquea el mismo lote).
+    await tx
+      .select({ id: lots.id })
+      .from(lots)
+      .where(
+        and(
+          eq(lots.projectId, session.projectId),
+          inArray(
+            lots.id,
+            tx
+              .select({ lotId: fees.lotId })
+              .from(fees)
+              .where(
+                and(eq(fees.projectId, session.projectId), eq(fees.kind, "ordinary"), eq(fees.period, data.period)),
+              ),
+          ),
+        ),
+      )
+      .orderBy(asc(lots.id))
+      .for("update");
     const { month, items } = await planMonthEdit(tx, session, data, today, true);
     if (items.length !== expectedLots) {
       throw new UserError("Los lotes del mes cambiaron desde la vista previa. Revisa el cambio de nuevo.");

@@ -19,8 +19,10 @@ import { toBogotaDay, todayInBogota } from "@/lib/dates";
 import type { ResidentSession } from "../auth/resident-session";
 import { recordSystemAudit } from "../audit";
 import type { Db } from "../auth/types";
-import { safeErrorDetail, UserError } from "../errors";
+import { toSafeInteger } from "../db-values";
+import { safeErrorDetail, uniqueViolation, UserError } from "../errors";
 import { assertRole } from "../session";
+import { inTransaction } from "../transaction";
 
 import {
   BALANCE_UNAVAILABLE,
@@ -80,7 +82,8 @@ export async function loadLotLedger(db: Db, scope: Scope): Promise<FeeLedger[]> 
         amount: fees.amount,
         reason: fees.reason,
         assignedOn: fees.assignedOn,
-        adjustments: sql<number>`(${adjusted})::bigint`.mapWith(Number),
+        // `sum` de bigint llega como decimal (texto): entero exacto, sin pasar por float.
+        adjustments: sql`(${adjusted})`.mapWith(toSafeInteger),
         createdAt: fees.createdAt,
       })
       .from(fees)
@@ -266,13 +269,17 @@ export async function computeLotBalance(db: Db, scope: Scope, asOf: string): Pro
  */
 export async function alertMissingParameter(db: Db, scope: Scope, reason: string): Promise<void> {
   try {
-    await db.transaction(async (tx) => {
-      const [alert] = await tx
-        .insert(paymentAlerts)
-        .values({ ...scope, kind: "missing_parameter", reason, dedupeKey: `${scope.projectId}:${reason}` })
-        .onConflictDoNothing()
-        .returning({ id: paymentAlerts.id });
-      if (!alert) return;
+    await inTransaction(db, async (tx) => {
+      const alert = { id: crypto.randomUUID() };
+      try {
+        await tx
+          .insert(paymentAlerts)
+          .values({ ...alert, ...scope, kind: "missing_parameter", reason, dedupeKey: `${scope.projectId}:${reason}` });
+      } catch (error) {
+        // Ya hay una abierta con ese motivo: no se repite. Cualquier otro error sí se registra.
+        if (uniqueViolation(error) === "payment_alerts_open_dedupe_unique") return;
+        throw error;
+      }
       await recordSystemAudit(tx, {
         projectId: scope.projectId,
         action: "payment_alert.missing_parameter",

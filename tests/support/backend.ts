@@ -1,18 +1,20 @@
-import type { PGlite } from "@electric-sql/pglite";
-import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
-import postgres from "postgres";
+
+import { hashPassword } from "better-auth/crypto";
 
 import { documentLast4, hashDocument } from "@/server/auth/crypto";
-import { createTestDb } from "@/test/pglite";
+import { createTestDb, type TestSql } from "@/test/mariadb-db";
 
-import { AUTH_PORT, DB_PORT, E2E_ENV } from "./env";
+import { BACKEND_PORT, E2E_DB_SUFFIX, E2E_ENV, E2E_MAIL_DIR } from "./env";
 
 /**
- * Backend de las pruebas e2e: Postgres en memoria con las migraciones reales y
- * un Supabase Auth simulado, solo con los endpoints que usan el panel y el portal.
- * `POST /seed` crea un proyecto con un usuario para que cada prueba tenga el suyo;
+ * Backend de las pruebas e2e: una base MariaDB propia (`kopro_test_e2e`, la misma
+ * que usa la app por `E2E_ENV.DATABASE_URL`) recreada con las migraciones reales.
+ * Los dos ingresos (residentes y administración) son los de verdad, sobre la misma base.
+ * `POST /seed` crea un proyecto con un usuario del panel (en `users`, `accounts` y
+ * `staff_members`, como `pnpm admin:create`) para que cada prueba tenga el suyo;
  * con `cedula`, en vez del usuario crea un residente en la manzana 4, lote 12, con
  * sus `fees`. `lateRatePct` y `minPartialPayment`, los parámetros de cobro del proyecto, e
  * `ibc` registra el IBC de esos meses si aún no existe (la tabla es nacional).
@@ -25,12 +27,12 @@ import { AUTH_PORT, DB_PORT, E2E_ENV } from "./env";
  * (manzana, lote y estado) antes del usuario; con `resident`, cada uno con un
  * residente asignado (solo esos reciben las cuotas generadas).
  */
-type User = { id: string; email: string; password: string; app_metadata: Record<string, unknown> };
-type Body = Partial<Omit<User, "id">> & {
+type Body = {
   project?: string;
   role?: string;
+  email?: string;
+  password?: string;
   cedula?: string;
-  token_hash?: string;
   fees?: { period: string; amount: number; kind?: "ordinary" | "extraordinary" | "fine" }[];
   lateRatePct?: string;
   minPartialPayment?: number;
@@ -46,81 +48,63 @@ type Body = Partial<Omit<User, "id">> & {
   status?: string;
 };
 
-// Por el mismo socket que la aplicación, para respetar sus turnos.
-const sql = postgres(E2E_ENV.DATABASE_URL);
-const users = new Map<string, User>();
+let db: TestSql | undefined;
+/** Consulta con parámetros `?` contra la base de las e2e. */
+async function sql<T = Record<string, unknown>>(statement: string, params: unknown[] = []): Promise<T[]> {
+  if (!db) throw new Error("La base de las e2e aún no existe.");
+  return (await db.query<T>(statement, params)).rows;
+}
 const wompiTransactions = new Map<string, object>();
-
-const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
-const publicUser = ({ id, email, app_metadata }: User) => ({
-  id,
-  email,
-  app_metadata,
-  user_metadata: {},
-  aud: "authenticated",
-  created_at: new Date(0).toISOString(),
-});
-
-function session(user: User) {
-  const payload = [
-    encode({ alg: "HS256", typ: "JWT" }),
-    encode({
-      sub: user.id,
-      app_metadata: user.app_metadata,
-      role: "authenticated",
-      aud: "authenticated",
-      exp: Math.floor(Date.now() / 1000) + 3600,
-    }),
-  ].join(".");
-  const signature = createHmac("sha256", "e2e").update(payload).digest("base64url");
-  return {
-    access_token: `${payload}.${signature}`,
-    refresh_token: randomUUID(),
-    token_type: "bearer",
-    expires_in: 3600,
-    user: publicUser(user),
-  };
-}
-
-function bearer(header: string | undefined): User | undefined {
-  const claims = header?.split(".")[1];
-  if (!claims) return undefined;
-  const { sub } = JSON.parse(Buffer.from(claims, "base64url").toString()) as { sub?: string };
-  return sub ? users.get(sub) : undefined;
-}
-
-async function createUser(body: Body): Promise<User | null> {
-  const { email = "", password = "", app_metadata = {} } = body;
-  if ([...users.values()].some((u) => u.email === email)) return null;
-  const user = { id: randomUUID(), email, password, app_metadata };
-  users.set(user.id, user);
-  await sql`insert into auth.users (id, email, raw_app_meta_data)
-    values (${user.id}, ${email}, ${JSON.stringify(app_metadata)}::text::jsonb)`;
-  return user;
-}
 
 async function seedResident(projectId: string, cedula: string, fees: Body["fees"] = []): Promise<void> {
   const [lotId, residentId] = [randomUUID(), randomUUID()];
   const hash = hashDocument(E2E_ENV.DOCUMENT_HMAC_SECRET, cedula);
-  await sql`insert into lots (id, project_id, block_number, lot_number, area_m2, location, status)
-    values (${lotId}, ${projectId}, '4', '12', 100, 'middle', 'sold')`;
-  await sql`insert into residents (id, project_id, full_name, document_hash, document_last4)
-    values (${residentId}, ${projectId}, 'Laura Gómez', ${hash}, ${documentLast4(cedula)})`;
-  await sql`insert into lot_residents (project_id, lot_id, resident_id, relation)
-    values (${projectId}, ${lotId}, ${residentId}, 'owner')`;
+  await sql(
+    `insert into lots (id, project_id, block_number, lot_number, area_m2, location, status)
+     values (?, ?, '4', '12', 100, 'middle', 'sold')`,
+    [lotId, projectId],
+  );
+  await sql(
+    `insert into residents (id, project_id, full_name, document_hash, document_last4)
+     values (?, ?, 'Laura Gómez', ?, ?)`,
+    [residentId, projectId, hash, documentLast4(cedula)],
+  );
+  await sql(
+    `insert into lot_residents (project_id, lot_id, resident_id, relation) values (?, ?, ?, 'owner')`,
+    [projectId, lotId, residentId],
+  );
   if (fees.length === 0) return;
   const adminId = await seedAdmin();
   for (const fee of fees) {
     const reason = fee.kind === "fine" ? "Multa de prueba" : null;
-    await sql`insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, reason, created_by)
-      values (${projectId}, ${lotId}, ${fee.period}, ${fee.kind ?? "ordinary"}, ${fee.amount}, 'Acta 1', ${reason}, ${adminId})`;
+    await sql(
+      `insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, reason, created_by)
+       values (?, ?, ?, ?, ?, ?, 'Acta 1', ?, ?)`,
+      [randomUUID(), projectId, lotId, fee.period, fee.kind ?? "ordinary", fee.amount, reason, adminId],
+    );
   }
 }
 
+/** Autor de los registros sembrados: un usuario de `users` (sin contraseña ni rol, no puede ingresar). */
+const SEED_AUTHOR = "e2e00000-0000-4000-8000-000000000001";
 async function seedAdmin(): Promise<string> {
-  const adminId = randomUUID();
-  await sql`insert into auth.users (id) values (${adminId})`;
-  return adminId;
+  await sql(`insert ignore into users (id, name, email) values (?, 'Autor de las e2e', 'autor@e2e.test')`, [SEED_AUTHOR]);
+  return SEED_AUTHOR;
+}
+
+/** Usuario activo de la administración con contraseña, como lo deja `pnpm admin:create`. */
+async function seedStaff(email: string, password: string, role: string, projectId: string | null): Promise<void> {
+  const id = randomUUID();
+  await sql(`insert into users (id, name, email, email_verified) values (?, 'Ana', ?, true)`, [id, email.toLowerCase()]);
+  await sql(
+    `insert into accounts (id, account_id, provider_id, user_id, password) values (?, ?, 'credential', ?, ?)`,
+    [randomUUID(), id, id, await hashPassword(password)],
+  );
+  await sql(`insert into staff_members (user_id, role, project_id, status) values (?, ?, ?, 'active')`, [
+    id,
+    role,
+    role === "superadmin" ? null : projectId,
+  ]);
 }
 
 async function seed(body: Body): Promise<void> {
@@ -128,35 +112,52 @@ async function seed(body: Body): Promise<void> {
   if (body.ibc) {
     const adminId = await seedAdmin();
     for (const [month, rate] of Object.entries(body.ibc)) {
-      await sql`insert into ibc_rates (month, rate_pct, recorded_by) values (${month}, ${rate}, ${adminId})
-        on conflict (month) do nothing`;
+      await sql(
+        `insert into ibc_rates (month, rate_pct, recorded_by) values (?, ?, ?)
+         on duplicate key update month = month`,
+        [month, rate, adminId],
+      );
     }
   }
   let projectId: string | null = null;
   if (body.joinProject) {
-    const [existing] = await sql`select id from projects where name = ${body.joinProject}`;
-    projectId = (existing?.id as string | undefined) ?? null;
+    const [existing] = await sql<{ id: string }>(`select id from projects where name = ?`, [body.joinProject]);
+    projectId = existing?.id ?? null;
   } else if (project) {
     projectId = randomUUID();
     const nit = String(Math.floor(Math.random() * 1e14) + 1e14);
-    await sql`insert into projects (id, name, nit, late_interest_rate_pct, min_partial_payment)
-      values (${projectId}, ${project}, ${nit}, ${body.lateRatePct ?? null}, ${body.minPartialPayment ?? null})`;
+    await sql(
+      `insert into projects (id, name, nit, late_interest_rate_pct, min_partial_payment) values (?, ?, ?, ?, ?)`,
+      [projectId, project, nit, body.lateRatePct ?? null, body.minPartialPayment ?? null],
+    );
   }
   if (projectId && cedula) return seedResident(projectId, cedula, fees);
   for (const lot of projectId ? (body.lots ?? []) : []) {
     const lotId = randomUUID();
-    await sql`insert into lots (id, project_id, block_number, lot_number, area_m2, location, status)
-      values (${lotId}, ${projectId}, ${lot.block}, ${lot.lot}, 100, 'middle', ${lot.status})`;
+    await sql(
+      `insert into lots (id, project_id, block_number, lot_number, area_m2, location, status)
+       values (?, ?, ?, ?, 100, 'middle', ?)`,
+      [lotId, projectId, lot.block, lot.lot, lot.status],
+    );
     if (!lot.resident) continue;
     const residentId = randomUUID();
     const cedulaOfLot = String(Math.floor(Math.random() * 9e9) + 1e9);
-    await sql`insert into residents (id, project_id, full_name, document_hash, document_last4)
-      values (${residentId}, ${projectId}, ${`Residente ${lot.block}-${lot.lot}`},
-        ${hashDocument(E2E_ENV.DOCUMENT_HMAC_SECRET, cedulaOfLot)}, ${documentLast4(cedulaOfLot)})`;
-    await sql`insert into lot_residents (project_id, lot_id, resident_id, relation)
-      values (${projectId}, ${lotId}, ${residentId}, 'owner')`;
+    await sql(
+      `insert into residents (id, project_id, full_name, document_hash, document_last4) values (?, ?, ?, ?, ?)`,
+      [
+        residentId,
+        projectId,
+        `Residente ${lot.block}-${lot.lot}`,
+        hashDocument(E2E_ENV.DOCUMENT_HMAC_SECRET, cedulaOfLot),
+        documentLast4(cedulaOfLot),
+      ],
+    );
+    await sql(
+      `insert into lot_residents (project_id, lot_id, resident_id, relation) values (?, ?, ?, 'owner')`,
+      [projectId, lotId, residentId],
+    );
   }
-  await createUser({ email, password, app_metadata: { role, project_id: projectId, name: "Ana" } });
+  if (email && password && role) await seedStaff(email, password, role, projectId);
 }
 
 function wompi(method: string, path: string, body: Body, auth?: string): [number, object] | null {
@@ -184,14 +185,30 @@ function wompi(method: string, path: string, body: Body, auth?: string): [number
 }
 
 async function inspectPayments(projectId: string): Promise<object> {
-  const intents = await sql`select reference, amount::int, status from payment_intents where project_id = ${projectId}`;
-  const planned = await sql`select f.period::text as period, a.interest::int, a.capital::int
-    from payment_intent_allocations a join fees f on f.id = a.fee_id
-    where a.project_id = ${projectId} order by f.period`;
-  const [paid] = await sql`select count(*)::int as n from payments where project_id = ${projectId}`;
-  const credits = await sql`select amount::int from lot_credits where project_id = ${projectId}`;
-  const receipts = await sql`select number from receipts where project_id = ${projectId} order by number`;
-  return { intents, planned, payments: paid?.n, credits: credits.map((c) => c.amount), receipts: receipts.map((r) => r.number) };
+  const intents = await sql<{ reference: string; amount: number; status: string }>(
+    `select reference, amount, status from payment_intents where project_id = ?`,
+    [projectId],
+  );
+  const planned = await sql<{ period: string; interest: number; capital: number }>(
+    `select date_format(f.period, '%Y-%m-%d') as period, a.interest, a.capital
+     from payment_intent_allocations a join fees f on f.id = a.fee_id
+     where a.project_id = ? order by f.period, f.kind <> 'ordinary', f.kind`,
+    [projectId],
+  );
+  const [paid] = await sql<{ n: number }>(`select count(*) as n from payments where project_id = ?`, [projectId]);
+  const credits = await sql<{ amount: number }>(`select amount from lot_credits where project_id = ?`, [projectId]);
+  const receipts = await sql<{ number: number }>(
+    `select number from receipts where project_id = ? order by number`,
+    [projectId],
+  );
+  // Enteros como números, igual que los devolvía `::int` en Postgres.
+  return {
+    intents: intents.map((i) => ({ ...i, amount: Number(i.amount) })),
+    planned: planned.map((p) => ({ period: p.period, interest: Number(p.interest), capital: Number(p.capital) })),
+    payments: Number(paid?.n),
+    credits: credits.map((c) => Number(c.amount)),
+    receipts: receipts.map((r) => Number(r.number)),
+  };
 }
 
 async function handle(
@@ -205,68 +222,21 @@ async function handle(
   const fromWompi = wompi(method, path, body, auth);
   if (fromWompi) return fromWompi;
   if (path === "/inspect/payments") {
-    const [project] = await sql`select id from projects where name = ${query?.get("project") ?? ""}`;
-    return project ? [200, await inspectPayments(project.id as string)] : [404, {}];
+    const [project] = await sql<{ id: string }>(`select id from projects where name = ?`, [query?.get("project") ?? ""]);
+    return project ? [200, await inspectPayments(project.id)] : [404, {}];
   }
   if (path === "/seed") {
     await seed(body);
     return [200, {}];
   }
-  if (path === "/auth/v1/token") {
-    const user = [...users.values()].find(
-      (u) => u.email === body.email && u.password === body.password,
-    );
-    return user ? [200, session(user)] : [400, { error_code: "invalid_credentials", msg: "x" }];
-  }
-  if (path === "/auth/v1/user") {
-    const user = bearer(auth);
-    return user ? [200, publicUser(user)] : [401, { error_code: "bad_jwt", msg: "x" }];
-  }
-  if (path === "/auth/v1/admin/generate_link") {
-    const user = (await createUser(body)) ?? [...users.values()].find((u) => u.email === body.email);
-    // El token de un solo uso es el id del usuario: basta para las pruebas.
-    return user ? [200, { ...publicUser(user), hashed_token: user.id }] : [404, {}];
-  }
-  if (path === "/auth/v1/verify") {
-    const user = users.get(body.token_hash ?? "");
-    return user ? [200, session(user)] : [403, { error_code: "otp_expired", msg: "x" }];
-  }
-  if (path === "/auth/v1/logout") return [200, {}];
-  if (path === "/auth/v1/admin/users" && method === "POST") {
-    const user = await createUser(body);
-    return user ? [200, publicUser(user)] : [422, { error_code: "email_exists", msg: "x" }];
-  }
-  const user = users.get(path.replace("/auth/v1/admin/users/", ""));
-  if (user && method === "PUT") {
-    Object.assign(user.app_metadata, body.app_metadata);
-    await sql`update auth.users set raw_app_meta_data = ${JSON.stringify(user.app_metadata)}::text::jsonb
-      where id = ${user.id}`;
-    return [200, publicUser(user)];
-  }
   return [404, { error_code: "not_found", msg: "x" }];
 }
 
-/**
- * El servidor de socket turna las conexiones mensaje a mensaje, y así una puede
- * pisar la consulta a medio enviar de otra. Mientras falte el `Sync` de una
- * consulta se le dice que hay una transacción, y entonces no cambia de conexión.
- */
-function keepQueriesWhole(pg: PGlite): void {
-  const isInTransaction = pg.isInTransaction.bind(pg);
-  const execProtocolRawStream = pg.execProtocolRawStream.bind(pg);
-  const partial = new Set([..."PBDECH"].map((c) => c.charCodeAt(0)));
-  let halfSent = false;
-  pg.isInTransaction = () => halfSent || isInTransaction();
-  pg.execProtocolRawStream = async (message, options) => {
-    halfSent = partial.has(message[0] ?? 0);
-    return execProtocolRawStream(message, options);
-  };
-}
-
 async function main() {
-  const { pg } = await createTestDb();
-  keepQueriesWhole(pg);
-  await new PGLiteSocketServer({ db: pg, port: DB_PORT, host: "127.0.0.1", maxConnections: 10 }).start();
+  // La base queda al terminar (no hay `afterAll` aquí); la próxima corrida la recrea.
+  db = (await createTestDb({ suffix: E2E_DB_SUFFIX })).sql;
+  // Los correos de la corrida anterior sobran.
+  await rm(E2E_MAIL_DIR, { recursive: true, force: true });
 
   createServer(async (request, response) => {
     let text = "";
@@ -282,7 +252,7 @@ async function main() {
     }
     response.writeHead(result[0], { "content-type": "application/json" });
     response.end(JSON.stringify(result[1]));
-  }).listen(AUTH_PORT, "127.0.0.1");
+  }).listen(BACKEND_PORT, "127.0.0.1");
 }
 
 main().catch((error: unknown) => {

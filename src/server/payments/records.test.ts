@@ -1,10 +1,9 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import readXlsxFile from "read-excel-file/node";
 
 import { paymentFiltersSchema } from "@/lib/validation/payment-filters";
 import { ADMIN, L1, L2, L3, NOW, P1, P2, handOverL1ToPedro, pedroSession, residentSession, seedPaymentsFixture, TODAY, TOTAL } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
 
 import type { ProjectSession } from "../auth/staff-session";
@@ -25,7 +24,9 @@ import {
 import { handleWompiWebhook } from "./webhook";
 import type { WompiTransaction } from "./wompi/client";
 
-let pg: PGlite;
+const shared = sharedTestDb();
+
+let sql: TestSql;
 let db: Db;
 let wompi: Map<string, WompiTransaction>;
 
@@ -38,7 +39,7 @@ const staff = (role: ProjectSession["role"] = "admin", over: Partial<ProjectSess
   ...over,
 });
 const filters = (input: Record<string, string> = {}) => paymentFiltersSchema.parse(input);
-const rows = async <T = Record<string, unknown>>(sql: string) => (await pg.query<T>(sql)).rows;
+const rows = async <T = Record<string, unknown>>(statement: string) => (await sql.query<T>(statement)).rows;
 
 async function wompiSays(tx: WompiTransaction) {
   wompi.set(tx.id, tx);
@@ -68,7 +69,7 @@ async function seedRecords() {
   await createPaymentIntent(db, residentSession(), { mode: "partial", amount: 1_000_000 }, deps("KP-1"));
   await createPaymentIntent(db, residentSession(), { mode: "total" }, deps("KP-3"));
   // El lote pasa a Pedro (un solo residente por lote); los intentos de Laura siguen vivos.
-  await handOverL1ToPedro(pg);
+  await handOverL1ToPedro(sql);
   await createPaymentIntent(db, pedroSession(), { mode: "total" }, deps("KP-2"));
   await createPaymentIntent(db, pedroSession(), { mode: "partial", amount: 60_000 }, deps("KP-4"));
 
@@ -76,17 +77,17 @@ async function seedRecords() {
   await wompiSays(kp1);
   await wompiSays(wompiTransaction({ id: "tx-2", reference: "KP-2", amountInCents: TOTAL * 100 }));
   await wompiSays(wompiTransaction({ id: "tx-3", reference: "KP-3", amountInCents: TOTAL * 100, status: "declined" }));
-  await pg.exec(`insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by)
-    values ('${P1}', '${L1}', '2026-09-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}')`);
+  await sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
+    values (uuid(), '${P1}', '${L1}', '2026-09-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}')`);
   await wompiSays(wompiTransaction({ id: "tx-4", reference: "KP-4", amountInCents: 6_000_000 }));
   await wompiSays({ ...kp1, status: "voided" });
 }
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
+  await seedPaymentsFixture(sql);
   wompi = new Map();
   vi.restoreAllMocks();
 });
@@ -112,6 +113,8 @@ describe("consulta de pagos del panel", () => {
       reversalReason: "Anulación en Wompi de la transacción tx-1",
     });
     expect(byRef["KP-1"]?.capital + (byRef["KP-1"]?.interest ?? 0)).toBe(1_000_000);
+    // La fecha del pago no depende de la zona horaria del servidor (DATETIME en UTC).
+    expect(byRef["KP-1"]?.date).toEqual(LATE_17);
     expect(byRef["KP-1"]?.reversalId).toEqual(expect.any(String));
     expect(byRef["KP-2"]).toMatchObject({ status: "applied", amount: TOTAL, credit: credit?.amount, receiptNumber: 2, residentName: "Pedro Ruiz" });
     expect((credit?.amount ?? 0) > 0).toBe(true);
@@ -192,8 +195,8 @@ describe("exportación contable", () => {
   });
 
   it("archivo .xlsx: muestra el tipo de cada cargo, también las multas, después de la ordinaria del periodo", async () => {
-    await pg.exec(`insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, reason, created_by)
-      values ('${P1}', '${L1}', '2026-12-01', 'fine', 80000, 'Decisión del consejo 3', 'Ruido', '${ADMIN}')`);
+    await sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, reason, created_by)
+      values (uuid(), '${P1}', '${L1}', '2026-12-01', 'fine', 80000, 'Decisión del consejo 3', 'Ruido', '${ADMIN}')`);
     const deps = { today: TODAY, now: NOW, newReference: () => "KP-9" };
     await createPaymentIntent(db, residentSession(), { mode: "total" }, deps);
     await wompiSays(wompiTransaction({ id: "tx-9", reference: "KP-9", amountInCents: (TOTAL + 80_000) * 100 }));
@@ -235,6 +238,8 @@ describe("exportación contable", () => {
     // KP-1 (3 cuotas), KP-2 (cuotas que cubrió + saldo a favor), KP-3 y KP-4 (una línea sin imputación).
     const kp1 = lines.filter((l) => l[4] === "KP-1");
     expect(kp1).toHaveLength(3);
+    // Hora de Bogotá (11:30 p. m. del 17/12), sea cual sea la zona horaria del servidor.
+    expect(kp1.every((l) => l[0] instanceof Date && l[0].toISOString() === "2026-12-17T23:30:00.000Z")).toBe(true);
     expect(kp1.every((l) => l[7] === "Anulado")).toBe(true);
     expect(kp1.reduce((s, l) => s + Number(l[12]), 0)).toBe(1_000_000);
     const kp2 = lines.filter((l) => l[4] === "KP-2");

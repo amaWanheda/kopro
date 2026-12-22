@@ -1,116 +1,136 @@
+import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { signActivity, STAFF_ACTIVITY_COOKIE } from "@/server/auth/staff-activity";
+import { sessions } from "@/db/schema";
+import { RESIDENT_SESSION_COOKIE } from "@/server/auth/cookie-options";
+import { sharedTestDb, type TestDb } from "@/test/mariadb";
+import { seedStaffUser, sessionCookie, testAuth } from "@/test/staff-auth";
 
-import { proxy } from "./proxy";
+const state = vi.hoisted(() => ({ db: null as unknown }));
 
-const state = vi.hoisted(() => ({ metadata: null as unknown, signOuts: [] as string[] }));
-const USER = "90000000-0000-4000-8000-000000000001";
+vi.mock("@/db/client", () => ({ getDb: () => state.db }));
 
-vi.mock("@supabase/ssr", () => ({
-  createServerClient: () => ({
-    auth: {
-      getClaims: async () => ({
-        data: state.metadata ? { claims: { sub: USER, app_metadata: state.metadata } } : null,
-        error: null,
-      }),
-      signOut: async ({ scope }: { scope: string }) => {
-        state.signOuts.push(scope);
-        return { error: null };
-      },
-    },
-  }),
-}));
-
+const shared = sharedTestDb();
 const P1 = "10000000-0000-4000-8000-000000000001";
-const SECRET = "s".repeat(32);
-const CONFIG = { secret: SECRET, idleMinutes: 480 };
-const STAFF = { role: "contador", project_id: P1, name: "Ana" };
-const HOUR = 3_600_000;
+const USER = "90000000-0000-4000-8000-000000000001";
+const PASSWORD = "clave-segura-123";
+const IDLE_MINUTES = 480;
 
-/** Visita con la cookie de actividad firmada `idleMs` atrás (o con `cookie` tal cual). */
-async function request(path: string, { idleMs = 0, cookie }: { idleMs?: number; cookie?: string } = {}) {
-  const value = cookie ?? signActivity(CONFIG, USER, new Date(Date.now() - idleMs));
-  const req = new NextRequest(`http://localhost${path}`, {
-    headers: { cookie: `${STAFF_ACTIVITY_COOKIE}=${value}` },
-  });
-  return proxy(req);
-}
-const visit = async (path: string, options?: Parameters<typeof request>[1]) =>
-  (await request(path, options)).headers.get("location");
+let db: TestDb["db"];
 
-beforeEach(() => {
-  state.metadata = null;
-  state.signOuts = [];
-  vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "http://auth.test");
-  vi.stubEnv("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "key");
-  vi.stubEnv("DOCUMENT_HMAC_SECRET", SECRET);
-  vi.stubEnv("STAFF_SESSION_IDLE_MINUTES", "480");
+beforeAll(() => {
+  vi.stubEnv("BETTER_AUTH_SECRET", "s".repeat(32));
+  vi.stubEnv("APP_URL", "http://localhost");
+  vi.stubEnv("STAFF_SESSION_IDLE_MINUTES", String(IDLE_MINUTES));
 });
-afterEach(() => vi.unstubAllEnvs());
+afterAll(() => vi.unstubAllEnvs());
+
+beforeEach(async () => {
+  const testDb = await shared.fresh();
+  db = testDb.db;
+  state.db = db;
+  await testDb.sql.exec(`insert into projects (id, name, nit) values ('${P1}', 'Uno', '900000001')`);
+  await seedStaffUser(db, { id: USER, email: "ana@demo.co", role: "contador", projectId: P1, password: PASSWORD });
+});
+
+async function signIn(): Promise<string> {
+  const { headers } = await testAuth(db, IDLE_MINUTES).api.signInEmail({
+    body: { email: "ana@demo.co", password: PASSWORD },
+    headers: new Headers(),
+    returnHeaders: true,
+  });
+  return sessionCookie(headers);
+}
+
+async function request(path: string, cookie = "") {
+  const { proxy } = await import("./proxy");
+  return proxy(new NextRequest(`http://localhost${path}`, { headers: cookie ? { cookie } : {} }));
+}
+const visit = async (path: string, cookie?: string) => (await request(path, cookie)).headers.get("location");
 
 const ADMIN_PATHS = ["/admin", "/admin/pagos", "/admin/secciones", "/admin/ingresar/otra"];
 
 describe("proxy", () => {
-  it.each(ADMIN_PATHS)("redirige %s sin sesión o con sesión de residente", async (path) => {
-    expect(await visit(path)).toBe("http://localhost/admin/ingresar");
-    state.metadata = { role: "residente", project_id: P1, lot_id: P1 };
+  it.each(ADMIN_PATHS)("redirige %s sin sesión al ingreso", async (path) => {
     expect(await visit(path)).toBe("http://localhost/admin/ingresar");
   });
 
-  it("deja pasar a la administración, y a todos al ingreso y al portal", async () => {
+  it("deja pasar a la administración con sesión, y a todos a los ingresos", async () => {
     expect(await visit("/admin/ingresar")).toBeNull();
     expect(await visit("/admin/ingresar/olvide")).toBeNull();
-    expect(await visit("/portal")).toBeNull();
-    state.metadata = STAFF;
-    expect(await visit("/admin/pagos")).toBeNull();
+    expect(await visit("/")).toBeNull();
+    expect(await visit("/admin/pagos", await signIn())).toBeNull();
   });
 
-  it("cierra el panel si falta la configuración de Supabase", async () => {
-    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
-    expect(await visit("/admin")).toBe("http://localhost/admin/ingresar");
+  it("una cookie inventada no sirve", async () => {
+    expect(await visit("/admin", "kopro.session_token=inventada.firma")).toMatch(/\/admin\/ingresar/);
+  });
+
+  it.each(["/portal", "/portal/pagos"])("redirige %s sin cookie de residente al ingreso", async (path) => {
+    expect(await visit(path)).toBe("http://localhost/");
+    // La cookie de residente pasa; su vigencia la comprueba `requireResidentSession` contra la base.
+    expect(await visit(path, `${RESIDENT_SESSION_COOKIE}=${"t".repeat(43)}`)).toBeNull();
+  });
+
+  it("la sesión de la administración no abre el portal", async () => {
+    expect(await visit("/portal", await signIn())).toBe("http://localhost/");
+  });
+
+  it("una cookie de residente no abre el panel", async () => {
+    const cookie = `${RESIDENT_SESSION_COOKIE}=${"t".repeat(43)}`;
+    for (const path of ADMIN_PATHS) expect(await visit(path, cookie)).toMatch(/^http:\/\/localhost\/admin\/ingresar/);
   });
 });
 
 describe("caducidad por inactividad", () => {
-  beforeEach(() => {
-    state.metadata = STAFF;
-  });
+  /** Deja la última renovación de la sesión `msAgo` atrás. */
+  const lastActivity = (msAgo: number) =>
+    db
+      .update(sessions)
+      .set({ expiresAt: new Date(Date.now() - msAgo + IDLE_MINUTES * 60_000) })
+      .where(eq(sessions.userId, USER));
 
-  it("con actividad reciente deja pasar y renueva la marca", async () => {
-    const response = await request("/admin/pagos", { idleMs: 7 * HOUR });
+  it("con actividad reciente deja pasar y renueva el vencimiento y la cookie", async () => {
+    const cookie = await signIn();
+    await lastActivity(7 * 3_600_000);
+    const response = await request("/admin/pagos", cookie);
     expect(response.headers.get("location")).toBeNull();
-    const renewed = response.cookies.get(STAFF_ACTIVITY_COOKIE);
-    expect(Number(renewed?.value.split(".")[0])).toBeGreaterThan(Date.now() - 60_000);
-    expect(renewed).toMatchObject({ httpOnly: true, maxAge: 480 * 60 });
-    expect(state.signOuts).toEqual([]);
+    const renewed = response.headers.getSetCookie().find((c) => c.startsWith("kopro.session_token="));
+    expect(renewed).toMatch(/HttpOnly/i);
+    expect(renewed).toMatch(new RegExp(`Max-Age=${IDLE_MINUTES * 60}`));
+    const [row] = await db.select({ expiresAt: sessions.expiresAt }).from(sessions);
+    expect((row?.expiresAt.getTime() ?? 0) - Date.now()).toBeGreaterThan((IDLE_MINUTES - 1) * 60_000);
   });
 
-  it("tras 8 horas sin actividad cierra la sesión en Supabase y lleva al ingreso", async () => {
-    const response = await request("/admin/pagos", { idleMs: 8 * HOUR + 1000 });
+  it("tras el plazo sin actividad cierra la sesión y lleva al ingreso explicando el motivo", async () => {
+    const cookie = await signIn();
+    await lastActivity(IDLE_MINUTES * 60_000 + 1000);
+    const response = await request("/admin/pagos", cookie);
     expect(response.headers.get("location")).toBe("http://localhost/admin/ingresar?motivo=inactividad");
-    expect(state.signOuts).toEqual(["local"]);
-    expect(response.cookies.get(STAFF_ACTIVITY_COOKIE)?.value).toBe("");
+    expect(response.cookies.get("kopro.session_token")?.value).toBe("");
+    // Better Auth borra la sesión vencida.
+    expect(await db.select().from(sessions)).toEqual([]);
   });
 
-  it("el plazo sale de la configuración", async () => {
-    vi.stubEnv("STAFF_SESSION_IDLE_MINUTES", "30");
-    expect(await visit("/admin", { idleMs: 31 * 60_000 })).toMatch(/motivo=inactividad/);
-    expect(await visit("/admin", { idleMs: 29 * 60_000 })).toBeNull();
+  it("una sesión cerrada (p. ej. al desactivar al usuario) tampoco pasa", async () => {
+    const cookie = await signIn();
+    await db.delete(sessions);
+    expect(await visit("/admin", cookie)).toMatch(/motivo=inactividad/);
   });
+});
 
-  it.each([
-    ["sin marca", ""],
-    ["con la marca alterada", `${Date.now()}.${"0".repeat(64)}`],
-    ["con la marca de otro usuario", signActivity(CONFIG, "otro", new Date())],
-  ])("%s también caduca", async (_case, cookie) => {
-    expect(await visit("/admin", { cookie })).toMatch(/motivo=inactividad/);
-  });
-
-  it("no afecta al portal del residente", async () => {
-    state.metadata = { role: "residente", project_id: P1, lot_id: P1 };
-    expect(await visit("/portal", { idleMs: 48 * HOUR })).toBeNull();
-    expect(state.signOuts).toEqual([]);
+describe("sin configuración", () => {
+  it("cierra el panel si falta BETTER_AUTH_SECRET", async () => {
+    vi.resetModules();
+    vi.stubEnv("BETTER_AUTH_SECRET", "");
+    try {
+      const { proxy } = await import("./proxy");
+      const response = await proxy(new NextRequest("http://localhost/admin"));
+      expect(response.headers.get("location")).toBe("http://localhost/admin/ingresar");
+    } finally {
+      vi.stubEnv("BETTER_AUTH_SECRET", "s".repeat(32));
+      vi.resetModules();
+    }
   });
 });

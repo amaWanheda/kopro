@@ -6,4 +6,6 @@ export * from "./lots";
 export * from "./payments";
 export * from "./projects";
 export * from "./rates";
+export * from "./resident-sessions";
 export * from "./residents";
+export * from "./users";

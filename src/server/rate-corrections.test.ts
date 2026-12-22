@@ -1,4 +1,3 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -9,7 +8,7 @@ import {
   lateRateCorrectionSchema,
 } from "@/lib/validation/billing";
 import { ADMIN, NOW, P1, residentSession, seedPaymentsFixture, TODAY } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
 
 import type { ProjectSession } from "./auth/staff-session";
@@ -30,7 +29,9 @@ import { handleWompiWebhook } from "./payments/webhook";
 import type { WompiTransaction } from "./payments/wompi/client";
 import { ForbiddenError } from "./session";
 
-let pg: PGlite;
+const shared = sharedTestDb();
+
+let sql: TestSql;
 let db: Db;
 let wompi: Map<string, WompiTransaction>;
 
@@ -42,7 +43,7 @@ const admin = (role: ProjectSession["role"] = "admin"): ProjectSession => ({
   projectName: "Proyecto A",
 });
 
-const rows = async <T = Record<string, unknown>>(sql: string) => (await pg.query<T>(sql)).rows;
+const rows = async <T = Record<string, unknown>>(statement: string) => (await sql.query<T>(statement)).rows;
 
 /** Laura abona $500.000 el 18/12/2026: liquida mora con el IBC de oct–dic y la tasa del proyecto. */
 async function applyPartialPayment() {
@@ -61,10 +62,10 @@ const ibcCorrection = (over: Record<string, string> = {}) =>
   ibcCorrectionSchema.parse({ month: "2026-12-01", ratePct: "12", effectiveFrom: "2026-12-19", reason: "Error de digitación", ...over });
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
+  await seedPaymentsFixture(sql);
   wompi = new Map();
   vi.restoreAllMocks();
 });
@@ -75,14 +76,14 @@ describe("IBC y tasa en uso: sin cambios retroactivos", () => {
     await expect(
       recordIbcRate(db, admin(), ibcRateSchema.parse({ month: "2026-12", ratePct: "18" }), TODAY),
     ).rejects.toThrow(/ya se usó en pagos aplicados/);
-    await expect(pg.exec(`update ibc_rates set rate_pct = 18 where month = '2026-12-01'`)).rejects.toThrow(/registra una corrección/);
-    await expect(pg.exec(`delete from ibc_rates where month = '2026-11-01'`)).rejects.toThrow(/registra una corrección/);
-    expect(await rows(`select rate_pct::text from ibc_rates where month = '2026-12-01'`)).toEqual([{ rate_pct: "17.5000" }]);
+    await expect(sql.exec(`update ibc_rates set rate_pct = 18 where month = '2026-12-01'`)).rejects.toThrow(/registra una corrección/);
+    await expect(sql.exec(`delete from ibc_rates where month = '2026-11-01'`)).rejects.toThrow(/registra una corrección/);
+    expect(await rows(`select cast(rate_pct as char) as rate_pct from ibc_rates where month = '2026-12-01'`)).toEqual([{ rate_pct: "17.5000" }]);
 
     // Uno que no se ha usado sí se edita, con antes y después en la bitácora.
     await recordIbcRate(db, admin(), ibcRateSchema.parse({ month: "2027-01", ratePct: "17" }), TODAY);
     await recordIbcRate(db, admin(), ibcRateSchema.parse({ month: "2027-01", ratePct: "17.2" }), TODAY);
-    expect(await rows(`select rate_pct::text from ibc_rates where month = '2027-01-01'`)).toEqual([{ rate_pct: "17.2000" }]);
+    expect(await rows(`select cast(rate_pct as char) as rate_pct from ibc_rates where month = '2027-01-01'`)).toEqual([{ rate_pct: "17.2000" }]);
 
     const [dec] = (await listIbcMonths(db, TODAY)).filter((m) => m.month === "2026-12-01");
     expect(dec).toMatchObject({ usedUntil: TODAY, corrections: [] });
@@ -100,7 +101,7 @@ describe("IBC y tasa en uso: sin cambios retroactivos", () => {
     await expect(
       updateBillingSettings(db, admin(), billingSettingsSchema.parse({ ...base, lateInterestRatePct: "20" })),
     ).rejects.toThrow(/registra una corrección/i);
-    await expect(pg.exec(`update projects set late_interest_rate_pct = 20 where id = '${P1}'`)).rejects.toThrow(/corrección/);
+    await expect(sql.exec(`update projects set late_interest_rate_pct = 20 where id = '${P1}'`)).rejects.toThrow(/corrección/);
 
     await updateBillingSettings(db, admin(), billingSettingsSchema.parse({ ...base, lateInterestRatePct: "25", minPartialPayment: "60.000" }));
     expect(await getBillingSettings(db, admin())).toMatchObject({ lateInterestRatePct: "25", minPartialPayment: 60_000, lateRateUsedUntil: TODAY });
@@ -118,8 +119,8 @@ describe("corrección hacia adelante", () => {
       new UserError("La corrección solo puede regir desde el 2026-12-19: no cambia lo ya liquidado.", "effectiveFrom"),
     );
     await expect(
-      pg.exec(`insert into rate_corrections (kind, month, rate_pct, effective_from, reason, recorded_by)
-        values ('ibc', '2026-12-01', 12, '2026-12-18', 'x', '${ADMIN}')`),
+      sql.exec(`insert into rate_corrections (id, kind, month, rate_pct, effective_from, reason, recorded_by)
+        values (uuid(), 'ibc', '2026-12-01', 12, '2026-12-18', 'x', '${ADMIN}')`),
     ).rejects.toThrow(/último día ya liquidado/);
     // Un mes ya liquidado completo no admite correcciones.
     await expect(
@@ -134,12 +135,12 @@ describe("corrección hacia adelante", () => {
     expect(after31.capital).toBe(before31.capital);
     expect(after31.interest).toBeLessThan(before31.interest);
     // El IBC original sigue igual y la corrección es inmutable.
-    expect(await rows(`select rate_pct::text from ibc_rates where month = '2026-12-01'`)).toEqual([{ rate_pct: "17.5000" }]);
-    await expect(pg.exec(`update rate_corrections set rate_pct = 30`)).rejects.toThrow();
-    await expect(pg.exec(`delete from rate_corrections`)).rejects.toThrow();
+    expect(await rows(`select cast(rate_pct as char) as rate_pct from ibc_rates where month = '2026-12-01'`)).toEqual([{ rate_pct: "17.5000" }]);
+    await expect(sql.exec(`update rate_corrections set rate_pct = 30`)).rejects.toThrow();
+    await expect(sql.exec(`delete from rate_corrections`)).rejects.toThrow();
 
     const [audit] = await rows<{ action: string; project_id: string | null; actor_user_id: string; before: unknown; after: unknown }>(
-      `select action, project_id, actor_user_id, before, after from audit_log where action = 'ibc_rate.correction_recorded'`,
+      `select action, project_id, actor_user_id, \`before\`, \`after\` from audit_log where action = 'ibc_rate.correction_recorded'`,
     );
     expect(audit).toMatchObject({
       project_id: null,
@@ -173,7 +174,7 @@ describe("corrección hacia adelante", () => {
       lateRateCorrections: [{ effectiveFrom: "2026-12-19", ratePct: "20", reason: "Acta 14 de la asamblea" }],
     });
     const [audit] = await rows<{ project_id: string; before: unknown; after: unknown }>(
-      `select project_id, before, after from audit_log where action = 'project.late_rate_correction_recorded'`,
+      `select project_id, \`before\`, \`after\` from audit_log where action = 'project.late_rate_correction_recorded'`,
     );
     expect(audit).toMatchObject({
       project_id: P1,
@@ -230,13 +231,13 @@ describe("días de vencimiento y gracia en uso", () => {
 
   it("no se editan una vez usados (servidor y trigger)", async () => {
     await applyPartialPayment();
-    expect(await rows(`select kind::text, used_until::text from rate_usages where kind = 'fee_days'`)).toEqual([
+    expect(await rows(`select cast(kind as char) as kind, cast(used_until as char) as used_until from rate_usages where kind = 'fee_days'`)).toEqual([
       { kind: "fee_days", used_until: TODAY },
     ]);
     await expect(
       updateBillingSettings(db, admin(), billingSettingsSchema.parse({ ...base, feeDueDay: "2", feeGraceDay: "5" })),
     ).rejects.toThrow(/Registra una corrección/);
-    await expect(pg.exec(`update projects set fee_grace_day = 6 where id = '${P1}'`)).rejects.toThrow(/registra una corrección/);
+    await expect(sql.exec(`update projects set fee_grace_day = 6 where id = '${P1}'`)).rejects.toThrow(/registra una corrección/);
     expect(await getBillingSettings(db, admin())).toMatchObject({ feeDueDay: 1, feeGraceDay: 5, feeDaysUsedUntil: TODAY });
   });
 
@@ -247,8 +248,8 @@ describe("días de vencimiento y gracia en uso", () => {
 
     await expect(recordFeeDaysCorrection(db, admin(), correction("2026-12"), TODAY)).rejects.toThrow(/2027-01/);
     await expect(
-      pg.exec(`insert into fee_day_corrections (project_id, effective_from, due_day, grace_day, reason, recorded_by)
-        values ('${P1}', '2026-12-01', 1, 10, 'x', '${ADMIN}')`),
+      sql.exec(`insert into fee_day_corrections (id, project_id, effective_from, due_day, grace_day, reason, recorded_by)
+        values (uuid(), '${P1}', '2026-12-01', 1, 10, 'x', '${ADMIN}')`),
     ).rejects.toThrow(/último día ya liquidado/);
     await expect(recordFeeDaysCorrection(db, admin("contador"), correction("2027-01"), TODAY)).rejects.toThrow(ForbiddenError);
 
@@ -257,9 +258,9 @@ describe("días de vencimiento y gracia en uso", () => {
 
     // Diciembre no cambia; la cuota de enero no tiene mora hasta el día 10.
     expect(await getResidentBalance(db, residentSession(), "2026-12-31")).toEqual(before);
-    await pg.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2027-01-01', 17.5, '${ADMIN}');
-      insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by)
-      values ('${P1}', '${"20000000-0000-4000-8000-000000000001"}', '2027-01-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}')`);
+    await sql.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2027-01-01', 17.5, '${ADMIN}');
+      insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
+      values (uuid(), '${P1}', '${"20000000-0000-4000-8000-000000000001"}', '2027-01-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}')`);
     const jan = async (day: string) =>
       (await getResidentBalance(db, residentSession(), day)).fees.find((f) => f.period === "2027-01-01");
     expect(await jan("2027-01-08")).toMatchObject({ interest: 0, graceUntil: "2027-01-10" });
@@ -271,13 +272,13 @@ describe("días de vencimiento y gracia en uso", () => {
       feeDayCorrections: [{ effectiveFrom: "2027-01-01", dueDay: 1, graceDay: 10, reason: "Acta 15 de la asamblea" }],
     });
     const [audit] = await rows<{ before: unknown; after: unknown }>(
-      `select before, after from audit_log where action = 'project.fee_days_correction_recorded'`,
+      `select \`before\`, \`after\` from audit_log where action = 'project.fee_days_correction_recorded'`,
     );
     expect(audit).toEqual({
       before: { feeDueDay: 1, feeGraceDay: 5, effectiveFrom: "2027-01-01" },
       after: expect.objectContaining({ feeDueDay: 1, feeGraceDay: 10, effectiveFrom: "2027-01-01", reason: "Acta 15 de la asamblea" }),
     });
-    await expect(pg.exec(`delete from fee_day_corrections`)).rejects.toThrow();
+    await expect(sql.exec(`delete from fee_day_corrections`)).rejects.toThrow();
   });
 
   it("sin pagos aplicados, los días se editan directamente", async () => {

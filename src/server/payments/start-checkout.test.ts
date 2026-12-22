@@ -1,4 +1,3 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,12 +12,14 @@ import {
   TODAY,
   TOTAL,
 } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 
 import type { ResidentSession } from "../auth/resident-session";
 import type { Db } from "../auth/types";
 
 import { CHECKOUT_ERROR, type CheckoutConfig, startCheckout } from "./start-checkout";
+
+const shared = sharedTestDb();
 
 const SECRET = "test_integrity_unit";
 const REDIRECT = "https://portal.example.co/portal/pagos/resultado";
@@ -27,7 +28,7 @@ const CONFIG: CheckoutConfig = {
   redirectUrl: REDIRECT,
 };
 
-let pg: PGlite;
+let sql: TestSql;
 let db: Db;
 
 const deps = (over: { reference?: string; config?: () => CheckoutConfig } = {}) => ({
@@ -43,13 +44,13 @@ const fields = (result: Awaited<ReturnType<typeof startCheckout>>) => {
 };
 
 const intentCount = async () =>
-  (await pg.query<{ n: number }>(`select count(*)::int as n from payment_intents`)).rows[0]?.n;
+  (await sql.query<{ n: number }>(`select count(*) as n from payment_intents`)).rows[0]?.n;
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
+  await seedPaymentsFixture(sql);
 });
 
 describe("startCheckout (server action de pago)", () => {
@@ -101,13 +102,13 @@ describe("startCheckout (server action de pago)", () => {
   it("ignora montos, proyecto, lote o residente que lleguen del cliente en el pago total", async () => {
     const input = { mode: "total", amount: 1, projectId: P2, lotId: L2, residentId: "x" };
     expect(fields(await startCheckout(db, residentSession(), input, deps()))["amount-in-cents"]).toBe(String(TOTAL * 100));
-    const row = (await pg.query(`select project_id, lot_id, resident_id from payment_intents`)).rows[0];
+    const row = (await sql.query(`select project_id, lot_id, resident_id from payment_intents`)).rows[0];
     expect(row).toEqual({ project_id: residentSession().projectId, lot_id: residentSession().lotId, resident_id: residentSession().residentId });
   });
 
   it("no entrega el intento de otro residente del mismo lote: Pedro recibe su propia referencia", async () => {
     const laura = fields(await startCheckout(db, residentSession(), { mode: "total" }, deps()));
-    await handOverL1ToPedro(pg);
+    await handOverL1ToPedro(sql);
     const pedro = fields(await startCheckout(db, pedroSession(), { mode: "total" }, deps({ reference: "KP-PEDRO" })));
     expect(laura.reference).toBe("KP-UNIT1");
     expect(pedro.reference).toBe("KP-PEDRO");

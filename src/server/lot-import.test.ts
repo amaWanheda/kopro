@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import writeXlsxFile from "write-excel-file/node";
 
-import { ACTOR, createPanelDb, P1, P2, panelSession } from "@/test/panel";
+import { ACTOR, sharedPanelDb, P1, P2, panelSession } from "@/test/panel";
 
 import { importLotFile, readTable, reviewLotFile, reviewRows } from "./lot-import";
 import { ForbiddenError } from "./session";
+
+const panelDb = sharedPanelDb();
 
 const HEADER = ["Manzana", "Lote", "Área m²", "Ubicación", "Estado"];
 const none = new Set<string>();
@@ -123,12 +125,12 @@ describe("importLotFile", () => {
   );
 
   it("importa solo en el proyecto de la sesión y audita cada lote", async () => {
-    const { pg, db, audit } = await createPanelDb();
+    const { sql, db, audit } = await panelDb.fresh();
     const review = await reviewLotFile(db, panelSession("admin"), file);
     expect(review.errors).toHaveLength(1);
     expect(await importLotFile(db, panelSession("admin"), file, 2)).toBe(2);
 
-    const created = await pg.query<{ project_id: string }>(
+    const created = await sql.query<{ project_id: string }>(
       `select project_id from lots where block_number = '7'`,
     );
     expect(created.rows.map((r) => r.project_id)).toEqual([P1, P1]);
@@ -143,7 +145,7 @@ describe("importLotFile", () => {
   });
 
   it("no importa si el resultado cambió desde la vista previa, ni sin filas válidas", async () => {
-    const { db, audit } = await createPanelDb();
+    const { db, audit } = await panelDb.fresh();
     await expect(importLotFile(db, panelSession("admin"), file, 3)).rejects.toThrow(/cambió/);
     await importLotFile(db, panelSession("admin"), file, 2);
     await expect(importLotFile(db, panelSession("admin"), file, 0)).rejects.toThrow(/No hay filas/);
@@ -151,7 +153,7 @@ describe("importLotFile", () => {
   });
 
   it.each(["consejo", "contador"] as const)("%s no puede revisar ni importar", async (role) => {
-    const { db } = await createPanelDb();
+    const { db } = await panelDb.fresh();
     await expect(reviewLotFile(db, panelSession(role), file)).rejects.toThrow(ForbiddenError);
     await expect(importLotFile(db, panelSession(role), file, 2)).rejects.toThrow(ForbiddenError);
   });

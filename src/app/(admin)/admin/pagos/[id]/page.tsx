@@ -19,6 +19,8 @@ export const instant = false;
 
 export const metadata = { title: "Detalle del pago" };
 
+const AUDIT_ACTOR_LABELS = { user: "Administración", resident: "Residente", system: "Sistema" } as const;
+
 const ACTIONS: Record<string, string> = {
   "payment_intent.created": "Intento de pago creado",
   "payment_intent.closed": "Intento cerrado",
@@ -187,7 +189,7 @@ export default async function PaymentDetailPage({ params }: PageProps<"/admin/pa
                 <li key={entry.id} className="border-l-2 pl-3">
                   <p className="font-semibold">{ACTIONS[entry.action] ?? entry.action}</p>
                   <p className="text-xs text-muted-foreground">
-                    {formatDateTime(entry.createdAt)} · {entry.actorType === "system" ? "Sistema" : "Usuario"}
+                    {formatDateTime(entry.createdAt)} · {AUDIT_ACTOR_LABELS[entry.actorType]}
                   </p>
                   {entry.after ? (
                     <details className="mt-1 text-xs">

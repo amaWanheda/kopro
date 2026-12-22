@@ -10,6 +10,7 @@ import { todayInBogota } from "@/lib/dates";
 
 import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
+import { toSafeInteger } from "./db-values";
 import { BalanceUnavailableError, computeLotBalance, type LotBalance } from "./payments/lot-fees";
 import { lotPaymentsWithAllocations, type LotPayment } from "./payments/records";
 import { assertRole } from "./session";
@@ -81,8 +82,8 @@ export async function getLotAccount(
         feePeriod: fees.period,
         feeKind: fees.kind,
         paymentId: adjustments.paymentId,
-        credit: sql<number>`coalesce(${lotCredits.amount}, 0)`.mapWith(Number),
-        creditCapital: sql<number>`coalesce(${lotCredits.refundedCapital}, 0)`.mapWith(Number),
+        credit: sql`coalesce(${lotCredits.amount}, 0)`.mapWith(toSafeInteger),
+        creditCapital: sql`coalesce(${lotCredits.refundedCapital}, 0)`.mapWith(toSafeInteger),
       })
       .from(adjustments)
       .leftJoin(fees, and(eq(fees.projectId, adjustments.projectId), eq(fees.id, adjustments.feeId)))

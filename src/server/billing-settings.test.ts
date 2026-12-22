@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { billingSettingsSchema, ibcRateSchema } from "@/lib/validation/billing";
-import { ACTOR, createPanelDb, P1, P2, panelSession } from "@/test/panel";
+import { ACTOR, sharedPanelDb, P1, P2, panelSession } from "@/test/panel";
 
 import { getBillingSettings, listIbcMonths, recordIbcRate, updateBillingSettings } from "./billing-settings";
 import { ForbiddenError } from "./session";
+
+const panelDb = sharedPanelDb();
 
 const settings = (input: Record<string, string>) =>
   billingSettingsSchema.parse({
@@ -83,7 +85,7 @@ const TODAY = "2026-12-18";
 
 describe("parámetros de cobro del proyecto", () => {
   it("parte sin tasa (no se supone), con vencimiento el 1 y gracia hasta el 5", async () => {
-    const { db } = await createPanelDb();
+    const { db } = await panelDb.fresh();
     expect(await getBillingSettings(db, panelSession("admin"))).toEqual({
       lateInterestRatePct: null,
       feeDueDay: 1,
@@ -101,7 +103,7 @@ describe("parámetros de cobro del proyecto", () => {
   });
 
   it("admin la edita en su proyecto, con antes y después en la bitácora", async () => {
-    const { db, audit } = await createPanelDb();
+    const { db, audit } = await panelDb.fresh();
     await recordIbcRate(db, panelSession("admin"), ibcRateSchema.parse({ month: "2026-12", ratePct: "17.5" }), TODAY);
     const ibcEntries = (await audit()).length;
     await updateBillingSettings(db, panelSession("admin"), settings({ minPartialPayment: "50.000" }), TODAY);
@@ -122,7 +124,7 @@ describe("parámetros de cobro del proyecto", () => {
   });
 
   it.each(["consejo", "contador"] as const)("%s no la edita", async (role) => {
-    const { db, audit } = await createPanelDb();
+    const { db, audit } = await panelDb.fresh();
     await expect(updateBillingSettings(db, panelSession(role), settings({}))).rejects.toThrow(ForbiddenError);
     expect(await audit()).toEqual([]);
   });
@@ -130,7 +132,7 @@ describe("parámetros de cobro del proyecto", () => {
 
 describe("IBC mensual", () => {
   it("registra el IBC del mes, nacional: la bitácora va sin proyecto", async () => {
-    const { db, audit } = await createPanelDb();
+    const { db, audit } = await panelDb.fresh();
     await recordIbcRate(db, panelSession("admin"), ibcRateSchema.parse({ month: "2026-12", ratePct: "17.84" }), TODAY);
     expect(await audit()).toEqual([
       expect.objectContaining({ project_id: null, action: "ibc_rate.recorded", entity_id: "2026-12-01", after: { ratePct: "17.84" } }),
@@ -138,7 +140,7 @@ describe("IBC mensual", () => {
   });
 
   it("corregir guarda antes y después; repetir el mismo valor no deja entrada", async () => {
-    const { db, audit } = await createPanelDb();
+    const { db, audit } = await panelDb.fresh();
     const record = (ratePct: string) =>
       recordIbcRate(db, panelSession("superadmin"), ibcRateSchema.parse({ month: "2026-12", ratePct }), TODAY);
     await record("17.84");
@@ -150,7 +152,7 @@ describe("IBC mensual", () => {
   });
 
   it("no admite meses más allá del siguiente", async () => {
-    const { db } = await createPanelDb();
+    const { db } = await panelDb.fresh();
     await expect(
       recordIbcRate(db, panelSession("admin"), ibcRateSchema.parse({ month: "2027-02", ratePct: "17" }), TODAY),
     ).rejects.toThrow("hasta el mes siguiente");
@@ -158,14 +160,14 @@ describe("IBC mensual", () => {
   });
 
   it.each(["consejo", "contador"] as const)("%s no lo registra", async (role) => {
-    const { db } = await createPanelDb();
+    const { db } = await panelDb.fresh();
     await expect(
       recordIbcRate(db, panelSession(role), ibcRateSchema.parse({ month: "2026-12", ratePct: "17" }), TODAY),
     ).rejects.toThrow(ForbiddenError);
   });
 
   it("lista los últimos meses con el tope (1,5 × IBC) y marca los que faltan", async () => {
-    const { db } = await createPanelDb();
+    const { db } = await panelDb.fresh();
     await recordIbcRate(db, panelSession("admin"), ibcRateSchema.parse({ month: "2026-11", ratePct: "17.5" }), TODAY);
     await recordIbcRate(db, panelSession("admin"), ibcRateSchema.parse({ month: "2020-01", ratePct: "18.77" }), TODAY);
     const months = await listIbcMonths(db, TODAY);
@@ -179,11 +181,11 @@ describe("IBC mensual", () => {
 describe("tope legal de la tasa de mora (1,5 × IBC del mes vigente)", () => {
   /** Proyecto con IBC de diciembre de 19,51 %: el tope es 29,265 %. */
   async function withIbc(ratePct = "19.51") {
-    const panel = await createPanelDb();
+    const panel = await panelDb.fresh();
     await recordIbcRate(panel.db, panelSession("admin"), ibcRateSchema.parse({ month: "2026-12", ratePct }), TODAY);
     return panel;
   }
-  const save = (db: Awaited<ReturnType<typeof createPanelDb>>["db"], input: Record<string, string>) =>
+  const save = (db: Awaited<ReturnType<typeof panelDb.fresh>>["db"], input: Record<string, string>) =>
     updateBillingSettings(db, panelSession("admin"), settings(input), TODAY);
 
   // Bug: con IBC de 19,51 % se aceptaba una tasa mayor que 29,265 %.
@@ -204,7 +206,7 @@ describe("tope legal de la tasa de mora (1,5 × IBC del mes vigente)", () => {
   });
 
   it("sin IBC del mes vigente no deja cambiar la tasa", async () => {
-    const { db } = await createPanelDb();
+    const { db } = await panelDb.fresh();
     // El IBC de noviembre no sirve para diciembre.
     await recordIbcRate(db, panelSession("admin"), ibcRateSchema.parse({ month: "2026-11", ratePct: "19.51" }), TODAY);
     await expect(save(db, { lateInterestRatePct: "25" })).rejects.toThrow(/Registra primero el IBC certificado de este mes/);

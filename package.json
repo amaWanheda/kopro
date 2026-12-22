@@ -13,13 +13,17 @@
     "test:e2e": "playwright test",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "admin:create": "tsx --conditions=react-server --env-file=.env.local scripts/create-admin.ts"
+    "db:seed": "tsx --conditions=react-server --env-file=.env.local scripts/seed.ts",
+    "admin:create": "tsx --conditions=react-server --env-file=.env.local scripts/create-admin.ts",
+    "db:check:preview": "tsx --conditions=react-server --env-file=.env.preview.local scripts/db-check.ts",
+    "db:migrate:preview": "tsx --conditions=react-server --env-file=.env.preview.local scripts/migrate.ts --preview",
+    "db:seed:preview": "tsx --conditions=react-server --env-file=.env.preview.local scripts/seed.ts --preview",
+    "admin:create:preview": "tsx --conditions=react-server --env-file=.env.preview.local scripts/create-admin.ts --preview"
   },
   "dependencies": {
     "@sentry/nextjs": "11.28.0",
-    "@supabase/ssr": "^0.12.7",
-    "@supabase/supabase-js": "^2.120.1",
     "@tanstack/react-table": "^9.3.1",
+    "better-auth": "^1.7.31",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -27,8 +31,8 @@
     "decimal.js": "^10.6.0",
     "drizzle-orm": "^0.45.4",
     "lucide-react": "^1.93.0",
+    "mysql2": "^3.27.0",
     "next": "16.5.2",
-    "postgres": "^4.3.0",
     "radix-ui": "^1.8.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
@@ -39,8 +43,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.3",
-    "@electric-sql/pglite-socket": "^0.3.4",
     "@playwright/test": "^1.66.0",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",

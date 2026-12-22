@@ -3,9 +3,9 @@ import { redirect } from "next/navigation";
 import { PageHeader } from "@/components/layout/page-header";
 import { ADMIN_LOGIN_PATH } from "@/config/auth";
 import { STAFF_ROLE_LABELS } from "@/config/roles";
-import { getResetUser } from "@/server/auth/password-reset";
+import { getDb } from "@/db/client";
+import { findStaffMember } from "@/server/auth/staff-members";
 import { requireStaffSession } from "@/server/auth/staff-session";
-import { createSupabaseServerClient } from "@/server/auth/supabase";
 
 import { ChangePasswordForm } from "./change-password-form";
 
@@ -17,7 +17,7 @@ export const metadata = { title: "Mi cuenta" };
 /** Para cualquier usuario de la administración. */
 export default async function AccountPage() {
   const session = await requireStaffSession();
-  const user = await getResetUser(await createSupabaseServerClient());
+  const user = await findStaffMember(getDb(), session.authUserId);
   if (!user) redirect(ADMIN_LOGIN_PATH);
 
   return (

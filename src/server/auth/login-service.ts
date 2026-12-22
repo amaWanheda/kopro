@@ -3,13 +3,13 @@ import "server-only";
 import { getDb } from "@/db/client";
 import { safeErrorDetail } from "@/server/errors";
 
-import { getAuthEnv } from "./env";
+import { getLoginAttemptEnv } from "./env";
 import { ResidentLoginError } from "./resident-login";
 import type { LoginDeps } from "./login-attempts";
 
 /** Dependencias reales del flujo de ingreso (base, secreto, límites). */
 export function getLoginDeps(): LoginDeps {
-  const env = getAuthEnv();
+  const env = getLoginAttemptEnv();
   return {
     db: getDb(),
     secret: env.DOCUMENT_HMAC_SECRET,

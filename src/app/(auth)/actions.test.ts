@@ -1,23 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LAST_PROJECT_COOKIE, LOGIN_ERROR } from "@/config/auth";
+import { RESIDENT_SESSION_COOKIE } from "@/server/auth/cookie-options";
 import { hashDocument } from "@/server/auth/crypto";
 import type { LoginDeps } from "@/server/auth/login-attempts";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb } from "@/test/mariadb";
 
-import { residentLoginAction } from "./actions";
+import { residentLoginAction, signOutAction } from "./actions";
 
 const mocks = vi.hoisted(() => ({
+  db: null as unknown,
   cookies: new Map<string, string>(),
   getLoginDeps: vi.fn(),
   logLoginFailure: vi.fn(),
-  prepareResidentAuthUser: vi.fn(),
-  establishSession: vi.fn(),
 }));
 
+vi.mock("@/db/client", () => ({ getDb: () => mocks.db }));
+vi.mock("next/cache", () => ({ io: async () => {} }));
 vi.mock("next/headers", () => ({
   cookies: async () => ({
+    get: (name: string) => (mocks.cookies.has(name) ? { name, value: mocks.cookies.get(name) } : undefined),
     set: (name: string, value: string) => void mocks.cookies.set(name, value),
+    delete: ({ name }: { name: string }) => void mocks.cookies.delete(name),
   }),
   headers: async () => new Headers({ "x-forwarded-for": "190.0.0.1, 10.0.0.1" }),
 }));
@@ -30,11 +34,6 @@ vi.mock("@/server/auth/login-service", () => ({
   getLoginDeps: mocks.getLoginDeps,
   logLoginFailure: mocks.logLoginFailure,
 }));
-vi.mock("@/server/auth/supabase", () => ({
-  createSupabaseServerClient: vi.fn(),
-  establishSession: mocks.establishSession,
-  prepareResidentAuthUser: mocks.prepareResidentAuthUser,
-}));
 
 const SECRET = "s".repeat(32);
 const A = "10000000-0000-4000-8000-000000000001";
@@ -43,13 +42,20 @@ const INACTIVE = "10000000-0000-4000-8000-000000000003";
 const MISSING = "10000000-0000-4000-8000-000000000099";
 const LOT = "20000000-0000-4000-8000-000000000001";
 const RESIDENT = "30000000-0000-4000-8000-000000000001";
-const AUTH_USER = "90000000-0000-4000-8000-000000000001";
 const VALID = { projectId: A, blockNumber: "4", lotNumber: "12", cedula: "79000111" };
+
+const testDb = sharedTestDb();
+let sql: Awaited<ReturnType<typeof testDb.fresh>>["sql"];
+
+const sessionRows = async () => (await sql.query<{ resident_id: string }>(`select resident_id from resident_sessions`)).rows;
 
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.cookies.clear();
-  const { pg, db } = await createTestDb();
+  const fresh = await testDb.fresh();
+  sql = fresh.sql;
+  const { db } = fresh;
+  mocks.db = db;
   const deps: LoginDeps = {
     db,
     secret: SECRET,
@@ -57,9 +63,7 @@ beforeEach(async () => {
     now: () => new Date(),
   };
   mocks.getLoginDeps.mockReturnValue(deps);
-  mocks.prepareResidentAuthUser.mockResolvedValue({ userId: AUTH_USER, tokenHash: "token" });
-  await pg.exec(`
-    insert into auth.users (id) values ('${AUTH_USER}');
+  await sql.exec(`
     insert into projects (id, name, nit, status) values
       ('${A}', 'A', '900000001', 'active'), ('${B}', 'B', '900000002', 'active'), ('${INACTIVE}', 'C', '900000003', 'inactive');
     insert into lots (id, project_id, block_number, lot_number, area_m2, location)
@@ -73,13 +77,16 @@ beforeEach(async () => {
 describe("residentLoginAction", () => {
   it("abre la sesión con el proyecto validado y lo recuerda", async () => {
     await expect(residentLoginAction(VALID)).rejects.toThrow("redirect:/portal");
-    expect(mocks.prepareResidentAuthUser).toHaveBeenCalledWith({
-      projectId: A,
-      lotId: LOT,
-      residentId: RESIDENT,
-    });
-    expect(mocks.establishSession).toHaveBeenCalledWith("token");
+    expect(await sessionRows()).toEqual([{ resident_id: RESIDENT }]);
+    expect(mocks.cookies.get(RESIDENT_SESSION_COOKIE)).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(mocks.cookies.get(LAST_PROJECT_COOKIE)).toBe(A);
+  });
+
+  it("cerrar sesión revoca la sesión en la base y quita la cookie", async () => {
+    await expect(residentLoginAction(VALID)).rejects.toThrow("redirect:/portal");
+    await expect(signOutAction()).rejects.toThrow("redirect:/");
+    expect(await sessionRows()).toEqual([]);
+    expect(mocks.cookies.has(RESIDENT_SESSION_COOKIE)).toBe(false);
   });
 
   it("devuelve el mismo mensaje ante cualquier fallo", async () => {
@@ -94,14 +101,19 @@ describe("residentLoginAction", () => {
     ]) {
       expect(await residentLoginAction(input)).toEqual({ error: LOGIN_ERROR });
     }
-    mocks.prepareResidentAuthUser.mockRejectedValueOnce(new Error("caída"));
+    expect(await sessionRows()).toEqual([]);
+    expect(mocks.cookies.has(RESIDENT_SESSION_COOKIE)).toBe(false);
+    // Un error interno (p. ej. la base caída) da el mismo mensaje y no abre sesión.
+    mocks.getLoginDeps.mockImplementationOnce(() => {
+      throw new Error("caída");
+    });
     expect(await residentLoginAction(VALID)).toEqual({ error: LOGIN_ERROR });
-    expect(mocks.establishSession).not.toHaveBeenCalled();
+    expect(mocks.cookies.has(RESIDENT_SESSION_COOKIE)).toBe(false);
   });
 
   it("bloquea con el mismo mensaje tras el máximo de fallos", async () => {
     for (let i = 0; i < 3; i++) await residentLoginAction({ ...VALID, cedula: "11111111" });
     expect(await residentLoginAction(VALID)).toEqual({ error: LOGIN_ERROR });
-    expect(mocks.establishSession).not.toHaveBeenCalled();
+    expect(await sessionRows()).toEqual([]);
   });
 });

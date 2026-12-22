@@ -11,6 +11,7 @@ import type { ProjectSession } from "../auth/staff-session";
 import type { Db } from "../auth/types";
 import { UserError } from "../errors";
 import { assertRole } from "../session";
+import { inTransaction } from "../transaction";
 
 export type PaymentAlertKind = (typeof PAYMENT_ALERT_KINDS)[number];
 
@@ -89,7 +90,7 @@ export const reviewAlertSchema = z.object({ alertId: z.uuid("Alerta inválida.")
 export async function reviewPaymentAlert(db: Db, session: ProjectSession, input: unknown): Promise<void> {
   assertRole(session, WRITE_ROLES);
   const { alertId } = reviewAlertSchema.parse(input);
-  await db.transaction(async (tx) => {
+  await inTransaction(db, async (tx) => {
     const [alert] = await tx
       .select({ id: paymentAlerts.id, kind: paymentAlerts.kind, reviewedAt: paymentAlerts.reviewedAt })
       .from(paymentAlerts)

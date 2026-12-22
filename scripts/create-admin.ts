@@ -3,15 +3,19 @@ import { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 
 import { getDb } from "@/db/client";
+import { PASSWORD_RULE_HINT } from "@/lib/validation/password";
 import { createStaffSchema, createStaffUser } from "@/server/auth/create-staff";
-import { createSupabaseAdminClient } from "@/server/auth/supabase";
 import { safeErrorDetail } from "@/server/errors";
+
+import { confirmPreview } from "./lib/preview";
 
 const USAGE = `Uso:
   pnpm admin:create --email correo@dominio.co --name "Nombre" --role admin --project <id del proyecto>
   pnpm admin:create --email correo@dominio.co --name "Nombre" --role superadmin
+  pnpm admin:create:preview ...   (mismos argumentos, en la base de pruebas: lee .env.preview.local)
 
-Roles: superadmin (sin --project), admin, consejo, contador. La contraseña se pide aparte.`;
+Roles: superadmin (sin --project), admin, consejo, contador. La contraseña se pide aparte
+(${PASSWORD_RULE_HINT}). Es para quien la escribe: a los demás invítalos desde el panel.`;
 
 /** Pide la contraseña sin mostrarla: nunca va como argumento, quedaría en el historial. */
 async function askPassword(prompt: string): Promise<string> {
@@ -42,6 +46,7 @@ async function main(): Promise<void> {
       role: { type: "string" },
       project: { type: "string" },
       help: { type: "boolean" },
+      preview: { type: "boolean", default: false },
     },
   });
   if (values.help || !values.email) {
@@ -49,7 +54,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  const password = await askPassword("Contraseña (mínimo 12 caracteres): ");
+  if (values.preview) await confirmPreview(`Crear el usuario ${values.email} (${values.role ?? "sin rol"})`);
+
+  const password = await askPassword("Contraseña: ");
   if (password !== (await askPassword("Repite la contraseña: "))) {
     throw new Error("Las contraseñas no coinciden.");
   }
@@ -62,7 +69,7 @@ async function main(): Promise<void> {
   });
   if (!parsed.success) throw new Error(parsed.error.issues.map((i) => i.message).join("\n"));
 
-  const id = await createStaffUser({ db: getDb(), admin: createSupabaseAdminClient() }, parsed.data);
+  const id = await createStaffUser({ db: getDb() }, parsed.data);
   console.log(`Usuario creado con rol ${parsed.data.role} (id ${id}).`);
 }
 

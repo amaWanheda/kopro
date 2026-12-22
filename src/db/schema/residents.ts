@@ -1,97 +1,99 @@
 import { sql } from "drizzle-orm";
 import {
+  char,
   check,
   foreignKey,
   index,
-  pgEnum,
-  pgTable,
+  mysqlEnum,
+  mysqlTable,
   primaryKey,
   text,
-  timestamp,
+  tinyint,
   unique,
-  uniqueIndex,
-  uuid,
-} from "drizzle-orm/pg-core";
-import { authUsers } from "drizzle-orm/supabase";
+  varchar,
+} from "drizzle-orm/mysql-core";
 
 import { DATA_CONSENT_CHANNELS } from "../../config/consent";
 
-import { projects } from "./projects";
+import { id, utcDatetime, utcNow, uuid } from "./columns";
 import { lots } from "./lots";
+import { projects } from "./projects";
+import { users } from "./users";
 
-/** Medio por el que el residente autorizó el tratamiento de sus datos. */
-export const dataConsentChannel = pgEnum("data_consent_channel", DATA_CONSENT_CHANNELS);
+export { DATA_CONSENT_CHANNELS };
 
 /**
  * Residente (propietario o arrendatario). Ley 1581: solo datos mínimos.
  * La cédula NO se guarda en claro: `documentHash` es un HMAC-SHA256 (hex)
  * con un secreto del servidor, para buscar al residente en el ingreso.
  */
-export const residents = pgTable(
+export const residents = mysqlTable(
   "residents",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     projectId: uuid("project_id")
       .notNull()
       .references(() => projects.id),
-    /** Usuario de Supabase Auth, cuando ya ingresó al portal. */
-    authUserId: uuid("auth_user_id").references(() => authUsers.id),
     fullName: text("full_name").notNull(),
-    documentHash: text("document_hash").notNull(),
+    documentHash: char("document_hash", { length: 64 }).notNull(),
     /** Últimos 4 dígitos, solo para mostrar (`•••• 4050`). */
-    documentLast4: text("document_last4").notNull(),
+    documentLast4: char("document_last4", { length: 4 }).notNull(),
     /** Celular en formato E.164 (`+573001234567`). Opcional. */
-    phone: text("phone"),
+    phone: varchar("phone", { length: 16 }),
     email: text("email"),
     /** Autorización de tratamiento de datos (Ley 1581). */
-    dataConsentAt: timestamp("data_consent_at", { withTimezone: true }),
+    dataConsentAt: utcDatetime("data_consent_at"),
     dataConsentVersion: text("data_consent_version"),
-    dataConsentChannel: dataConsentChannel("data_consent_channel"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Medio por el que el residente autorizó el tratamiento de sus datos. */
+    dataConsentChannel: mysqlEnum("data_consent_channel", DATA_CONSENT_CHANNELS),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
     /**
      * Baja lógica: la fila nunca se borra (sus pagos, cuotas y ajustes siguen
      * enlazados). Dado de baja no sale en listas ni importación ni ingresa al portal.
      */
-    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    deletedAt: utcDatetime("deleted_at"),
     /** Quién lo dio de baja (usuario de administración). */
-    deletedBy: uuid("deleted_by").references(() => authUsers.id),
+    deletedBy: uuid("deleted_by").references(() => users.id),
+    /**
+     * 1 mientras está activo, null dado de baja: sostiene los únicos entre activos
+     * (MariaDB no tiene índices parciales; los null no chocan en un único).
+     */
+    activeMarker: tinyint("active_marker").generatedAlwaysAs(
+      sql`case when deleted_at is null then 1 end`,
+      { mode: "stored" },
+    ),
   },
   (t) => [
     // Únicos solo entre activos: la misma persona puede volver tras una baja.
-    uniqueIndex("residents_project_document_unique")
-      .on(t.projectId, t.documentHash)
-      .where(sql`${t.deletedAt} is null`),
-    uniqueIndex("residents_auth_user_id_unique")
-      .on(t.authUserId)
-      .where(sql`${t.deletedAt} is null`),
+    unique("residents_project_document_unique").on(t.projectId, t.documentHash, t.activeMarker),
     check(
       "residents_deleted_complete",
       sql`(${t.deletedAt} is null) = (${t.deletedBy} is null)`,
     ),
     unique("residents_project_id_unique").on(t.projectId, t.id),
     check("residents_full_name_not_empty", sql`length(trim(${t.fullName})) > 0`),
-    check("residents_document_hash_format", sql`${t.documentHash} ~ '^[0-9a-f]{64}$'`),
-    check("residents_document_last4_format", sql`${t.documentLast4} ~ '^[0-9]{4}$'`),
-    check("residents_phone_e164", sql`${t.phone} ~ '^\\+[1-9][0-9]{7,14}$'`),
+    check("residents_document_hash_format", sql`${t.documentHash} regexp '(?-i)^[0-9a-f]{64}$'`),
+    check("residents_document_last4_format", sql`${t.documentLast4} regexp '^[0-9]{4}$'`),
+    check("residents_phone_e164", sql`${t.phone} regexp '^[+][1-9][0-9]{7,14}$'`),
     check(
       "residents_consent_complete",
       sql`(${t.dataConsentAt} is null) = (${t.dataConsentVersion} is null)
         and (${t.dataConsentAt} is null) = (${t.dataConsentChannel} is null)`,
     ),
   ],
-).enableRLS();
+);
 
-export const residentRelation = pgEnum("resident_relation", ["owner", "tenant"]);
+export const RESIDENT_RELATIONS = ["owner", "tenant"] as const;
 
 /** Qué residente tiene cada lote: como máximo uno por lote; un residente puede tener varios. */
-export const lotResidents = pgTable(
+export const lotResidents = mysqlTable(
   "lot_residents",
   {
     projectId: uuid("project_id").notNull(),
     lotId: uuid("lot_id").notNull(),
     residentId: uuid("resident_id").notNull(),
-    relation: residentRelation("relation").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    relation: mysqlEnum("relation", RESIDENT_RELATIONS).notNull(),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
   },
   (t) => [
     primaryKey({ columns: [t.lotId, t.residentId] }),
@@ -108,4 +110,4 @@ export const lotResidents = pgTable(
     }),
     index("lot_residents_resident_idx").on(t.residentId),
   ],
-).enableRLS();
+);

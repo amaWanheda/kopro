@@ -1,8 +1,7 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { handOverL1ToPedro, NOW, pedroSession, residentSession, seedPaymentsFixture, TODAY, TOTAL } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
 
 import type { Db } from "../auth/types";
@@ -12,13 +11,15 @@ import { getResidentBalance } from "./lot-fees";
 import { handleWompiWebhook, reversePayment } from "./webhook";
 import type { WompiTransaction } from "./wompi/client";
 
-let pg: PGlite;
+const shared = sharedTestDb();
+
+let sql: TestSql;
 let db: Db;
 let wompi: Map<string, WompiTransaction>;
 const getTransaction = vi.fn(async (id: string) => wompi.get(id) ?? null);
 
-const rows = async <T = Record<string, unknown>>(sql: string) => (await pg.query<T>(sql)).rows;
-const count = async (table: string) => (await rows<{ n: number }>(`select count(*)::int as n from ${table}`))[0]?.n;
+const rows = async <T = Record<string, unknown>>(statement: string) => (await sql.query<T>(statement)).rows;
+const count = async (table: string) => (await rows<{ n: number }>(`select count(*) as n from ${table}`))[0]?.n;
 const send = (body: string) =>
   handleWompiWebhook(db, body, null, { eventsSecret: EVENTS_SECRET, environment: "sandbox", getTransaction });
 const wompiSays = (tx: WompiTransaction) => {
@@ -37,7 +38,7 @@ const voided = (tx: WompiTransaction) => ({ ...tx, status: "voided" as const });
  */
 async function payWithCredit() {
   await createPaymentIntent(db, residentSession(), { mode: "partial", amount: 1_000_000 }, intentDeps("KP-1"));
-  await handOverL1ToPedro(pg);
+  await handOverL1ToPedro(sql);
   await createPaymentIntent(db, pedroSession(), { mode: "total" }, intentDeps("KP-2"));
   expect(await wompiSays(laura)).toBe(200);
   expect(await wompiSays(pedro)).toBe(200);
@@ -45,10 +46,10 @@ async function payWithCredit() {
 }
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
+  await seedPaymentsFixture(sql);
   wompi = new Map();
   getTransaction.mockClear();
   vi.restoreAllMocks();
@@ -91,7 +92,7 @@ describe("anulación (VOIDED) de un pago ya aplicado", () => {
       { kind: "reversal", amount: TOTAL, payment_id: payment?.id, intent_id: payment?.intent_id },
     ]);
     const [audit] = await rows<{ actor_type: string; before: unknown; after: Record<string, unknown> }>(
-      `select actor_type, before, after from audit_log where action = 'payment.reversed'`,
+      `select actor_type, \`before\`, \`after\` from audit_log where action = 'payment.reversed'`,
     );
     expect(audit).toMatchObject({
       actor_type: "system",
@@ -120,8 +121,8 @@ describe("anulación (VOIDED) de un pago ya aplicado", () => {
     expect(await reversePayment(db, voided(pedro))).toBe("duplicate");
 
     expect(await count("adjustments")).toBe(1);
-    expect(await rows(`select count(*)::int as n from payment_alerts where kind = 'reversal'`)).toEqual([{ n: 1 }]);
-    expect(await rows(`select count(*)::int as n from audit_log where action = 'payment.reversed'`)).toEqual([{ n: 1 }]);
+    expect(await rows(`select count(*) as n from payment_alerts where kind = 'reversal'`)).toEqual([{ n: 1 }]);
+    expect(await rows(`select count(*) as n from audit_log where action = 'payment.reversed'`)).toEqual([{ n: 1 }]);
     expect(await getResidentBalance(db, residentSession(), TODAY)).toMatchObject({ total: 74_220, credit: 0 });
   });
 
@@ -143,7 +144,7 @@ describe("anulación (VOIDED) de un pago ya aplicado", () => {
   it("anulada antes de aplicarse (faltaba el IBC): el intento se cierra como anulado y no se crea ajuste", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     await createPaymentIntent(db, residentSession(), { mode: "total" }, intentDeps("KP-1"));
-    await pg.exec(`delete from ibc_rates where month = '2026-11-01'`);
+    await sql.exec(`delete from ibc_rates where month = '2026-11-01'`);
     const total = wompiTransaction({ id: "tx-1", reference: "KP-1", amountInCents: TOTAL * 100 });
     await wompiSays(total);
     expect(await wompiSays(voided(total))).toBe(200);
@@ -155,18 +156,18 @@ describe("anulación (VOIDED) de un pago ya aplicado", () => {
   it("la reversión es inmutable y el pago original no se puede borrar ni editar", async () => {
     await payWithCredit();
     await wompiSays(voided(pedro));
-    await expect(pg.exec(`update adjustments set amount = 1`)).rejects.toThrow();
-    await expect(pg.exec(`delete from adjustments`)).rejects.toThrow();
-    await expect(pg.exec(`delete from payments`)).rejects.toThrow();
-    await expect(pg.exec(`update payments set amount = 1`)).rejects.toThrow();
+    await expect(sql.exec(`update adjustments set amount = 1`)).rejects.toThrow();
+    await expect(sql.exec(`delete from adjustments`)).rejects.toThrow();
+    await expect(sql.exec(`delete from payments`)).rejects.toThrow();
+    await expect(sql.exec(`update payments set amount = 1`)).rejects.toThrow();
   });
 
   it("la base exige que la reversión sume el pago y esté enlazada a él", async () => {
     await payWithCredit();
     const [p] = await rows<{ id: string; project_id: string; lot_id: string }>(`select id, project_id, lot_id from payments limit 1`);
     const insert = (values: string) =>
-      pg.exec(`insert into adjustments (project_id, lot_id, kind, amount, reason, payment_id, reversed_interest, reversed_capital, reversed_credit)
-        values ('${p?.project_id}', '${p?.lot_id}', 'payment_reversal', ${values})`);
+      sql.exec(`insert into adjustments (id, project_id, lot_id, kind, amount, reason, payment_id, reversed_interest, reversed_capital, reversed_credit)
+        values (uuid(), '${p?.project_id}', '${p?.lot_id}', 'payment_reversal', ${values})`);
     await expect(insert(`100, 'x', '${p?.id}', 0, 50, 0`)).rejects.toThrow(); // no suma
     await expect(insert(`100, 'x', null, 0, 100, 0`)).rejects.toThrow(); // sin pago
     await expect(insert(`100, 'x', '${p?.id}', null, 100, 0`)).rejects.toThrow(); // sin desglose

@@ -2,33 +2,34 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   check,
-  numeric,
-  pgEnum,
-  pgTable,
+  decimal,
+  mysqlEnum,
+  mysqlTable,
   smallint,
   text,
-  timestamp,
-  uuid,
-} from "drizzle-orm/pg-core";
+  varchar,
+} from "drizzle-orm/mysql-core";
+
+import { id, utcDatetime, utcNow } from "./columns";
 
 /** Un proyecto inactivo no aparece en el ingreso y sus residentes no pueden entrar. */
-export const projectStatus = pgEnum("project_status", ["active", "inactive"]);
+export const PROJECT_STATUSES = ["active", "inactive"] as const;
 
 /** Proyecto de lotes. Raíz del aislamiento multi-proyecto. */
-export const projects = pgTable(
+export const projects = mysqlTable(
   "projects",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     name: text("name").notNull(),
     /** NIT sin dígito de verificación ni puntos. */
-    nit: text("nit").notNull().unique(),
-    status: projectStatus("status").notNull().default("active"),
+    nit: varchar("nit", { length: 15 }).notNull().unique(),
+    status: mysqlEnum("status", PROJECT_STATUSES).notNull().default("active"),
     /**
      * Tasa de mora aprobada por la asamblea, en % efectivo anual (`25.0000`).
      * Decimal exacto, nunca float. Null hasta que la administración la registre:
      * sin ella no se liquida mora (no se supone).
      */
-    lateInterestRatePct: numeric("late_interest_rate_pct", { precision: 7, scale: 4 }),
+    lateInterestRatePct: decimal("late_interest_rate_pct", { precision: 7, scale: 4 }),
     /** Día del mes en que vence la cuota ordinaria. */
     feeDueDay: smallint("fee_due_day").notNull().default(1),
     /** Último día del mes en que se paga la cuota ordinaria sin mora. */
@@ -44,11 +45,11 @@ export const projects = pgTable(
     checkoutTtlMinutes: smallint("checkout_ttl_minutes").notNull().default(30),
     /** Un intento vigente se reutiliza solo si le quedan al menos estos minutos. */
     checkoutReuseMarginMinutes: smallint("checkout_reuse_margin_minutes").notNull().default(10),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
   },
   (t) => [
     check("projects_name_not_empty", sql`length(trim(${t.name})) > 0`),
-    check("projects_nit_format", sql`${t.nit} ~ '^[0-9]{6,15}$'`),
+    check("projects_nit_format", sql`${t.nit} regexp '^[0-9]{6,15}$'`),
     check(
       "projects_late_interest_rate_range",
       sql`${t.lateInterestRatePct} >= 0 and ${t.lateInterestRatePct} <= 100`,
@@ -65,4 +66,4 @@ export const projects = pgTable(
       sql`${t.checkoutTtlMinutes} between 5 and 1440 and ${t.checkoutReuseMarginMinutes} between 0 and ${t.checkoutTtlMinutes} - 1`,
     ),
   ],
-).enableRLS();
+);

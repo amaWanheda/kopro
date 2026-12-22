@@ -33,6 +33,8 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 !.env.example
+# base de pruebas remota (comandos *:preview): credenciales reales
+.env.preview.local
 
 # vercel
 .vercel
@@ -45,3 +47,6 @@ next-env.d.ts
 /test-results/
 /playwright-report/
 /blob-report/
+
+# correos de desarrollo (pueden llevar enlaces de acceso)
+/.mail-outbox/

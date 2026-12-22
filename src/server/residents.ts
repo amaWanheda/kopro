@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, ne, notExists, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, ne, notExists, sql } from "drizzle-orm";
 
 import { ADMIN_CONSENT_VERSION } from "@/config/auth";
 import type { DataConsentChannel } from "@/config/consent";
@@ -18,12 +18,14 @@ import type {
 import { type AssignmentFeeOptions, createAssignmentFees } from "./assignment-fees";
 import { recordAudit } from "./audit";
 import { documentLast4, hashDocument } from "./auth/crypto";
+import { revokeResidentSessions } from "./auth/resident-sessions";
 import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
 import { uniqueViolation, UserError } from "./errors";
 import { naturalOrder } from "./lots";
 import { BalanceUnavailableError, computeLotBalance } from "./payments/lot-fees";
 import { assertRole } from "./session";
+import { inTransaction } from "./transaction";
 
 export type ResidentLot = {
   lotId: string;
@@ -48,9 +50,8 @@ export type ResidentRow = {
   lots: ResidentLot[];
 };
 
-const ACCENTS = ["áéíóúüñ", "aeiouun"] as const;
-const plain = (value: SQL | typeof residents.fullName) =>
-  sql`translate(lower(${value}), ${ACCENTS[0]}, ${ACCENTS[1]})`;
+/** Escapa `%`, `_` y la barra invertida para usar el texto tal cual en un `like`. */
+const likeContains = (text: string) => `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
 export async function listResidents(
   db: Db,
@@ -62,7 +63,8 @@ export async function listResidents(
   if (/^\d+$/.test(filters.q)) {
     conditions.push(sql`right(${residents.documentLast4}, ${filters.q.length}) = ${filters.q}`);
   } else if (filters.q) {
-    conditions.push(sql`position(${plain(sql`${filters.q}::text`)} in ${plain(residents.fullName)}) > 0`);
+    // La intercalación de la base (utf8mb4_unicode_ci) ignora mayúsculas y tildes (también la ñ).
+    conditions.push(sql`${residents.fullName} like ${likeContains(filters.q)}`);
   }
   const where = and(...conditions);
 
@@ -81,7 +83,8 @@ export async function listResidents(
     })
     .from(residents)
     .where(where)
-    .orderBy(asc(plain(residents.fullName)), asc(residents.id))
+    // Por la intercalación: sin distinguir mayúsculas ni tildes.
+    .orderBy(asc(residents.fullName), asc(residents.id))
     .limit(PAGE_SIZE)
     .offset((page - 1) * PAGE_SIZE);
 
@@ -203,11 +206,14 @@ export async function syncResidentLots(
   });
 
   if (removed.length > 0) {
+    const removedIds = removed.map((l) => l.lotId);
+    // Sus sesiones abiertas con esos lotes se cierran ya, no en la siguiente petición.
+    await revokeResidentSessions(tx, { projectId, residentId, lotIds: removedIds });
     await tx.delete(lotResidents).where(
       and(
         eq(lotResidents.projectId, projectId),
         eq(lotResidents.residentId, residentId),
-        inArray(lotResidents.lotId, removed.map((l) => l.lotId)),
+        inArray(lotResidents.lotId, removedIds),
       ),
     );
   }
@@ -295,10 +301,8 @@ export async function rejectDuplicate<T>(work: () => Promise<T>): Promise<T> {
     if (constraint === "residents_project_document_unique") {
       throw new UserError("Ya hay un residente con esa cédula en el proyecto.", "cedula");
     }
-    if (constraint === "residents_auth_user_id_unique") {
-      throw new UserError("Esta persona ya ingresa al portal como otro residente activo del proyecto.");
-    }
-    if (constraint === "lot_residents_project_lot_unique" || constraint === "lot_residents_pkey") {
+    // `PRIMARY`: la llave primaria (lote, residente) de `lot_residents`; la de `residents` es un UUID nuevo.
+    if (constraint === "lot_residents_project_lot_unique" || constraint === "PRIMARY") {
       throw new UserError(RACE, "lots");
     }
     throw error;
@@ -320,22 +324,21 @@ export async function createResident(
   const consentAt = consentInstant(input.consentDate, now);
 
   return rejectDuplicate(() =>
-    db.transaction(async (tx) => {
-      const [created] = await tx
-        .insert(residents)
-        .values({
-          projectId,
-          fullName: input.fullName,
-          documentHash: hashDocument(secret, input.cedula),
-          documentLast4: documentLast4(input.cedula),
-          phone: input.phone,
-          email: input.email,
-          dataConsentAt: consentAt,
-          dataConsentVersion: ADMIN_CONSENT_VERSION,
-          dataConsentChannel: input.consentChannel,
-        })
-        .returning({ id: residents.id });
-      if (!created) throw new Error("No se creó el residente.");
+    inTransaction(db, async (tx) => {
+      // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
+      const created = { id: crypto.randomUUID() };
+      await tx.insert(residents).values({
+        id: created.id,
+        projectId,
+        fullName: input.fullName,
+        documentHash: hashDocument(secret, input.cedula),
+        documentLast4: documentLast4(input.cedula),
+        phone: input.phone,
+        email: input.email,
+        dataConsentAt: consentAt,
+        dataConsentVersion: ADMIN_CONSENT_VERSION,
+        dataConsentChannel: input.consentChannel,
+      });
       const assigned = await syncResidentLots(tx, session, created.id, input.lots, [], {
         today: toBogotaDay(now),
         currentFee: () => currentFee,
@@ -375,7 +378,7 @@ export async function updateResident(
   );
 
   await rejectDuplicate(() =>
-    db.transaction(async (tx) => {
+    inTransaction(db, async (tx) => {
       const [current] = await tx.select().from(residents).where(where).for("update");
       if (!current) throw new UserError("El residente no existe en este proyecto.");
       const currentLots = (await lotsOf(tx, projectId, [residentId])).get(residentId) ?? [];
@@ -456,7 +459,12 @@ export type LotBalanceSnapshot =
   /** Falta un parámetro de mora (IBC o tasa): no se supone ningún valor. */
   | { ok: false; reason: string };
 
-export type DeletionLot = { lotId: string; blockNumber: string; lotNumber: string; balance: LotBalanceSnapshot };
+export type DeletionLot = {
+  lotId: string;
+  blockNumber: string;
+  lotNumber: string;
+  balance: LotBalanceSnapshot;
+};
 export type ResidentDeletionPreview = { fullName: string; lots: DeletionLot[] };
 
 /** Mismo cálculo que el portal y el estado de cuenta (`computeLotBalance` → `lotStatement`). */
@@ -513,12 +521,8 @@ export async function deleteResident(
   const { projectId } = session;
   const asOf = toBogotaDay(now);
 
-  return db.transaction(async (tx) => {
-    const where = and(
-      eq(residents.id, residentId),
-      eq(residents.projectId, projectId),
-      isNull(residents.deletedAt),
-    );
+  return inTransaction(db, async (tx) => {
+    const where = and(eq(residents.id, residentId), eq(residents.projectId, projectId), isNull(residents.deletedAt));
     const [resident] = await tx.select({ fullName: residents.fullName }).from(residents).where(where).for("update");
     if (!resident) throw new UserError(NOT_FOUND);
 
@@ -547,6 +551,7 @@ export async function deleteResident(
         .set({ status: "available" })
         .where(and(eq(lots.projectId, projectId), inArray(lots.id, ids)));
     }
+    await revokeResidentSessions(tx, { projectId, residentId });
     await tx.update(residents).set({ deletedAt: now, deletedBy: session.authUserId }).where(where);
 
     // Sin cédula ni teléfono: solo el nombre, los lotes y los saldos.
@@ -636,7 +641,7 @@ export async function reactivateResident(
   const { projectId } = session;
 
   await rejectDuplicate(() =>
-    db.transaction(async (tx) => {
+    inTransaction(db, async (tx) => {
       const where = and(
         eq(residents.id, residentId),
         eq(residents.projectId, projectId),

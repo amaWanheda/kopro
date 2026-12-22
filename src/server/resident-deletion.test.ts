@@ -1,13 +1,12 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { ADMIN, AUTH_USER, L1, L2, NOW, P1, P2, R1, R2, residentSession, seedPaymentsFixture, TODAY } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { ADMIN, L1, L2, NOW, P1, P2, R1, R2, residentSession, seedPaymentsFixture, TODAY } from "@/test/payments-fixture";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
 
 import { hashDocument } from "./auth/crypto";
 import { authenticateResident } from "./auth/resident-login";
-import { findResidentSession } from "./auth/resident-session";
+import { createResidentSession, findResidentSession } from "./auth/resident-sessions";
 import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
 import { createPaymentIntent } from "./payments/intents";
@@ -22,7 +21,9 @@ import {
 } from "./residents";
 import { ForbiddenError } from "./session";
 
-let pg: PGlite;
+const shared = sharedTestDb();
+
+let sql: TestSql;
 let db: Db;
 
 const staff = (role: ProjectSession["role"] = "admin", over: Partial<ProjectSession> = {}): ProjectSession => ({
@@ -34,11 +35,18 @@ const staff = (role: ProjectSession["role"] = "admin", over: Partial<ProjectSess
   ...over,
 });
 
+const LIMITS = { maxHours: 168, idleMinutes: 480 };
+/** Abre una sesión del portal de Laura con ese lote y devuelve cómo comprobarla. */
+async function lauraSession(lotId: string) {
+  const { token } = await createResidentSession(db, { projectId: P1, residentId: R1, lotId, now: NOW, limits: LIMITS });
+  return () => findResidentSession(db, { token, now: NOW, idleMinutes: LIMITS.idleMinutes });
+}
+
 const remove = (session: ProjectSession = staff(), residentId = R1) =>
   deleteResident({ db, session, now: NOW }, residentId);
 
-async function rows<T>(sql: string): Promise<T[]> {
-  return (await pg.query<T>(sql)).rows;
+async function rows<T>(statement: string): Promise<T[]> {
+  return (await sql.query<T>(statement)).rows;
 }
 
 const lotStatus = async (id: string) =>
@@ -46,14 +54,14 @@ const lotStatus = async (id: string) =>
 
 const auditActions = async () =>
   rows<{ action: string; entity_id: string; actor_user_id: string; before: Record<string, unknown>; after: Record<string, unknown> }>(
-    `select action, entity_id, actor_user_id, before, after from audit_log order by action, entity_id`,
+    `select action, entity_id, actor_user_id, \`before\`, \`after\` from audit_log order by action, entity_id`,
   );
 
 /** Laura (R1) tiene L1 vendido; con `withL2` también L2. */
 async function lauraOwns({ withL2 = false } = {}) {
-  await pg.exec(`update lots set status = 'sold' where id = '${L1}';`);
+  await sql.exec(`update lots set status = 'sold' where id = '${L1}';`);
   if (withL2) {
-    await pg.exec(`
+    await sql.exec(`
       update lots set status = 'sold' where id = '${L2}';
       insert into lot_residents (project_id, lot_id, resident_id, relation) values ('${P1}', '${L2}', '${R1}', 'tenant');
     `);
@@ -61,10 +69,10 @@ async function lauraOwns({ withL2 = false } = {}) {
 }
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
+  await seedPaymentsFixture(sql);
 });
 
 describe("baja de residente", () => {
@@ -125,32 +133,34 @@ describe("baja de residente", () => {
     await lauraOwns();
     await remove();
     expect((await listFreeLots(db, staff())).map((l) => l.id)).toContain(L1);
-    await pg.exec(`
+    await sql.exec(`
       insert into lot_residents (project_id, lot_id, resident_id, relation) values ('${P1}', '${L1}', '${R2}', 'owner');
-      insert into residents (project_id, auth_user_id, full_name, document_hash, document_last4) values
-        ('${P1}', '${AUTH_USER}', 'Laura Gómez', '${"a".repeat(64)}', '4050');
+      insert into residents (id, project_id, full_name, document_hash, document_last4) values
+        (uuid(), '${P1}', 'Laura Gómez', '${"a".repeat(64)}', '4050');
     `);
     expect(await rows(`select resident_id from lot_residents where lot_id = '${L1}'`)).toEqual([{ resident_id: R2 }]);
   });
 
   it("dado de baja no puede ingresar al portal y su sesión abierta se corta", async () => {
     const secret = "d".repeat(32);
-    await pg.exec(`update residents set document_hash = '${hashDocument(secret, "1020304050")}' where id = '${R1}'`);
+    await sql.exec(`update residents set document_hash = '${hashDocument(secret, "1020304050")}' where id = '${R1}'`);
     await lauraOwns();
     const deps = { db, secret, limits: { windowMinutes: 15, maxPerIp: 50, maxPerTarget: 50 }, now: () => NOW };
     const login = { projectId: P1, blockNumber: "4", lotNumber: "12", cedula: "1020304050" };
-    const sessionInput = { authUserId: AUTH_USER, projectId: P1, lotId: L1 };
     expect(await authenticateResident(deps, login, "190.0.0.1")).not.toBeNull();
-    expect(await findResidentSession(db, sessionInput)).not.toBeNull();
+    const current = await lauraSession(L1);
+    expect(await current()).not.toBeNull();
 
     await remove();
     expect(await authenticateResident(deps, login, "190.0.0.1")).toBeNull();
-    expect(await findResidentSession(db, sessionInput)).toBeNull();
+    expect(await current()).toBeNull();
+    // La baja borró sus sesiones en la base.
+    expect(await rows(`select id from resident_sessions where resident_id = '${R1}'`)).toEqual([]);
 
     // Aunque alguien lo volviera a enlazar al lote, sigue sin poder entrar.
-    await pg.exec(`insert into lot_residents (project_id, lot_id, resident_id, relation) values ('${P1}', '${L1}', '${R1}', 'owner')`);
+    await sql.exec(`insert into lot_residents (project_id, lot_id, resident_id, relation) values ('${P1}', '${L1}', '${R1}', 'owner')`);
     expect(await authenticateResident(deps, login, "190.0.0.1")).toBeNull();
-    expect(await findResidentSession(db, sessionInput)).toBeNull();
+    expect(await current()).toBeNull();
   });
 
   it("conserva el historial de pagos enlazado al residente", async () => {
@@ -224,7 +234,7 @@ describe("saldos al dar de baja", () => {
     expect(released?.before).toMatchObject({ balance: L1_BALANCE, balanceAsOf: TODAY });
 
     // El saldo no cambia con la baja: es del lote.
-    await pg.exec(`insert into lot_residents (project_id, lot_id, resident_id, relation) values ('${P1}', '${L1}', '${R2}', 'owner')`);
+    await sql.exec(`insert into lot_residents (project_id, lot_id, resident_id, relation) values ('${P1}', '${L1}', '${R2}', 'owner')`);
     const pedro = await previewResidentDeletion(db, staff(), R2, TODAY);
     expect(pedro.lots[0]?.balance).toEqual(L1_BALANCE);
   });
@@ -273,7 +283,7 @@ describe("residentes desactivados", () => {
     await lauraOwns();
     await remove();
     await reactivate();
-    expect(await findResidentSession(db, { authUserId: AUTH_USER, projectId: P1, lotId: L2 })).not.toBeNull();
+    expect(await (await lauraSession(L2))()).not.toBeNull();
   });
 
   it("exige al menos un lote disponible y sin residente", async () => {
@@ -281,7 +291,7 @@ describe("residentes desactivados", () => {
     await remove();
     await expect(reactivate(staff(), [])).rejects.toThrow(/al menos un lote/);
     // L1 ya es de Pedro.
-    await pg.exec(`
+    await sql.exec(`
       update lots set status = 'sold' where id = '${L1}';
       insert into lot_residents (project_id, lot_id, resident_id, relation) values ('${P1}', '${L1}', '${R2}', 'owner');
     `);
@@ -293,9 +303,9 @@ describe("residentes desactivados", () => {
   it("no se reactiva si ya hay otro residente activo con su cédula", async () => {
     await lauraOwns();
     await remove();
-    await pg.exec(`
-      insert into residents (project_id, full_name, document_hash, document_last4) values
-        ('${P1}', 'Laura Gómez', '${"a".repeat(64)}', '4050');
+    await sql.exec(`
+      insert into residents (id, project_id, full_name, document_hash, document_last4) values
+        (uuid(), '${P1}', 'Laura Gómez', '${"a".repeat(64)}', '4050');
     `);
     await expect(reactivate()).rejects.toThrow(/Ya hay un residente con esa cédula/);
     expect(await lotStatus(L2)).toBe("available");

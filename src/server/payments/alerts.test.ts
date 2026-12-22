@@ -1,8 +1,7 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { AUTH_USER, L1, P1, P2, seedPaymentsFixture } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { ADMIN, L1, P1, P2, seedPaymentsFixture } from "@/test/payments-fixture";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 
 import type { ProjectSession } from "../auth/staff-session";
 import type { Db } from "../auth/types";
@@ -10,16 +9,18 @@ import { ForbiddenError } from "../session";
 
 import { countOpenPaymentAlerts, listPaymentAlerts, reviewPaymentAlert } from "./alerts";
 
+const shared = sharedTestDb();
+
 const A1 = "70000000-0000-4000-8000-000000000001";
 const A2 = "70000000-0000-4000-8000-000000000002";
 const L3 = "20000000-0000-4000-8000-000000000003";
 const A_OTHER = "70000000-0000-4000-8000-000000000009";
 
-let pg: PGlite;
+let sql: TestSql;
 let db: Db;
 
 const staff = (role: ProjectSession["role"], over: Partial<ProjectSession> = {}): ProjectSession => ({
-  authUserId: AUTH_USER,
+  authUserId: ADMIN,
   userName: "Ana",
   role,
   projectId: P1,
@@ -28,15 +29,15 @@ const staff = (role: ProjectSession["role"], over: Partial<ProjectSession> = {})
 });
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
-  await pg.exec(`
+  await seedPaymentsFixture(sql);
+  await sql.exec(`
     insert into payment_alerts (id, project_id, lot_id, kind, provider_transaction_id, amount, expected_amount, created_at) values
-      ('${A1}', '${P1}', '${L1}', 'credit', 'tx-1', 25000, null, '2026-12-18T15:00:00Z'),
-      ('${A2}', '${P1}', '${L1}', 'mismatch', 'tx-2', 1000, 1074444, '2026-12-18T16:00:00Z'),
-      ('${A_OTHER}', '${P2}', '${L3}', 'credit', 'tx-3', 5000, null, '2026-12-18T17:00:00Z');
+      ('${A1}', '${P1}', '${L1}', 'credit', 'tx-1', 25000, null, '2026-12-18 15:00:00'),
+      ('${A2}', '${P1}', '${L1}', 'mismatch', 'tx-2', 1000, 1074444, '2026-12-18 16:00:00'),
+      ('${A_OTHER}', '${P2}', '${L3}', 'credit', 'tx-3', 5000, null, '2026-12-18 17:00:00');
   `);
 });
 
@@ -57,8 +58,8 @@ describe("alertas de pagos", () => {
       [A1, false],
       [A2, true],
     ]);
-    const audit = (await pg.query(`select project_id, action, actor_user_id, entity_id from audit_log`)).rows;
-    expect(audit).toEqual([{ project_id: P1, action: "payment_alert.reviewed", actor_user_id: AUTH_USER, entity_id: A2 }]);
+    const audit = (await sql.query(`select project_id, action, actor_user_id, entity_id from audit_log`)).rows;
+    expect(audit).toEqual([{ project_id: P1, action: "payment_alert.reviewed", actor_user_id: ADMIN, entity_id: A2 }]);
     await expect(reviewPaymentAlert(db, staff("admin"), { alertId: A2 })).rejects.toThrow("ya estaba revisada");
   });
 
@@ -71,7 +72,7 @@ describe("alertas de pagos", () => {
   });
 
   it("la base no deja cambiar ni borrar una alerta", async () => {
-    await expect(pg.exec(`update payment_alerts set amount = 1 where id = '${A1}'`)).rejects.toThrow("solo cambia su revisión");
-    await expect(pg.exec(`delete from payment_alerts where id = '${A1}'`)).rejects.toThrow("no se borran");
+    await expect(sql.exec(`update payment_alerts set amount = 1 where id = '${A1}'`)).rejects.toThrow("solo cambia su revisión");
+    await expect(sql.exec(`delete from payment_alerts where id = '${A1}'`)).rejects.toThrow("no se borran");
   });
 });

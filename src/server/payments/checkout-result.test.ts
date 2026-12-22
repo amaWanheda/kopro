@@ -1,13 +1,14 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 
 import type { ResidentSession } from "../auth/resident-session";
 import type { Db } from "../auth/types";
 
 import { getCheckoutResult } from "./checkout-result";
 import { WompiApiError, type WompiTransaction } from "./wompi/client";
+
+const shared = sharedTestDb();
 
 const P1 = "10000000-0000-4000-8000-000000000001";
 const P2 = "10000000-0000-4000-8000-000000000002";
@@ -19,13 +20,13 @@ const R2 = "30000000-0000-4000-8000-000000000002";
 const R3 = "30000000-0000-4000-8000-000000000003";
 const TX = "1234-1610641025-49201";
 
-let pg: PGlite;
+let sql: TestSql;
 let db: Db;
 
 const session = (over: Partial<ResidentSession> = {}): ResidentSession => ({
   role: "residente",
   userName: "Laura",
-  authUserId: "90000000-0000-4000-8000-000000000001",
+  sessionId: "50000000-0000-4000-8000-000000000001",
   residentId: R1,
   projectId: P1,
   projectName: "Proyecto A",
@@ -50,11 +51,11 @@ const tx = (over: Partial<WompiTransaction> = {}): WompiTransaction => ({
 const wompi = (result: WompiTransaction | null) => ({ getTransaction: vi.fn(async () => result) });
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
   const hash = (c: string) => c.repeat(64);
-  await pg.exec(`
+  await sql.exec(`
     insert into projects (id, name, nit) values ('${P1}', 'A', '900123456'), ('${P2}', 'B', '900654321');
     insert into lots (id, project_id, block_number, lot_number, area_m2, location) values
       ('${L1}', '${P1}', '4', '12', 100, 'corner'), ('${L2}', '${P1}', '4', '13', 100, 'middle'),
@@ -62,17 +63,17 @@ beforeEach(async () => {
     insert into residents (id, project_id, full_name, document_hash, document_last4) values
       ('${R1}', '${P1}', 'Laura', '${hash("a")}', '4050'), ('${R2}', '${P1}', 'Pedro', '${hash("b")}', '1111'),
       ('${R3}', '${P2}', 'Ana', '${hash("c")}', '2222');
-    insert into payment_intents (project_id, lot_id, resident_id, provider, reference, amount, expires_at) values
-      ('${P1}', '${L1}', '${R1}', 'wompi', 'KP-L1', 683000, now() + interval '30 minutes'),
-      ('${P1}', '${L2}', '${R2}', 'wompi', 'KP-L2', 683000, now() + interval '30 minutes'),
-      ('${P2}', '${L3}', '${R3}', 'wompi', 'KP-P2', 683000, now() + interval '30 minutes');
+    insert into payment_intents (id, project_id, lot_id, resident_id, provider, reference, amount, expires_at) values
+      (uuid(), '${P1}', '${L1}', '${R1}', 'wompi', 'KP-L1', 683000, utc_timestamp(3) + interval 30 minute),
+      (uuid(), '${P1}', '${L2}', '${R2}', 'wompi', 'KP-L2', 683000, utc_timestamp(3) + interval 30 minute),
+      (uuid(), '${P2}', '${L3}', '${R3}', 'wompi', 'KP-P2', 683000, utc_timestamp(3) + interval 30 minute);
   `);
 });
 
 const snapshot = async () =>
-  JSON.stringify((await pg.query(`select * from payment_intents order by reference`)).rows) +
-  JSON.stringify((await pg.query(`select count(*) from payments`)).rows) +
-  JSON.stringify((await pg.query(`select count(*) from audit_log`)).rows);
+  JSON.stringify((await sql.query(`select * from payment_intents order by reference`)).rows) +
+  JSON.stringify((await sql.query(`select count(*) from payments`)).rows) +
+  JSON.stringify((await sql.query(`select count(*) from audit_log`)).rows);
 
 describe("getCheckoutResult", () => {
   it.each([

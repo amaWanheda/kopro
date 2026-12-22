@@ -7,6 +7,7 @@ export const RESET_REQUESTED_MESSAGE =
   "Si el correo está registrado, te enviamos un enlace para restablecer tu contraseña.";
 
 export const PASSWORD_MIN_LENGTH = 10;
+export const PASSWORD_MAX_LENGTH = 72;
 
 export const PASSWORD_RULE_HINT = `Mínimo ${PASSWORD_MIN_LENGTH} caracteres, con al menos una letra y un número, y distinta de tu correo.`;
 
@@ -15,13 +16,12 @@ export const passwordResetRequestSchema = z.object({ email: staffEmailSchema });
 
 /**
  * La regla de contraseña de la administración, la misma en todos los flujos
- * (restablecer, invitación y cambio desde «Mi cuenta»). 72 es el máximo que
- * admite Supabase Auth (bcrypt).
+ * (restablecer, invitación y cambio desde «Mi cuenta»).
  */
 export const passwordSchema = z
   .string("Escribe la nueva contraseña.")
   .min(PASSWORD_MIN_LENGTH, `La contraseña debe tener al menos ${PASSWORD_MIN_LENGTH} caracteres.`)
-  .max(72, "La contraseña debe tener máximo 72 caracteres.")
+  .max(PASSWORD_MAX_LENGTH, `La contraseña debe tener máximo ${PASSWORD_MAX_LENGTH} caracteres.`)
   .regex(/\p{L}/u, "La contraseña debe tener al menos una letra.")
   .regex(/\d/, "La contraseña debe tener al menos un número.");
 

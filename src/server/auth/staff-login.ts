@@ -1,54 +1,83 @@
 import "server-only";
 
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { isAPIError } from "better-auth/api";
 
-import { auditLog } from "@/db/schema";
-import { findActiveProject } from "@/server/projects";
+import { recordAudit } from "@/server/audit";
 
+import type { Auth } from "./better-auth";
 import { releaseAttempt, reserveAttempt, type LoginDeps } from "./login-attempts";
-import { staffMetadataSchema } from "./staff-claims";
+import { findStaffMember } from "./staff-members";
+
+/**
+ * Ingresa con Better Auth y devuelve el id del usuario, o null si el correo o la
+ * contraseña no coinciden, o si el usuario no puede abrir sesión (desactivado,
+ * invitado o con el proyecto inactivo: el hook de sesión lo impide).
+ */
+export async function signInWithPassword(
+  auth: Auth,
+  input: { email: string; password: string },
+  requestHeaders: Headers,
+): Promise<string | null> {
+  try {
+    const { user } = await auth.api.signInEmail({ body: input, headers: requestHeaders });
+    return user.id;
+  } catch (error) {
+    if (isAPIError(error)) return null;
+    throw error;
+  }
+}
 
 /**
  * Ingreso de la administración con correo y contraseña. Devuelve false ante
- * cualquier fallo, sin decir cuál. Si las credenciales son válidas pero el
- * usuario no es de la administración, cierra la sesión que abrió Supabase.
+ * cualquier fallo, sin decir cuál. El intento cuenta contra el límite por IP y
+ * por correo hasta que resulta correcto.
  */
 export async function loginStaff(
-  deps: LoginDeps,
-  supabase: SupabaseClient,
+  deps: LoginDeps & { auth: Auth; headers: Headers },
   input: { email: string; password: string },
   ip: string,
 ): Promise<boolean> {
+  const email = input.email.trim().toLowerCase();
   const attempt = await reserveAttempt(deps, [
     { scope: "staff_ip", value: ip },
-    { scope: "staff_user", value: input.email },
+    { scope: "staff_user", value: email },
   ]);
   if (!attempt) return false;
 
-  const { data, error } = await supabase.auth.signInWithPassword(input);
-  if (error) return false;
+  const userId = await signInWithPassword(deps.auth, { email, password: input.password }, deps.headers);
+  if (!userId) return false;
 
-  let accepted = false;
+  const member = await findStaffMember(deps.db, userId);
+  await recordAudit(deps.db, { authUserId: userId }, {
+    projectId: member?.projectId ?? null,
+    action: "auth.login",
+    entityType: "staff",
+    entityId: userId,
+    after: { role: member?.role ?? null },
+  });
+  await releaseAttempt(deps, attempt);
+  return true;
+}
+
+/**
+ * Cambia la contraseña de la sesión de `requestHeaders` con Better Auth y cierra
+ * las demás sesiones del usuario (la actual se renueva). False si la contraseña
+ * actual no es correcta.
+ */
+export async function changePasswordWithAuth(
+  auth: Auth,
+  requestHeaders: Headers,
+  current: string,
+  next: string,
+): Promise<boolean> {
   try {
-    const staff = staffMetadataSchema.safeParse(data.user.app_metadata);
-    if (!staff.success) return false;
-    const { role, project_id: projectId } = staff.data;
-    if (projectId !== null && !(await findActiveProject(deps.db, projectId))) return false;
-
-    await deps.db.insert(auditLog).values({
-      projectId,
-      actorType: "user",
-      actorUserId: data.user.id,
-      action: "auth.login",
-      entityType: "staff",
-      entityId: data.user.id,
-      after: { role },
-      createdAt: deps.now(),
+    await auth.api.changePassword({
+      body: { currentPassword: current, newPassword: next, revokeOtherSessions: true },
+      headers: requestHeaders,
     });
-    await releaseAttempt(deps, attempt);
-    accepted = true;
     return true;
-  } finally {
-    if (!accepted) await supabase.auth.signOut({ scope: "local" });
+  } catch (error) {
+    if (isAPIError(error) && error.body?.code === "INVALID_PASSWORD") return false;
+    throw error;
   }
 }

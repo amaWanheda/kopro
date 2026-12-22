@@ -61,8 +61,24 @@ test("el residente ingresa desde la portada y, con sesión, vuelve a su portal",
   await page.goto("/");
   await expect(page).toHaveURL(/\/portal$/);
 
+  // Cookie propia del portal: httpOnly, lax y con un token de 256 bits.
+  const sessionCookie = (await page.context().cookies()).find((c) => c.name === "kopro_resident_session");
+  expect(sessionCookie).toMatchObject({ httpOnly: true, sameSite: "Lax", path: "/" });
+  expect(sessionCookie?.value).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+  // La sesión del residente no abre el panel.
+  await page.goto("/admin");
+  await expect(page).toHaveURL(/\/admin\/ingresar$/);
+
+  await page.goto("/portal");
   await page.getByRole("button", { name: "Cerrar sesión" }).click();
   await expect(page.getByRole("combobox", { name: "Proyecto" })).toContainText(project);
+  await expect(page).toHaveURL(/:\d+\/$/);
+
+  // Cerrar sesión la revoca en la base: la cookie copiada antes ya no sirve.
+  if (!sessionCookie) throw new Error("Falta la cookie de sesión del residente.");
+  await page.context().addCookies([sessionCookie]);
+  await page.goto("/portal");
   await expect(page).toHaveURL(/:\d+\/$/);
 });
 

@@ -31,7 +31,7 @@ export default defineConfig({
       command: `pnpm build && pnpm start --port ${PORT}`,
       url: `http://localhost:${PORT}`,
       env: E2E_ENV,
-      // Siempre uno propio: otro servidor podría estar conectado al Supabase real.
+      // Siempre uno propio: otro servidor podría estar conectado a otra base.
       reuseExistingServer: false,
       timeout: 180_000,
     },

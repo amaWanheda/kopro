@@ -1,75 +1,54 @@
-import { createServerClient } from "@supabase/ssr";
+import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { ADMIN_FORGOT_PASSWORD_PATH, ADMIN_LOGIN_PATH } from "@/config/auth";
-import { SUPABASE_COOKIE_OPTIONS } from "@/server/auth/cookie-options";
-import {
-  activityCookieOptions,
-  getActivityConfig,
-  IDLE_LOGOUT_REASON,
-  isActivityFresh,
-  signActivity,
-  STAFF_ACTIVITY_COOKIE,
-} from "@/server/auth/staff-activity";
-import { staffMetadataSchema } from "@/server/auth/staff-claims";
+import { ADMIN_FORGOT_PASSWORD_PATH, ADMIN_LOGIN_PATH, IDLE_LOGOUT_REASON, RESIDENT_LOGIN_PATH } from "@/config/auth";
+import { AUTH_COOKIE_PREFIX } from "@/server/auth/better-auth";
+import { RESIDENT_SESSION_COOKIE } from "@/server/auth/cookie-options";
+import { getProxyAuth } from "@/server/auth/staff-auth";
+import { safeErrorDetail } from "@/server/errors";
 
 /**
- * Refresca la sesión de Supabase antes de renderizar, porque los Server
- * Components no pueden escribir cookies, y cierra el panel a quien no sea de la
- * administración. Es la primera barrera: la comprobación definitiva la hacen
- * `requireStaffSession`, `requireResidentSession` y cada server action.
+ * Primera barrera antes de renderizar (la definitiva la hacen
+ * `requireStaffSession`, `requireResidentSession` y cada server action):
+ * - Panel: valida la sesión de Better Auth y la renueva (los Server Components
+ *   no pueden escribir cookies). Sin sesión, o vencida por inactividad, al ingreso.
+ * - Portal: sin cookie de sesión del residente, al ingreso. La sesión (vigencia,
+ *   proyecto activo, residente asociado al lote) la comprueba la base en cada
+ *   petición, en `requireResidentSession`. La cookie del panel no cuenta aquí.
  */
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  const isLoginPage = pathname === ADMIN_LOGIN_PATH || pathname === ADMIN_FORGOT_PASSWORD_PATH;
-  const needsStaff = /^\/admin(\/|$)/.test(pathname) && !isLoginPage;
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-  if (!url || !key) {
-    return needsStaff ? redirectToAdminLogin(request) : NextResponse.next({ request });
+  if (/^\/admin(\/|$)/.test(pathname)) {
+    const isLoginPage = pathname === ADMIN_LOGIN_PATH || pathname === ADMIN_FORGOT_PASSWORD_PATH;
+    return isLoginPage ? NextResponse.next({ request }) : staffGate(request);
+  }
+  if (/^\/portal(\/|$)/.test(pathname) && !request.cookies.get(RESIDENT_SESSION_COOKIE)?.value) {
+    return NextResponse.redirect(new URL(RESIDENT_LOGIN_PATH, request.url));
+  }
+  return NextResponse.next({ request });
+}
+
+async function staffGate(request: NextRequest): Promise<NextResponse> {
+  const hadSession = getSessionCookie(request, { cookiePrefix: AUTH_COOKIE_PREFIX }) !== null;
+  let result;
+  try {
+    // getSession busca la sesión en la base y, si toca, alarga su vencimiento (inactividad).
+    result = await getProxyAuth().api.getSession({ headers: request.headers, returnHeaders: true });
+  } catch (error) {
+    console.error(`[proxy] falló la sesión del panel: ${safeErrorDetail(error)}`);
+    return redirectToAdminLogin(request);
   }
 
-  let response = NextResponse.next({ request });
-  const supabase = createServerClient(url, key, {
-    cookieOptions: SUPABASE_COOKIE_OPTIONS,
-    cookies: {
-      getAll() {
-        return request.cookies.getAll();
-      },
-      setAll(cookiesToSet, headers) {
-        for (const { name, value } of cookiesToSet) request.cookies.set(name, value);
-        response = NextResponse.next({ request });
-        for (const { name, value, options } of cookiesToSet) {
-          response.cookies.set(name, value, options);
-        }
-        for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
-      },
-    },
-  });
-
-  // getClaims valida el JWT y, si venció, lo refresca y llama a setAll.
-  const { data } = await supabase.auth.getClaims();
-  if (!needsStaff) return response;
-
-  const toLogin = (reason?: string) => {
-    const redirect = redirectToAdminLogin(request, reason);
-    // Conserva las cookies que Supabase haya refrescado o borrado.
-    for (const cookie of response.cookies.getAll()) redirect.cookies.set(cookie);
-    return redirect;
-  };
-  const userId = data?.claims.sub;
-  if (!userId || !staffMetadataSchema.safeParse(data.claims.app_metadata).success) return toLogin();
-
-  // Inactividad: pasado el plazo, se cierra la sesión en Supabase y se vuelve al ingreso.
-  const activity = getActivityConfig();
-  const now = new Date();
-  if (!activity || !isActivityFresh(activity, request.cookies.get(STAFF_ACTIVITY_COOKIE)?.value, userId, now)) {
-    await supabase.auth.signOut({ scope: "local" });
-    const redirect = toLogin(IDLE_LOGOUT_REASON);
-    redirect.cookies.delete(STAFF_ACTIVITY_COOKIE);
+  if (!result.response) {
+    // Había cookie pero la sesión ya no sirve: venció por inactividad o se cerró.
+    const redirect = redirectToAdminLogin(request, hadSession ? IDLE_LOGOUT_REASON : undefined);
+    for (const { name } of request.cookies.getAll()) {
+      if (name.endsWith(`${AUTH_COOKIE_PREFIX}.session_token`)) redirect.cookies.delete(name);
+    }
     return redirect;
   }
-  response.cookies.set(STAFF_ACTIVITY_COOKIE, signActivity(activity, userId, now), activityCookieOptions(activity));
+  const response = NextResponse.next({ request });
+  for (const cookie of result.headers.getSetCookie()) response.headers.append("set-cookie", cookie);
   return response;
 }
 
@@ -80,5 +59,5 @@ function redirectToAdminLogin(request: NextRequest, reason?: string): NextRespon
 }
 
 export const config = {
-  matcher: ["/", "/portal/:path*", "/admin/:path*", "/restablecer/:path*"],
+  matcher: ["/", "/portal/:path*", "/admin/:path*"],
 };

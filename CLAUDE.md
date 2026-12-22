@@ -23,6 +23,13 @@ Tipografía: Montserrat (Google Fonts, cargada con `next/font`) como fuente úni
 
 Todo es de prueba hasta lograr lo que queremos. No hay datos reales ni producción. Claude puede borrar, editar y crear datos en la base de datos de desarrollo, resetearla, rehacer migraciones y eliminar o reescribir código y archivos sin pedir confirmación. Las reglas de diseño de la app (dinero inmutable, `audit_log`, aislamiento por proyecto) se siguen implementando en el código: lo que se puede borrar libremente son los datos y el código de prueba, no esas garantías del producto. Esta libertad no incluye git ni secretos.
 
+## Entornos
+
+- Desarrollo: en local, con MariaDB 11.8 instalada con Homebrew.
+- Pruebas: app en Vercel y MariaDB en Layerbase (con ProxySQL delante), solo con datos ficticios. Conexión con TLS verificado, obligatorio fuera de local. Los comandos `*:preview` (`db:check:preview`, `db:migrate:preview`, `db:seed:preview`, `admin:create:preview`) leen `.env.preview.local` y los ejecuta Juan.
+- Producción (más adelante, con operaciones reales): todo en Hostinger, en un plan web o cloud (app y base de datos MariaDB, compatible con MySQL). Aún no se ha migrado.
+- Supabase ya no se usa.
+
 ## Modelo de negocio
 
 - **Proyecto** (antes "conjunto"): agrupa los lotes. Lo crea un `superadmin` y la lista crece con cada proyecto nuevo.
@@ -40,7 +47,7 @@ Entra directo, sin código OTP. Toda búsqueda se filtra por el proyecto elegido
 
 ### Ingreso de administración
 
-Ingreso de administración (`superadmin`, `admin`, `consejo`, `contador`) al portal del administrador: usuario y contraseña con Supabase Auth. Mensaje genérico ante fallos y límite de intentos fallidos.
+Ingreso de administración (`superadmin`, `admin`, `consejo`, `contador`) al portal del administrador: correo y contraseña con Better Auth (adaptador de Drizzle sobre MariaDB), sin registro público. El rol, el proyecto y el estado están en `staff_members` y se comprueban en el servidor en cada acción. Invitación y restablecimiento con enlace de un solo uso y caducidad; el superadmin nunca ve ni escribe contraseñas ajenas. Mensaje genérico ante fallos y límite de intentos fallidos.
 
 ## Comandos
 
@@ -56,17 +63,17 @@ Antes de dar una tarea por terminada: `pnpm typecheck && pnpm lint && pnpm test`
 ## Stack
 
 - Next.js (App Router) + TypeScript en modo estricto. Prohibido `any` y `@ts-ignore`.
-- PostgreSQL + Drizzle ORM. Todo cambio de esquema va con migración versionada.
+- MariaDB + Drizzle ORM (dialecto `mysql`), en migración desde PostgreSQL. Todo cambio de esquema va con migración versionada.
 - Zod para validar toda entrada: formularios, server actions, route handlers, webhooks, importaciones.
 - UI: shadcn/ui + Tailwind; tablas con TanStack Table. Portal del residente como PWA.
 - Pagos: PSE mediante pasarela con webhooks.
 - Mensajería: WhatsApp Cloud API, SMS como respaldo, correo transaccional.
 - Tareas en segundo plano con reintentos (mensajes, comprobantes, conciliación).
-- Hosting: Vercel. Errores: Sentry.
+- Hosting: Vercel en pruebas; Hostinger en producción (ver Entornos). Errores: Sentry.
 
-Decidido: PostgreSQL en Supabase, autenticación con Supabase Auth, pasarela Wompi. Ingreso del residente: proyecto + manzana + lote + cédula, sin OTP. Ingreso de administración: usuario y contraseña.
+Decidido: MariaDB en Hostinger como base de datos de producción, pasarela Wompi. Ingreso del residente: proyecto + manzana + lote + cédula, sin OTP, con sesión propia en MariaDB (`resident_sessions`, solo el hash del token, cookie httpOnly). Ingreso de administración: correo y contraseña con Better Auth.
 
-POR DEFINIR (no elijas sin preguntar): tareas en segundo plano (Trigger.dev o Inngest); proveedor de WhatsApp/SMS y de correo; dominio para `RESIDENT_AUTH_EMAIL_DOMAIN`.
+POR DEFINIR (no elijas sin preguntar): tareas en segundo plano (Trigger.dev o Inngest); proveedor de WhatsApp/SMS y de correo.
 
 ## Estructura
 

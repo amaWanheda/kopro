@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import writeXlsxFile from "write-excel-file/node";
 
-import { createPanelDb, LOT_1, LOT_OTHER_PROJECT, P1, P2, panelSession } from "@/test/panel";
+import { sharedPanelDb, LOT_1, LOT_OTHER_PROJECT, P1, P2, panelSession } from "@/test/panel";
 
 import {
   importResidentFile,
@@ -14,6 +14,8 @@ import {
 import { createResident } from "./residents";
 import { ForbiddenError } from "./session";
 import { readTable } from "./table-file";
+
+const panelDb = sharedPanelDb();
 
 const SECRET = "s".repeat(32);
 const LOT_10_2 = "20000000-0000-4000-8000-000000000002";
@@ -124,7 +126,7 @@ describe("plantilla", () => {
 
 describe("importResidentFile", () => {
   const deps = async (role: Parameters<typeof panelSession>[0] = "admin", projectId = P1) => {
-    const ctx = await createPanelDb();
+    const ctx = await panelDb.fresh();
     return { ctx, deps: { db: ctx.db, session: panelSession(role, projectId), secret: SECRET } };
   };
   const file = csv(
@@ -145,14 +147,14 @@ describe("importResidentFile", () => {
     expect(review.errors).toEqual([]);
     expect(await importResidentFile(d, valid, { residents: 1, lots: 2 })).toEqual({ residents: 1, lots: 2 });
 
-    const links = await ctx.pg.query<{ lot_id: string; status: string; project_id: string }>(
+    const links = await ctx.sql.query<{ lot_id: string; status: string; project_id: string }>(
       `select lr.lot_id, l.status, lr.project_id from lot_residents lr join lots l on l.id = lr.lot_id order by lr.lot_id`,
     );
     expect(links.rows).toEqual([
       { lot_id: LOT_10_2, status: "sold", project_id: P1 },
       { lot_id: LOT_4_2, status: "sold", project_id: P1 },
     ]);
-    const stored = await ctx.pg.query(`select data_consent_at, document_last4 from residents`);
+    const stored = await ctx.sql.query(`select data_consent_at, document_last4 from residents`);
     expect(stored.rows).toEqual([{ data_consent_at: null, document_last4: "4050" }]);
 
     const log = await ctx.audit();
@@ -178,14 +180,14 @@ describe("importResidentFile", () => {
     const review = await reviewResidentFile(d, file);
     expect(review.errors).toEqual([{ row: 4, message: expect.stringMatching(/4, lote 12 está vendido/) }]);
     await expect(importResidentFile(d, file, { residents: 1, lots: 2 })).rejects.toThrow(/errores/);
-    expect((await ctx.pg.query(`select 1 from residents`)).rows).toHaveLength(0);
+    expect((await ctx.sql.query(`select 1 from residents`)).rows).toHaveLength(0);
     expect(await ctx.audit()).toEqual([]);
   });
 
   it("no importa si el resultado cambió desde la vista previa", async () => {
     const { ctx, deps: d } = await deps();
     await expect(importResidentFile(d, valid, { residents: 1, lots: 1 })).rejects.toThrow(/cambió/);
-    expect((await ctx.pg.query(`select 1 from residents`)).rows).toHaveLength(0);
+    expect((await ctx.sql.query(`select 1 from residents`)).rows).toHaveLength(0);
   });
 
   it("si otro asignó un lote entre la revisión y el guardado, no importa nada", async () => {
@@ -205,9 +207,9 @@ describe("importResidentFile", () => {
       },
     );
     await expect(importResidentFile(d, valid, { residents: 1, lots: 2 })).rejects.toThrow(/errores/);
-    const names = await ctx.pg.query(`select full_name from residents`);
+    const names = await ctx.sql.query(`select full_name from residents`);
     expect(names.rows).toEqual([{ full_name: "Pedro Ruiz" }]);
-    expect(await ctx.pg.query(`select status from lots where id = '${LOT_10_2}'`)).toMatchObject({
+    expect(await ctx.sql.query(`select status from lots where id = '${LOT_10_2}'`)).toMatchObject({
       rows: [{ status: "available" }],
     });
   });
@@ -222,7 +224,7 @@ describe("importResidentFile", () => {
       residents: 1,
       lots: 1,
     });
-    const links = await ctx.pg.query(`select lot_id, project_id from lot_residents`);
+    const links = await ctx.sql.query(`select lot_id, project_id from lot_residents`);
     expect(links.rows).toEqual([{ lot_id: LOT_OTHER_PROJECT, project_id: P2 }]);
     // En P1 la 10-2 sigue libre.
     const p1 = await reviewResidentFile({ ...d, session: panelSession("admin", P1) }, valid);

@@ -1,33 +1,31 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { z } from "zod";
 
-import { PASSWORD_RESET_PATH } from "@/config/auth";
-import { logLoginFailure } from "@/server/auth/login-service";
-import { establishEmailLinkSession } from "@/server/auth/supabase";
-
-const linkSchema = z.object({
-  token_hash: z.string().min(1).max(512),
-  type: z.enum(["recovery", "invite"]),
-});
+import {
+  PASSWORD_LINK_COOKIE,
+  PASSWORD_LINK_COOKIE_MAX_AGE_SECONDS,
+  PASSWORD_RESET_PATH,
+} from "@/config/auth";
+import { isTokenFormat } from "@/server/auth/password-links";
 
 /**
- * Destino de los enlaces de invitación y de restablecimiento. Canjea el
- * `token_hash` en el servidor (sesión en cookies httpOnly) y lleva a fijar la
- * contraseña. Las plantillas de correo de Supabase deben apuntar aquí con
- * `?token_hash={{ .TokenHash }}&type=invite|recovery`.
+ * Destino de los enlaces de invitación y de restablecimiento. No usa el enlace:
+ * guarda el token en una cookie httpOnly y lleva a `/restablecer`, que lo valida.
+ * Así abrirlo (o que lo abra un antivirus del correo) no lo gasta.
  */
 export async function GET(request: NextRequest) {
   const target = new URL(PASSWORD_RESET_PATH, request.url);
-  const parsed = linkSchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
-  if (!parsed.success) {
-    target.searchParams.set("error", "enlace");
-    return NextResponse.redirect(target);
+  const token = request.nextUrl.searchParams.get("token") ?? "";
+  const response = NextResponse.redirect(target);
+  if (!isTokenFormat(token)) {
+    response.cookies.delete(PASSWORD_LINK_COOKIE);
+    return response;
   }
-  try {
-    await establishEmailLinkSession(parsed.data.type, parsed.data.token_hash);
-  } catch (error) {
-    logLoginFailure("passwordLink", error);
-    target.searchParams.set("error", "enlace");
-  }
-  return NextResponse.redirect(target);
+  response.cookies.set(PASSWORD_LINK_COOKIE, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: PASSWORD_RESET_PATH,
+    maxAge: PASSWORD_LINK_COOKIE_MAX_AGE_SECONDS,
+  });
+  return response;
 }

@@ -4,27 +4,26 @@ import {
   check,
   foreignKey,
   index,
-  integer,
-  pgEnum,
+  int,
+  mysqlEnum,
+  mysqlTable,
   primaryKey,
-  pgTable,
   text,
-  timestamp,
+  tinyint,
   unique,
-  uniqueIndex,
-  uuid,
-} from "drizzle-orm/pg-core";
-
-import { authUsers } from "drizzle-orm/supabase";
+  varchar,
+} from "drizzle-orm/mysql-core";
 
 import { MAX_COP_FOR_CENTS } from "../../lib/money";
 
 import { adjustments } from "./adjustments";
+import { id, utcDatetime, utcNow, uuid } from "./columns";
 import { fees } from "./fees";
-import { residents } from "./residents";
 import { lots } from "./lots";
+import { residents } from "./residents";
+import { users } from "./users";
 
-export const paymentProvider = pgEnum("payment_provider", ["wompi"]);
+export const PAYMENT_PROVIDERS = ["wompi"] as const;
 
 /**
  * Estados de una transacción de Wompi (`PENDING`, `APPROVED`, ...), en
@@ -32,40 +31,41 @@ export const paymentProvider = pgEnum("payment_provider", ["wompi"]);
  * no coincide con el intento, y no se aplicó nada (lo revisa la administración).
  */
 export const PAYMENT_INTENT_STATUSES = ["pending", "approved", "declined", "voided", "error", "mismatch"] as const;
-export const paymentIntentStatus = pgEnum("payment_intent_status", PAYMENT_INTENT_STATUSES);
 
+/** Id de la transacción en la pasarela. */
+const providerTransactionId = (name = "provider_transaction_id") => varchar(name, { length: 255 });
 
 /**
  * Intento de pago iniciado desde el portal. NO es un pago: el pago inmutable
  * (`payments`) solo se crea cuando la pasarela lo aprueba. Lo único que cambia
  * es el estado, una sola vez de `pending` a un estado final (trigger
- * `payment_intents_guard`); nunca se borra.
+ * `payment_intents_guard_update`); nunca se borra.
  */
-export const paymentIntents = pgTable(
+export const paymentIntents = mysqlTable(
   "payment_intents",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     projectId: uuid("project_id").notNull(),
     lotId: uuid("lot_id").notNull(),
     residentId: uuid("resident_id").notNull(),
-    provider: paymentProvider("provider").notNull(),
+    provider: mysqlEnum("provider", PAYMENT_PROVIDERS).notNull(),
     /** Referencia que enviamos a la pasarela. Única en todo el sistema. */
-    reference: text("reference").notNull().unique(),
+    reference: varchar("reference", { length: 255 }).notNull().unique(),
     /** Pesos COP enteros. A Wompi se envía en centavos (`copToCents`). */
     amount: bigint("amount", { mode: "number" }).notNull(),
-    status: paymentIntentStatus("status").notNull().default("pending"),
+    status: mysqlEnum("status", PAYMENT_INTENT_STATUSES).notNull().default("pending"),
     /** Id de la transacción en Wompi. */
-    providerTransactionId: text("provider_transaction_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    providerTransactionId: providerTransactionId(),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
     /**
      * Hasta cuándo Wompi deja iniciar el pago (`expiration-time` del checkout,
      * incluido en la firma). Después, el intento queda vencido sin cambiar de
      * estado: el webhook aún puede finalizar un pago iniciado antes.
      */
-    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: utcDatetime("expires_at").notNull(),
+    updatedAt: utcDatetime("updated_at").notNull().default(utcNow),
     /** Cuándo llegó a su estado final (approved, declined, voided o error). */
-    finalizedAt: timestamp("finalized_at", { withTimezone: true }),
+    finalizedAt: utcDatetime("finalized_at"),
   },
   (t) => [
     unique("payment_intents_project_id_unique").on(t.projectId, t.id),
@@ -84,7 +84,7 @@ export const paymentIntents = pgTable(
     check("payment_intents_amount_positive", sql`${t.amount} > 0`),
     // En centavos (× 100) debe seguir siendo un entero seguro de JavaScript.
     check("payment_intents_amount_max", sql`${t.amount} <= ${sql.raw(String(MAX_COP_FOR_CENTS))}`),
-    check("payment_intents_reference_format", sql`${t.reference} ~ '^[A-Za-z0-9_-]{1,255}$'`),
+    check("payment_intents_reference_format", sql`${t.reference} regexp '^[A-Za-z0-9_-]{1,255}$'`),
     check(
       "payment_intents_approved_has_tx",
       sql`${t.status} <> 'approved' or ${t.providerTransactionId} is not null`,
@@ -95,18 +95,17 @@ export const paymentIntents = pgTable(
     ),
     check("payment_intents_expires_after_created", sql`${t.expiresAt} > ${t.createdAt}`),
     index("payment_intents_project_created_idx").on(t.projectId, t.createdAt),
-    index("payment_intents_lot_pending_idx")
-      .on(t.projectId, t.lotId, t.residentId, t.expiresAt)
-      .where(sql`${t.status} = 'pending'`),
+    // Intentos vigentes de un lote y residente (MariaDB no tiene índices parciales: el estado va en el índice).
+    index("payment_intents_lot_pending_idx").on(t.projectId, t.lotId, t.residentId, t.status, t.expiresAt),
   ],
-).enableRLS();
+);
 
 /**
  * Imputación PREVISTA de un intento: cuánto iría a intereses y a capital de
  * cada cuota, calculado al crear el intento. Inmutable. Es solo una previsión:
  * el webhook recalcula con la fecha real del pago y guarda `payment_allocations`.
  */
-export const paymentIntentAllocations = pgTable(
+export const paymentIntentAllocations = mysqlTable(
   "payment_intent_allocations",
   {
     projectId: uuid("project_id").notNull(),
@@ -135,27 +134,27 @@ export const paymentIntentAllocations = pgTable(
     ),
     index("payment_intent_allocations_fee_idx").on(t.feeId),
   ],
-).enableRLS();
+);
 
 /**
  * Pago aprobado. Inmutable. Se inserta en la misma transacción que la
  * actualización del saldo y el comprobante. La unicidad por transacción
  * de la pasarela hace idempotente el webhook.
  */
-export const payments = pgTable(
+export const payments = mysqlTable(
   "payments",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     projectId: uuid("project_id").notNull(),
     lotId: uuid("lot_id").notNull(),
     intentId: uuid("intent_id").notNull().unique(),
-    provider: paymentProvider("provider").notNull(),
-    providerTransactionId: text("provider_transaction_id").notNull(),
+    provider: mysqlEnum("provider", PAYMENT_PROVIDERS).notNull(),
+    providerTransactionId: providerTransactionId().notNull(),
     /** Medio de pago reportado por la pasarela, p. ej. `PSE`. */
     paymentMethod: text("payment_method").notNull(),
     amount: bigint("amount", { mode: "number" }).notNull(),
-    paidAt: timestamp("paid_at", { withTimezone: true }).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    paidAt: utcDatetime("paid_at").notNull(),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
   },
   (t) => [
     unique("payments_provider_tx_unique").on(t.provider, t.providerTransactionId),
@@ -175,14 +174,14 @@ export const payments = pgTable(
     index("payments_project_paid_idx").on(t.projectId, t.paidAt),
     index("payments_lot_idx").on(t.lotId),
   ],
-).enableRLS();
+);
 
 /**
  * Imputación REAL de un pago registrado: intereses y capital por cuota, con la
  * fecha real del pago. La escribe el webhook en la misma transacción del pago.
  * Inmutable. Es la fuente de "lo pagado" para el saldo y la mora.
  */
-export const paymentAllocations = pgTable(
+export const paymentAllocations = mysqlTable(
   "payment_allocations",
   {
     projectId: uuid("project_id").notNull(),
@@ -211,17 +210,17 @@ export const paymentAllocations = pgTable(
     ),
     index("payment_allocations_fee_idx").on(t.feeId),
   ],
-).enableRLS();
+);
 
 /** Comprobante de pago. Uno por pago, con consecutivo por proyecto. Inmutable. */
-export const receipts = pgTable(
+export const receipts = mysqlTable(
   "receipts",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     projectId: uuid("project_id").notNull(),
     paymentId: uuid("payment_id").notNull().unique(),
-    number: integer("number").notNull(),
-    issuedAt: timestamp("issued_at", { withTimezone: true }).notNull().defaultNow(),
+    number: int("number").notNull(),
+    issuedAt: utcDatetime("issued_at").notNull().default(utcNow),
   },
   (t) => [
     unique("receipts_project_number_unique").on(t.projectId, t.number),
@@ -232,7 +231,7 @@ export const receipts = pgTable(
     }),
     check("receipts_number_positive", sql`${t.number} > 0`),
   ],
-).enableRLS();
+);
 
 /**
  * Saldo a favor de un lote. Sale de un pago que superó el saldo (`payment_id`)
@@ -243,10 +242,10 @@ export const receipts = pgTable(
  * `credited_at` con la imputación global (primero la mora de todas las cuotas,
  * de la más antigua a la más nueva; luego el capital en el mismo orden).
  */
-export const lotCredits = pgTable(
+export const lotCredits = mysqlTable(
   "lot_credits",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     projectId: uuid("project_id").notNull(),
     lotId: uuid("lot_id").notNull(),
     /** El pago que dejó el excedente. Uno por pago. */
@@ -259,8 +258,8 @@ export const lotCredits = pgTable(
     refundedCapital: bigint("refunded_capital", { mode: "number" }),
     refundedInterest: bigint("refunded_interest", { mode: "number" }),
     /** Fecha del pago o del ajuste: desde ahí está disponible. */
-    creditedAt: timestamp("credited_at", { withTimezone: true }).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    creditedAt: utcDatetime("credited_at").notNull(),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
   },
   (t) => [
     foreignKey({
@@ -274,7 +273,10 @@ export const lotCredits = pgTable(
       foreignColumns: [adjustments.projectId, adjustments.lotId, adjustments.id],
     }),
     check("lot_credits_amount_positive", sql`${t.amount} > 0`),
-    check("lot_credits_one_source", sql`num_nonnulls(${t.paymentId}, ${t.adjustmentId}) = 1`),
+    check(
+      "lot_credits_one_source",
+      sql`(${t.paymentId} is not null) + (${t.adjustmentId} is not null) = 1`,
+    ),
     check(
       "lot_credits_refund_breakdown",
       sql`case when ${t.adjustmentId} is null then ${t.refundedCapital} is null and ${t.refundedInterest} is null
@@ -284,9 +286,9 @@ export const lotCredits = pgTable(
     ),
     index("lot_credits_lot_idx").on(t.projectId, t.lotId),
   ],
-).enableRLS();
+);
 
-export const webhookEventOutcome = pgEnum("webhook_event_outcome", [
+export const WEBHOOK_EVENT_OUTCOMES = [
   /** Pago aprobado y aplicado. */
   "applied",
   /** Intento cerrado como rechazado, anulado o con error. */
@@ -299,27 +301,27 @@ export const webhookEventOutcome = pgEnum("webhook_event_outcome", [
   "unknown_reference",
   /** Aprobado pero sin aplicar (p. ej. falta el IBC): se reprocesa desde el panel. */
   "unapplied",
-]);
+] as const;
 
 /**
  * Transacciones de la pasarela ya procesadas por el webhook, con su estado
  * final. Una por transacción: el mismo evento dos veces no hace nada la
  * segunda. Inmutable. `project_id` es null si la referencia no era nuestra.
  */
-export const paymentWebhookEvents = pgTable(
+export const paymentWebhookEvents = mysqlTable(
   "payment_webhook_events",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
-    provider: paymentProvider("provider").notNull(),
-    providerTransactionId: text("provider_transaction_id").notNull(),
+    id: id(),
+    provider: mysqlEnum("provider", PAYMENT_PROVIDERS).notNull(),
+    providerTransactionId: providerTransactionId().notNull(),
     projectId: uuid("project_id"),
     intentId: uuid("intent_id"),
     /** Estado final que confirmó la API de la pasarela. */
-    status: paymentIntentStatus("status").notNull(),
-    outcome: webhookEventOutcome("outcome").notNull(),
+    status: mysqlEnum("status", PAYMENT_INTENT_STATUSES).notNull(),
+    outcome: mysqlEnum("outcome", WEBHOOK_EVENT_OUTCOMES).notNull(),
     /** `timestamp` firmado del evento: fecha del pago si Wompi no informa `finalized_at`. */
-    eventAt: timestamp("event_at", { withTimezone: true }),
-    processedAt: timestamp("processed_at", { withTimezone: true }).notNull().defaultNow(),
+    eventAt: utcDatetime("event_at"),
+    processedAt: utcDatetime("processed_at").notNull().default(utcNow),
   },
   (t) => [
     unique("payment_webhook_events_provider_tx_unique").on(t.provider, t.providerTransactionId),
@@ -334,7 +336,7 @@ export const paymentWebhookEvents = pgTable(
     ),
     check("payment_webhook_events_final_status", sql`${t.status} <> 'pending'`),
   ],
-).enableRLS();
+);
 
 export const PAYMENT_ALERT_KINDS = [
   /** Un pago o un ajuste (mora pagada de más) dejó saldo a favor. */
@@ -352,37 +354,43 @@ export const PAYMENT_ALERT_KINDS = [
   /** Un residente no pudo pagar porque falta un parámetro de mora (IBC o tasa). */
   "missing_parameter",
 ] as const;
-export const paymentAlertKind = pgEnum("payment_alert_kind", PAYMENT_ALERT_KINDS);
 
 /**
  * Alertas de pagos para la administración. Solo cambia una vez: cuando alguien
- * la marca como revisada (trigger `payment_alerts_guard`). Nunca se borra.
+ * la marca como revisada (trigger `payment_alerts_guard_update`). Nunca se borra.
  * Sin datos personales.
  */
-export const paymentAlerts = pgTable(
+export const paymentAlerts = mysqlTable(
   "payment_alerts",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     projectId: uuid("project_id").notNull(),
     lotId: uuid("lot_id").notNull(),
-    kind: paymentAlertKind("kind").notNull(),
+    kind: mysqlEnum("kind", PAYMENT_ALERT_KINDS).notNull(),
     intentId: uuid("intent_id"),
     paymentId: uuid("payment_id"),
     /** Ajuste que dejó saldo a favor (alertas `credit` de un ajuste). */
     adjustmentId: uuid("adjustment_id"),
     /** Null en alertas que no son de una transacción (`missing_parameter`, saldo a favor de un ajuste). */
-    providerTransactionId: text("provider_transaction_id"),
+    providerTransactionId: providerTransactionId(),
     /** Motivo legible para la administración, sin datos personales. */
     reason: text("reason"),
     /** Evita repetir alertas abiertas sin transacción (p. ej. `proyecto:motivo`). */
-    dedupeKey: text("dedupe_key"),
+    dedupeKey: varchar("dedupe_key", { length: 255 }),
     /** Pesos: el saldo a favor, o lo que informó la pasarela. */
     amount: bigint("amount", { mode: "number" }),
     /** Pesos que esperábamos (en inconsistencias de monto). */
     expectedAmount: bigint("expected_amount", { mode: "number" }),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
-    reviewedBy: uuid("reviewed_by").references(() => authUsers.id),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
+    reviewedAt: utcDatetime("reviewed_at"),
+    reviewedBy: uuid("reviewed_by").references(() => users.id),
+    /**
+     * 1 mientras la alerta está abierta, null revisada: con `dedupe_key` sostiene una
+     * alerta abierta por clave (MariaDB no tiene índices parciales).
+     */
+    openMarker: tinyint("open_marker").generatedAlwaysAs(sql`case when reviewed_at is null then 1 end`, {
+      mode: "stored",
+    }),
   },
   (t) => [
     unique("payment_alerts_kind_tx_unique").on(t.kind, t.providerTransactionId),
@@ -410,16 +418,15 @@ export const paymentAlerts = pgTable(
     // De qué trata: una transacción, un motivo sin transacción (dedupe) o un ajuste. Exactamente uno.
     check(
       "payment_alerts_subject",
-      sql`num_nonnulls(${t.providerTransactionId}, ${t.dedupeKey}, ${t.adjustmentId}) = 1`,
+      sql`(${t.providerTransactionId} is not null) + (${t.dedupeKey} is not null) + (${t.adjustmentId} is not null) = 1`,
     ),
     check(
       "payment_alerts_adjustment_kind",
       sql`${t.adjustmentId} is null or ${t.kind} = 'credit'`,
     ),
-    uniqueIndex("payment_alerts_adjustment_unique").on(t.adjustmentId).where(sql`${t.adjustmentId} is not null`),
-    uniqueIndex("payment_alerts_open_dedupe_unique")
-      .on(t.dedupeKey)
-      .where(sql`${t.reviewedAt} is null and ${t.dedupeKey} is not null`),
-    index("payment_alerts_open_idx").on(t.projectId).where(sql`${t.reviewedAt} is null`),
+    // Los null no chocan en un único: equivale al índice parcial `where adjustment_id is not null`.
+    unique("payment_alerts_adjustment_unique").on(t.adjustmentId),
+    unique("payment_alerts_open_dedupe_unique").on(t.dedupeKey, t.openMarker),
+    index("payment_alerts_open_idx").on(t.projectId, t.reviewedAt),
   ],
-).enableRLS();
+);

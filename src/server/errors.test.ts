@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getStaffPasswordRedirectUrl } from "./auth/env";
+import { getStaffAuthEnv } from "./auth/env";
 import { safeErrorDetail } from "./errors";
 
 afterEach(() => {
@@ -9,23 +9,21 @@ afterEach(() => {
 
 describe("safeErrorDetail", () => {
   it("si falta configuración, el log dice qué variable (solo el nombre, nunca el valor)", () => {
-    vi.stubEnv("STAFF_PASSWORD_REDIRECT_URL", "");
+    vi.stubEnv("BETTER_AUTH_SECRET", "");
     let caught: unknown;
     try {
-      getStaffPasswordRedirectUrl();
+      getStaffAuthEnv();
     } catch (error) {
       caught = error;
     }
-    expect(safeErrorDetail(caught)).toMatch(/STAFF_PASSWORD_REDIRECT_URL/);
+    expect(safeErrorDetail(caught)).toMatch(/BETTER_AUTH_SECRET/);
   });
 
-  it.each(["", "no-es-url", "https://app.test/otra-ruta"])(
-    "con STAFF_PASSWORD_REDIRECT_URL=%j también lo dice",
-    (value) => {
-      vi.stubEnv("STAFF_PASSWORD_REDIRECT_URL", value);
-      expect(() => getStaffPasswordRedirectUrl()).toThrow(/STAFF_PASSWORD_REDIRECT_URL/);
-    },
-  );
+  it.each(["", "corto", "no-es-url"])("con APP_URL=%j y un secreto corto lo dice", (value) => {
+    vi.stubEnv("BETTER_AUTH_SECRET", "corto");
+    vi.stubEnv("APP_URL", value);
+    expect(() => getStaffAuthEnv()).toThrow(/BETTER_AUTH_SECRET, APP_URL/);
+  });
 
   it("de un error cualquiera solo registra el tipo, no el mensaje", () => {
     expect(safeErrorDetail(new Error("ana@demo.co"))).toBe("Error");

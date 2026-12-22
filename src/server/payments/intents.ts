@@ -14,6 +14,7 @@ import type { ResidentSession } from "../auth/resident-session";
 import type { Db } from "../auth/types";
 import { UserError } from "../errors";
 import { assertRole, ForbiddenError } from "../session";
+import { inTransaction } from "../transaction";
 
 import { allocatePayment } from "./allocation";
 import { advanceCharge } from "./fee-visibility";
@@ -98,7 +99,15 @@ export async function createPaymentIntent(
   const asOf = deps.today ?? toBogotaDay(now);
   const scope = { projectId: session.projectId, lotId: session.lotId };
 
-  return db.transaction(async (tx) => {
+  return inTransaction(db, async (tx) => {
+    // Serializa los pagos del lote: dos clics seguidos no crean dos intentos. Va primero: en
+    // REPEATABLE READ la instantánea se fija en la primera lectura sin bloqueo, y debe ver el
+    // intento que el clic anterior acaba de crear y los pagos ya aplicados.
+    await tx
+      .select({ id: lots.id })
+      .from(lots)
+      .where(and(eq(lots.projectId, scope.projectId), eq(lots.id, scope.lotId)))
+      .for("update");
     // Defensa extra: el residente sigue asociado al lote, dentro del proyecto de la sesión.
     const [link] = await tx
       .select({ lotId: lotResidents.lotId })
@@ -111,12 +120,6 @@ export async function createPaymentIntent(
         ),
       );
     if (!link) throw new ForbiddenError();
-    // Serializa los pagos del lote: dos clics seguidos no crean dos intentos.
-    await tx
-      .select({ id: lots.id })
-      .from(lots)
-      .where(and(eq(lots.projectId, scope.projectId), eq(lots.id, scope.lotId)))
-      .for("update");
 
     const balance = toResidentBalance(await computeLotBalance(tx, scope, asOf));
     const { amount, items } =
@@ -141,16 +144,11 @@ export async function createPaymentIntent(
 
     const expiresAt = new Date(now.getTime() + checkout.ttl * MINUTE_MS);
     expiresAt.setUTCMilliseconds(0);
-    const [intent] = await tx
+    // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
+    const intent = { id: crypto.randomUUID(), reference, amount, expiresAt };
+    await tx
       .insert(paymentIntents)
-      .values({ ...scope, residentId: session.residentId, provider: "wompi", reference, amount, createdAt: now, expiresAt })
-      .returning({
-        id: paymentIntents.id,
-        reference: paymentIntents.reference,
-        amount: paymentIntents.amount,
-        expiresAt: paymentIntents.expiresAt,
-      });
-    if (!intent) throw new Error("No se creó el intento de pago.");
+      .values({ ...intent, ...scope, residentId: session.residentId, provider: "wompi", createdAt: now });
 
     await tx.insert(paymentIntentAllocations).values(
       allocation.map((a) => ({ ...scope, intentId: intent.id, feeId: a.feeId, interest: a.interest, capital: a.capital })),

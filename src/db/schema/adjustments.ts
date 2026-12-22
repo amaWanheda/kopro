@@ -4,25 +4,24 @@ import {
   check,
   foreignKey,
   index,
-  pgEnum,
-  pgTable,
+  mysqlEnum,
+  mysqlTable,
   text,
-  timestamp,
+  tinyint,
   unique,
-  uniqueIndex,
-  uuid,
-} from "drizzle-orm/pg-core";
-import { authUsers } from "drizzle-orm/supabase";
+} from "drizzle-orm/mysql-core";
 
+import { id, utcDatetime, utcNow, uuid } from "./columns";
 import { feeMonths, fees } from "./fees";
-import { payments } from "./payments";
 import { lots } from "./lots";
+import { payments } from "./payments";
+import { users } from "./users";
 
 /**
  * `manual`: corrección de la administración. `payment_reversal`: reversión de
  * un pago que la pasarela anuló después de aprobarlo.
  */
-export const adjustmentKind = pgEnum("adjustment_kind", ["manual", "payment_reversal"]);
+export const ADJUSTMENT_KINDS = ["manual", "payment_reversal"] as const;
 
 /**
  * Ajuste al saldo de un lote: la única forma de corregir cuotas o pagos.
@@ -32,13 +31,13 @@ export const adjustmentKind = pgEnum("adjustment_kind", ["manual", "payment_reve
  * el saldo se calcula como si ese pago y su saldo a favor no existieran. Guarda
  * cuánto revierte de mora, capital y saldo a favor; el pago no se toca.
  */
-export const adjustments = pgTable(
+export const adjustments = mysqlTable(
   "adjustments",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     projectId: uuid("project_id").notNull(),
     lotId: uuid("lot_id").notNull(),
-    kind: adjustmentKind("kind").notNull().default("manual"),
+    kind: mysqlEnum("kind", ADJUSTMENT_KINDS).notNull().default("manual"),
     amount: bigint("amount", { mode: "number" }).notNull(),
     reason: text("reason").notNull(),
     /** Cuota que corrige, si aplica. */
@@ -55,8 +54,16 @@ export const adjustments = pgTable(
     reversedCapital: bigint("reversed_capital", { mode: "number" }),
     reversedCredit: bigint("reversed_credit", { mode: "number" }),
     /** Null solo en las reversiones que registra el sistema (webhook). */
-    createdBy: uuid("created_by").references(() => authUsers.id),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    createdBy: uuid("created_by").references(() => users.id),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
+    /**
+     * 1 en las reversiones, null en los demás: con `payment_id` sostiene una reversión
+     * por pago (MariaDB no tiene índices parciales y no deja derivar columnas de un `char`).
+     */
+    reversalMarker: tinyint("reversal_marker").generatedAlwaysAs(
+      sql`case when kind = 'payment_reversal' then 1 end`,
+      { mode: "stored" },
+    ),
   },
   (t) => [
     foreignKey({
@@ -99,11 +106,9 @@ export const adjustments = pgTable(
       end`,
     ),
     // Un pago se revierte una sola vez (idempotencia por transacción de la pasarela).
-    uniqueIndex("adjustments_payment_reversal_unique")
-      .on(t.paymentId)
-      .where(sql`${t.kind} = 'payment_reversal'`),
+    unique("adjustments_payment_reversal_unique").on(t.paymentId, t.reversalMarker),
     index("adjustments_lot_idx").on(t.lotId),
     // Destino de las FK compuestas (saldo a favor y alertas de un ajuste): mismo proyecto y lote.
     unique("adjustments_project_lot_id_unique").on(t.projectId, t.lotId, t.id),
   ],
-).enableRLS();
+);

@@ -7,23 +7,11 @@ import { z } from "zod";
  * Nunca se imprimen: si falta alguna, el error solo dice cuál.
  */
 const authEnvSchema = z.object({
-  NEXT_PUBLIC_SUPABASE_URL: z.url(),
-  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: z.string().min(1),
-  /** Clave secreta (service role). Solo servidor. */
-  SUPABASE_SECRET_KEY: z.string().min(1),
   /**
    * Secreto del HMAC de la cédula. Debe ser estable: si cambia, hay que
    * recalcular `residents.document_hash` de todos los residentes.
    */
   DOCUMENT_HMAC_SECRET: z.string().min(32),
-  /**
-   * Dominio de los correos internos de los usuarios de Supabase Auth de los
-   * residentes (p. ej. `residentes.midominio.co`). Nunca se envía correo ahí:
-   * solo identifica al usuario. Usa un dominio que controles.
-   */
-  RESIDENT_AUTH_EMAIL_DOMAIN: z
-    .string()
-    .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/, "Dominio inválido"),
   /** Ventana, en minutos, en la que se cuentan los intentos fallidos de ingreso. */
   LOGIN_ATTEMPT_WINDOW_MINUTES: z.coerce.number().int().min(1).default(15),
   /** Máximo de fallos por IP en la ventana (una IP puede ser de varias personas). */
@@ -58,24 +46,77 @@ export function getAuthEnv(): AuthEnv {
   return cached;
 }
 
-const passwordRedirectSchema = z.object({
-  /**
-   * URL absoluta de `/restablecer/confirmar`, a la que llevan los enlaces de
-   * invitación y de restablecimiento. Debe estar en la lista de URL de
-   * redirección permitidas de Supabase Auth.
-   */
-  STAFF_PASSWORD_REDIRECT_URL: z
-    .url()
-    .refine((v) => URL.canParse(v) && new URL(v).pathname === "/restablecer/confirmar", {
-      message: "Debe terminar en /restablecer/confirmar",
-    }),
+/** Límites de intentos de ingreso: los usan el portal y el panel. */
+const loginAttemptEnvSchema = authEnvSchema.pick({
+  DOCUMENT_HMAC_SECRET: true,
+  LOGIN_ATTEMPT_WINDOW_MINUTES: true,
+  LOGIN_MAX_FAILURES_PER_IP: true,
+  LOGIN_MAX_FAILURES_PER_TARGET: true,
 });
 
-/** Solo la exigen los envíos de enlaces: si falta, el ingreso sigue funcionando. */
-export function getStaffPasswordRedirectUrl(): string {
-  const parsed = passwordRedirectSchema.safeParse(process.env);
+export type LoginAttemptEnv = z.infer<typeof loginAttemptEnvSchema>;
+
+function parseEnv<T extends z.ZodType>(schema: T): z.infer<T> {
+  const parsed = schema.safeParse(process.env);
   if (!parsed.success) {
-    throw new ConfigError("STAFF_PASSWORD_REDIRECT_URL");
+    const keys = [...new Set(parsed.error.issues.map((i) => i.path.join(".")))].join(", ");
+    throw new ConfigError(keys);
   }
-  return parsed.data.STAFF_PASSWORD_REDIRECT_URL;
+  return parsed.data;
+}
+
+export function getLoginAttemptEnv(): LoginAttemptEnv {
+  return parseEnv(loginAttemptEnvSchema);
+}
+
+/** Ingreso de la administración con Better Auth. Sin caché: el proxy y las pruebas la leen en cada uso. */
+const staffAuthEnvSchema = z.object({
+  /** Firma las cookies de sesión de Better Auth. Genera uno con: openssl rand -base64 32 */
+  BETTER_AUTH_SECRET: z.string().min(32),
+  /** Origen público de la app: base de Better Auth y de los enlaces de los correos. */
+  APP_URL: z.url({ protocol: /^https?$/ }).transform((url) => new URL(url).origin),
+  /** Minutos sin actividad tras los que vence la sesión del panel. */
+  STAFF_SESSION_IDLE_MINUTES: z.coerce.number().int().min(2).max(10_080).default(480),
+  /** Vigencia del enlace de invitación, en horas. */
+  STAFF_INVITATION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(72),
+  /** Vigencia del enlace para restablecer la contraseña, en minutos. */
+  STAFF_RESET_TTL_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
+});
+
+export type StaffAuthEnv = z.infer<typeof staffAuthEnvSchema>;
+
+export function getStaffAuthEnv(): StaffAuthEnv {
+  return parseEnv(staffAuthEnvSchema);
+}
+
+/** Sesión del portal del residente. Sin caché, como la de la administración. */
+const residentSessionEnvSchema = z.object({
+  /** Vigencia máxima de la sesión del residente, en horas, aunque tenga actividad. */
+  RESIDENT_SESSION_MAX_HOURS: z.coerce.number().int().min(1).max(8_760).default(168),
+  /** Minutos sin actividad tras los que vence la sesión del residente. */
+  RESIDENT_SESSION_IDLE_MINUTES: z.coerce.number().int().min(2).max(43_200).default(480),
+});
+
+export type ResidentSessionEnv = z.infer<typeof residentSessionEnvSchema>;
+
+export function getResidentSessionEnv(): ResidentSessionEnv {
+  return parseEnv(residentSessionEnvSchema);
+}
+
+/**
+ * Cabecera de la que se toma la IP del cliente (p. ej. `x-forwarded-for` en
+ * Vercel, `x-real-ip` detrás de un nginx propio). Vacía: no se confía en
+ * ninguna cabecera y todas las peticiones cuentan como la misma IP.
+ */
+const clientIpEnvSchema = z.object({
+  TRUSTED_IP_HEADER: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9-]*$/, "Nombre de cabecera inválido")
+    .default(""),
+});
+
+export function getTrustedIpHeader(): string {
+  return parseEnv(clientIpEnvSchema).TRUSTED_IP_HEADER;
 }

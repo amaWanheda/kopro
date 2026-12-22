@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, count, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
 
 import { PAGE_SIZE } from "@/config/lots";
 import { EXPORT_ROLES, WRITE_ROLES } from "@/config/roles";
@@ -10,8 +10,10 @@ import type { LotFilters, LotInput } from "@/lib/validation/lot";
 import { recordAudit } from "./audit";
 import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
+import { toSafeInteger } from "./db-values";
 import { uniqueViolation, UserError } from "./errors";
 import { assertRole } from "./session";
+import { inTransaction } from "./transaction";
 
 const columns = {
   id: lots.id,
@@ -52,7 +54,9 @@ function orderOf(sort: LotFilters["sort"]): SQL[] {
   const direction = sort === "-resident" ? sql`desc` : sql`asc`;
   return [
     sql`(${lots.status} <> 'sold')`,
-    sql`lower(${residentName}) ${direction} nulls last`,
+    // MariaDB no tiene `nulls last`: primero los que tienen nombre.
+    sql`(${residentName}) is null`,
+    sql`lower(${residentName}) ${direction}`,
     ...naturalOrder,
   ];
 }
@@ -62,11 +66,17 @@ function likeContains(text: string): string {
   return `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 }
 
+/**
+ * Orden natural de una columna de manzana o lote: 2 antes que 10, y las que
+ * empiezan con letra al final (sin número inicial: `nulls last`, que MariaDB no tiene).
+ */
+export function naturalKey(column: AnyColumn): SQL[] {
+  const leadingNumber = sql`cast(nullif(regexp_substr(${column}, '^[0-9]+'), '') as unsigned)`;
+  return [sql`${leadingNumber} is null`, leadingNumber, sql`${column}`];
+}
+
 /** Orden natural: 2 antes que 10, y las manzanas con letra al final. */
-export const naturalOrder = [lots.blockNumber, lots.lotNumber].flatMap((column) => [
-  sql`substring(${column} from '^[0-9]+')::int nulls last`,
-  sql`${column}`,
-]);
+export const naturalOrder = [lots.blockNumber, lots.lotNumber].flatMap(naturalKey);
 
 function whereLots(
   projectId: string,
@@ -87,11 +97,11 @@ function whereLots(
   if (first && second) {
     byLot = and(eq(lots.blockNumber, first), eq(lots.lotNumber, second));
   } else if (first) {
-    byLot = sql`(starts_with(${lots.blockNumber}, ${first}) or starts_with(${lots.lotNumber}, ${first}))`;
+    // `first` solo tiene dígitos y letras: no lleva comodines de `like`.
+    byLot = sql`(${lots.blockNumber} like ${`${first}%`} or ${lots.lotNumber} like ${`${first}%`})`;
   }
-  const byName = /\p{L}/u.test(filters.q)
-    ? sql`${residentName} ilike ${likeContains(filters.q)}`
-    : undefined;
+  // La intercalación de la base (utf8mb4_unicode_ci) ignora mayúsculas y tildes.
+  const byName = /\p{L}/u.test(filters.q) ? sql`${residentName} like ${likeContains(filters.q)}` : undefined;
   if (byLot || byName) conditions.push(or(byLot, byName) ?? sql`false`);
   else if (filters.q) conditions.push(sql`false`);
   return and(...conditions);
@@ -145,7 +155,7 @@ export async function listBlocks(db: Db, session: ProjectSession): Promise<strin
     .from(lots)
     .where(eq(lots.projectId, session.projectId))
     .groupBy(lots.blockNumber)
-    .orderBy(...naturalOrder.slice(0, 2));
+    .orderBy(...naturalKey(lots.blockNumber));
   return rows.map((r) => r.block);
 }
 
@@ -160,9 +170,10 @@ export type ProjectTotals = {
 export async function getProjectTotals(db: Db, session: ProjectSession): Promise<ProjectTotals> {
   const [lotTotals] = await db
     .select({
-      available: sql<number>`(count(*) filter (where ${lots.status} = 'available'))::int`,
-      sold: sql<number>`(count(*) filter (where ${lots.status} = 'sold'))::int`,
-      areaM2: sql<string>`coalesce(sum(${lots.areaM2}), 0)::text`,
+      available: sql`count(case when ${lots.status} = 'available' then 1 end)`.mapWith(toSafeInteger),
+      sold: sql`count(case when ${lots.status} = 'sold' then 1 end)`.mapWith(toSafeInteger),
+      // Suma decimal exacta, como texto (nunca float).
+      areaM2: sql<string>`cast(coalesce(sum(${lots.areaM2}), 0) as char)`,
     })
     .from(lots)
     .where(eq(lots.projectId, session.projectId));
@@ -194,11 +205,12 @@ async function rejectDuplicate<T>(work: () => Promise<T>): Promise<T> {
 export async function createLot(db: Db, session: ProjectSession, input: LotInput): Promise<string> {
   assertRole(session, WRITE_ROLES);
   return rejectDuplicate(() =>
-    db.transaction(async (tx) => {
-      const [created] = await tx
-        .insert(lots)
-        .values({ ...input, projectId: session.projectId })
-        .returning(columns);
+    inTransaction(db, async (tx) => {
+      // MariaDB no tiene `returning` en Drizzle: el id se genera aquí y se relee la fila
+      // (con los valores tal como quedaron guardados, p. ej. el área con dos decimales).
+      const newId = crypto.randomUUID();
+      await tx.insert(lots).values({ ...input, id: newId, projectId: session.projectId });
+      const [created] = await tx.select(columns).from(lots).where(eq(lots.id, newId));
       if (!created) throw new Error("No se creó el lote.");
       const { id, ...after } = created;
       await recordAudit(tx, session, {
@@ -222,10 +234,12 @@ export async function updateLot(
   assertRole(session, WRITE_ROLES);
   const where = and(eq(lots.id, lotId), eq(lots.projectId, session.projectId));
   await rejectDuplicate(() =>
-    db.transaction(async (tx) => {
+    inTransaction(db, async (tx) => {
       const [current] = await tx.select(columns).from(lots).where(where).for("update");
       if (!current) throw new UserError("El lote no existe en este proyecto.");
-      const [updated] = await tx.update(lots).set(input).where(where).returning(columns);
+      // La fila está bloqueada: se actualiza y se relee (sin cambios, MariaDB informa 0 filas afectadas).
+      await tx.update(lots).set(input).where(where);
+      const [updated] = await tx.select(columns).from(lots).where(where);
       if (!updated) throw new Error("No se actualizó el lote.");
       if (JSON.stringify(current) === JSON.stringify(updated)) return;
       const { id, ...before } = current;
@@ -253,12 +267,30 @@ export async function insertImportedLots(
 ): Promise<void> {
   assertRole(session, WRITE_ROLES);
   try {
-    await db.transaction(async (tx) => {
+    await inTransaction(db, async (tx) => {
       for (let i = 0; i < rows.length; i += CHUNK) {
-        const created = await tx
-          .insert(lots)
-          .values(rows.slice(i, i + CHUNK).map((r) => ({ ...r, projectId: session.projectId })))
-          .returning(columns);
+        const chunk = rows.slice(i, i + CHUNK).map((r) => ({
+          ...r,
+          id: crypto.randomUUID(),
+          projectId: session.projectId,
+        }));
+        await tx.insert(lots).values(chunk);
+        // Releídos en el orden del archivo, con los valores guardados.
+        const saved = new Map(
+          (
+            await tx
+              .select(columns)
+              .from(lots)
+              .where(
+                inArray(
+                  lots.id,
+                  chunk.map((r) => r.id),
+                ),
+              )
+          ).map((r) => [r.id, r]),
+        );
+        const created = chunk.flatMap((r) => saved.get(r.id) ?? []);
+        if (created.length !== chunk.length) throw new Error("No se crearon todos los lotes.");
         await recordAudit(
           tx,
           session,

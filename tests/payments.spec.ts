@@ -127,6 +127,10 @@ async function sendWebhook(page: Page, reference: string, amount: number, secret
 
 const balanceRows = (page: Page) => page.getByRole("list", { name: "Cuotas pendientes" }).getByRole("listitem");
 
+/** Rótulo e importe exacto de una cuota del saldo (van en elementos separados, sin espacio entre ellos). */
+const amountLine = (label: string, amount: number) =>
+  new RegExp(`${label}\\s*${formatCOP(amount).replace(/[$.]/g, "\\$&")}(?![\\d.])`);
+
 test("el saldo muestra capital e intereses por cuota y el residente paga el total", async ({ page }) => {
   const project = await loginResident(page, { fees: FEES, ...SETTINGS });
   const expected = expectedBalance();
@@ -141,8 +145,8 @@ test("el saldo muestra capital e intereses por cuota y el residente paga el tota
   for (const [i, fee] of expected.fees.entries()) {
     const row = balanceRows(page).nth(i);
     await expect(row).toContainText(fee.kind === "ordinary" ? "Cuota ordinaria" : "Cuota extraordinaria");
-    await expect(row).toContainText(`Capital ${formatCOP(fee.capital)}`);
-    await expect(row).toContainText(`Intereses ${formatCOP(fee.interest)}`);
+    await expect(row).toContainText(amountLine("Capital", fee.capital));
+    await expect(row).toContainText(amountLine("Mora al día de hoy", fee.interest));
   }
   await expect(page.getByTestId("balance-capital")).toHaveText(formatCOP(expected.capital));
   await expect(page.getByTestId("balance-interest")).toHaveText(formatCOP(expected.interest));
@@ -650,8 +654,8 @@ test("multas: el admin registra una a un lote y el residente la ve como «Multa�
   await expect(fine).toHaveCount(1);
   await expect(fine).toContainText("no genera intereses");
   await expect(fine.getByTestId("fine-reason")).toHaveText("Motivo: Ruido después de las 10 p. m.");
-  await expect(fine).toContainText(`Intereses ${formatCOP(0)}`);
-  await expect(fine).toContainText(`Capital ${formatCOP(80_000)}`);
+  await expect(fine).toContainText(amountLine("Mora al día de hoy", 0));
+  await expect(fine).toContainText(amountLine("Capital", 80_000));
 });
 
 test("comprobante: el residente lo abre desde su historial y lo imprime; otro lote no lo ve; el panel lo enlaza", async ({ page }) => {

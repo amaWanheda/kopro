@@ -2,15 +2,17 @@ import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readSheet } from "read-excel-file/node";
 
+import { todayInBogota } from "../src/lib/dates";
 import { BACKEND_URL } from "./support/env";
+import { linkFromLastMail } from "./support/mail";
 
 const PASSWORD = "clave-de-prueba";
 
 /** Crea un proyecto y un usuario propios de la prueba, e ingresa al panel. */
-async function signIn(page: Page, role: string, project: string | null) {
+async function signIn(page: Page, role: string, project: string | null, extra: Record<string, unknown> = {}) {
   const email = `${randomUUID()}@demo.test`;
   const seeded = await page.request.post(`${BACKEND_URL}/seed`, {
-    data: { role, project, email, password: PASSWORD },
+    data: { role, project, email, password: PASSWORD, ...extra },
   });
   expect(seeded.ok()).toBe(true);
   await page.goto("/admin/ingresar");
@@ -209,22 +211,49 @@ test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven 
   await expect(page).toHaveURL(/\/admin\/pagos$/);
 });
 
-test("el admin crea un usuario y lo desactiva", async ({ page }) => {
+test("el superadmin invita un usuario y lo desactiva", async ({ page }) => {
+  // El proyecto se siembra con otro usuario: el superadmin no pertenece a uno.
+  const project = `Proyecto ${randomUUID()}`;
+  const seeded = await page.request.post(`${BACKEND_URL}/seed`, {
+    data: { role: "admin", project, email: `${randomUUID()}@demo.test`, password: PASSWORD },
+  });
+  expect(seeded.ok()).toBe(true);
+  await signIn(page, "superadmin", null);
+  await expect(page).toHaveURL(/\/admin\/proyectos$/);
+  await page.getByLabel("Proyecto activo").selectOption({ label: project });
+  await expect(page.getByText(`Así va ${project}.`)).toBeVisible();
+
+  await page.goto("/admin/usuarios");
+  await page.getByRole("button", { name: "Invitar usuario" }).click();
+  const invite = page.getByRole("dialog");
+  await invite.getByLabel("Nombre").fill("Nora");
+  await invite.getByLabel("Correo").fill(`${randomUUID()}@demo.test`);
+  await invite.getByLabel("Rol").selectOption("contador");
+  await invite.getByRole("button", { name: "Enviar invitación" }).click();
+  await expect(invite).toBeHidden();
+  // Tabla en escritorio, tarjetas en móvil.
+  const nora = page.locator("tr, li").filter({ hasText: "Nora" }).filter({ visible: true });
+  await expect(nora).toContainText("Contaduría");
+
+  await nora.getByRole("button", { name: "Editar a Nora" }).click();
+  const edit = page.getByRole("dialog");
+  await edit.getByLabel("Estado").selectOption("false");
+  await edit.getByRole("button", { name: "Guardar" }).click();
+  await expect(edit).toBeHidden();
+  await expect(nora).toContainText("Desactivado");
+});
+
+test("un admin no puede entrar en Usuarios", async ({ page }) => {
   await signIn(page, "admin", "Proyecto de prueba");
   await expect(page).toHaveURL(/\/admin$/);
   await page.goto("/admin/usuarios");
-  await page.getByRole("button", { name: "Crear usuario" }).click();
-  await page.getByLabel("Nombre").fill("Nora");
-  await page.getByLabel("Correo").fill(`${randomUUID()}@demo.test`);
-  await page.getByLabel("Rol").selectOption("contador");
-  await page.getByLabel("Contraseña inicial").fill(PASSWORD);
-  await page.getByRole("button", { name: "Guardar" }).click();
-  const nora = page.getByRole("listitem").filter({ hasText: "Nora" });
-  await expect(nora).toContainText("Contaduría");
-  await page.getByRole("button", { name: "Editar a Nora" }).click();
-  await page.getByLabel("Estado").selectOption("false");
-  await page.getByRole("button", { name: "Guardar" }).click();
-  await expect(nora).toContainText("Inactivo");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "No tienes permiso para ver esta página" })).toBeVisible();
+  // Sin detalles internos ni la lista de usuarios.
+  await expect(main).not.toContainText("ForbiddenError");
+  await expect(main).not.toContainText("Invitar usuario");
+  await main.getByRole("link", { name: "Volver al inicio" }).click();
+  await expect(page).toHaveURL(/\/admin$/);
 });
 
 for (const [role, exportStatus] of [["contador", 200], ["consejo", 403]] as const) {
@@ -244,7 +273,9 @@ for (const [role, exportStatus] of [["contador", 200], ["consejo", 403]] as cons
 }
 
 test("el admin edita la tasa de mora y registra el IBC; el consejo solo lo ve", async ({ page, browser }) => {
-  await signIn(page, "admin", `Proyecto ${randomUUID()}`);
+  // Sin el IBC del mes en curso no se puede guardar la tasa (tope legal); no depende del orden de las pruebas.
+  const currentMonth = `${todayInBogota().slice(0, 7)}-01`;
+  await signIn(page, "admin", `Proyecto ${randomUUID()}`, { ibc: { [currentMonth]: "17.5" } });
   await expect(page).toHaveURL(/\/admin$/);
   await page.goto("/admin/mora");
   await expect(page.getByTestId("late-rate")).toHaveText("Sin registrar");
@@ -277,4 +308,119 @@ test("el admin edita la tasa de mora y registra el IBC; el consejo solo lo ve", 
   await expect(other.getByRole("button", { name: "Editar" })).toHaveCount(0);
   await expect(other.getByRole("button", { name: "Registrar IBC" })).toHaveCount(0);
   await other.close();
+});
+
+test("el invitado crea su contraseña con el enlace (una sola vez) y queda fuera al desactivarlo", async ({
+  page,
+  browser,
+}) => {
+  const project = `Proyecto ${randomUUID()}`;
+  await page.request.post(`${BACKEND_URL}/seed`, {
+    data: { role: "admin", project, email: `${randomUUID()}@demo.test`, password: PASSWORD },
+  });
+  await signIn(page, "superadmin", null);
+  await page.getByLabel("Proyecto activo").selectOption({ label: project });
+  await expect(page.getByText(`Así va ${project}.`)).toBeVisible();
+
+  const email = `${randomUUID()}@demo.test`;
+  await page.goto("/admin/usuarios");
+  await page.getByRole("button", { name: "Invitar usuario" }).click();
+  const invite = page.getByRole("dialog");
+  await invite.getByLabel("Nombre").fill("Olga");
+  await invite.getByLabel("Correo").fill(email);
+  await invite.getByLabel("Rol").selectOption("contador");
+  await invite.getByRole("button", { name: "Enviar invitación" }).click();
+  await expect(invite).toBeHidden();
+  const olga = page.locator("tr, li").filter({ hasText: "Olga" }).filter({ visible: true });
+  await expect(olga).toContainText("Invitado");
+
+  // Olga, en su propio navegador, abre el enlace del correo.
+  const link = await linkFromLastMail(email, /Subject: Te invitaron/);
+  const olgaContext = await browser.newContext();
+  const olgaPage = await olgaContext.newPage();
+  await olgaPage.goto(link);
+  await expect(olgaPage).toHaveURL(/\/restablecer$/);
+  await expect(olgaPage.getByRole("heading", { name: "Crea tu contraseña" })).toBeVisible();
+  await olgaPage.getByLabel("Nueva contraseña").fill("olga-clave-2027");
+  await olgaPage.getByLabel("Repite la contraseña").fill("olga-clave-2027");
+  await olgaPage.getByRole("button", { name: "Guardar contraseña" }).click();
+  await expect(olgaPage).toHaveURL(/\/admin$/);
+
+  // El enlace ya no sirve.
+  await olgaPage.goto(link);
+  await expect(olgaPage.getByRole("heading", { name: "Enlace no válido" })).toBeVisible();
+
+  await page.reload();
+  await expect(olga).toContainText("Activo");
+  await olga.getByRole("button", { name: "Editar a Olga" }).click();
+  const edit = page.getByRole("dialog");
+  await edit.getByLabel("Estado").selectOption("false");
+  await edit.getByRole("button", { name: "Guardar" }).click();
+  await expect(edit).toBeHidden();
+
+  // Su sesión se cierra en la siguiente petición y ya no puede ingresar.
+  await olgaPage.goto("/admin");
+  await expect(olgaPage).toHaveURL(/\/admin\/ingresar/);
+  await olgaPage.getByLabel("Correo").fill(email);
+  await olgaPage.getByLabel("Contraseña").fill("olga-clave-2027");
+  await olgaPage.getByRole("button", { name: "Ingresar" }).click();
+  await expect(olgaPage.getByRole("main").getByRole("alert")).toContainText("No pudimos completar el ingreso");
+  await olgaContext.close();
+});
+
+test("olvidé mi contraseña: el enlace del correo la cambia y cierra la sesión abierta en otro navegador", async ({
+  page,
+  browser,
+}) => {
+  const email = `${randomUUID()}@demo.test`;
+  await page.request.post(`${BACKEND_URL}/seed`, {
+    data: { role: "admin", project: `Proyecto ${randomUUID()}`, email, password: PASSWORD },
+  });
+  // Una sesión abierta en otro navegador.
+  const other = await browser.newContext();
+  const otherPage = await other.newPage();
+  await otherPage.goto("/admin/ingresar");
+  await otherPage.getByLabel("Correo").fill(email);
+  await otherPage.getByLabel("Contraseña").fill(PASSWORD);
+  await otherPage.getByRole("button", { name: "Ingresar" }).click();
+  await expect(otherPage).toHaveURL(/\/admin$/);
+
+  await page.goto("/admin/ingresar/olvide");
+  await page.getByLabel("Correo").fill(email);
+  await page.getByRole("button", { name: "Enviar enlace" }).click();
+  await expect(page.getByRole("status")).toContainText("Si el correo está registrado");
+  await page.goto(await linkFromLastMail(email, /Subject: Restablece/));
+  await page.getByLabel("Nueva contraseña").fill("clave-nueva-2027");
+  await page.getByLabel("Repite la contraseña").fill("clave-nueva-2027");
+  await page.getByRole("button", { name: "Guardar contraseña" }).click();
+  await expect(page).toHaveURL(/\/admin$/);
+
+  await otherPage.goto("/admin/pagos");
+  await expect(otherPage).toHaveURL(/\/admin\/ingresar/);
+  await other.close();
+
+  // Cerrar sesión y volver a entrar con la nueva.
+  await page.getByRole("button", { name: "Cerrar sesión" }).click();
+  await expect(page).toHaveURL(/\/admin\/ingresar$/);
+  await page.getByLabel("Correo").fill(email);
+  await page.getByLabel("Contraseña", { exact: true }).fill("clave-nueva-2027");
+  await page.getByRole("button", { name: "Ingresar" }).click();
+  await expect(page).toHaveURL(/\/admin$/);
+});
+
+test("Mi cuenta: cambia la contraseña pidiendo la actual", async ({ page }) => {
+  await signIn(page, "consejo", "Proyecto de prueba");
+  await expect(page).toHaveURL(/\/admin$/);
+  await page.goto("/admin/cuenta");
+  await page.getByLabel("Contraseña actual").fill("no-es-la-actual-1");
+  await page.getByLabel("Nueva contraseña", { exact: true }).fill("consejo-clave-2027");
+  await page.getByLabel("Repite la nueva contraseña").fill("consejo-clave-2027");
+  await page.getByRole("button", { name: "Cambiar contraseña" }).click();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("La contraseña actual no es correcta");
+  await page.getByLabel("Contraseña actual").fill(PASSWORD);
+  await page.getByRole("button", { name: "Cambiar contraseña" }).click();
+  await expect(page.getByRole("status")).toBeVisible();
+  // La sesión actual sigue abierta.
+  await page.goto("/admin");
+  await expect(page).toHaveURL(/\/admin$/);
 });

@@ -21,6 +21,7 @@ import { recordAudit } from "./audit";
 import type { ProjectSession, StaffSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
 import { UserError } from "./errors";
+import { inTransaction } from "./transaction";
 import { assertRole } from "./session";
 
 export type BillingSettings = {
@@ -193,7 +194,7 @@ export async function updateBillingSettings(
   today: string = todayInBogota(),
 ): Promise<void> {
   assertRole(session, WRITE_ROLES);
-  await db.transaction(async (tx) => {
+  await inTransaction(db, async (tx) => {
     const [row] = await tx
       .select({
         lateInterestRatePct: projects.lateInterestRatePct,
@@ -322,7 +323,7 @@ export async function recordIbcRate(
   if (input.month > nextMonth(today)) {
     throw new UserError("Solo se registra el IBC hasta el mes siguiente.", "month");
   }
-  await db.transaction(async (tx) => {
+  await inTransaction(db, async (tx) => {
     const [current] = await tx
       .select({ ratePct: ibcRates.ratePct })
       .from(ibcRates)
@@ -336,13 +337,16 @@ export async function recordIbcRate(
         "ratePct",
       );
     }
-    await tx
-      .insert(ibcRates)
-      .values({ month: input.month, ratePct: input.ratePct, recordedBy: session.authUserId })
-      .onConflictDoUpdate({
-        target: ibcRates.month,
-        set: { ratePct: input.ratePct, recordedBy: session.authUserId, recordedAt: new Date() },
-      });
+    // El mes ya está bloqueado (o su hueco, si no existe): se actualiza o se crea. Si otro lo
+    // crea a la vez, uno de los dos choca (interbloqueo) y se repite la transacción.
+    if (current) {
+      await tx
+        .update(ibcRates)
+        .set({ ratePct: input.ratePct, recordedBy: session.authUserId, recordedAt: new Date() })
+        .where(eq(ibcRates.month, input.month));
+    } else {
+      await tx.insert(ibcRates).values({ month: input.month, ratePct: input.ratePct, recordedBy: session.authUserId });
+    }
     await recordAudit(tx, session, {
       projectId: null,
       action: current ? "ibc_rate.corrected" : "ibc_rate.recorded",
@@ -379,7 +383,7 @@ export async function recordIbcCorrection(
   if (input.effectiveFrom.slice(0, 7) !== input.month.slice(0, 7)) {
     throw new UserError("La vigencia debe caer dentro del mes que corriges.", "effectiveFrom");
   }
-  await db.transaction(async (tx) => {
+  await inTransaction(db, async (tx) => {
     // Bloquea el IBC del mes: un pago que lo esté usando termina antes (o espera).
     const [current] = await tx
       .select({ ratePct: ibcRates.ratePct })
@@ -397,24 +401,24 @@ export async function recordIbcCorrection(
     const corrections = await listCorrections(tx, { kind: "ibc", month: input.month });
     const previous = valueAt(plainPct(current.ratePct), corrections, input.effectiveFrom);
     if (previous === input.ratePct) throw new UserError("Ese ya es el IBC vigente en esa fecha.", "ratePct");
-    const [row] = await tx
-      .insert(rateCorrections)
-      .values({
-        kind: "ibc",
-        month: input.month,
-        ratePct: input.ratePct,
-        effectiveFrom: input.effectiveFrom,
-        reason: input.reason,
-        recordedBy: session.authUserId,
-      })
-      .returning({ id: rateCorrections.id });
+    // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
+    const row = { id: crypto.randomUUID() };
+    await tx.insert(rateCorrections).values({
+      id: row.id,
+      kind: "ibc",
+      month: input.month,
+      ratePct: input.ratePct,
+      effectiveFrom: input.effectiveFrom,
+      reason: input.reason,
+      recordedBy: session.authUserId,
+    });
     await recordAudit(tx, session, {
       projectId: null,
       action: "ibc_rate.correction_recorded",
       entityType: "ibc_rate",
       entityId: input.month,
       before: { ratePct: previous, effectiveFrom: input.effectiveFrom },
-      after: { ratePct: input.ratePct, effectiveFrom: input.effectiveFrom, reason: input.reason, correctionId: row?.id },
+      after: { ratePct: input.ratePct, effectiveFrom: input.effectiveFrom, reason: input.reason, correctionId: row.id },
     });
   });
 }
@@ -427,7 +431,7 @@ export async function recordLateRateCorrection(
   today: string = todayInBogota(),
 ): Promise<void> {
   assertRole(session, WRITE_ROLES);
-  await db.transaction(async (tx) => {
+  await inTransaction(db, async (tx) => {
     // Bloquea el proyecto: los pagos del proyecto también lo bloquean al aplicarse.
     const [project] = await tx
       .select({ rate: projects.lateInterestRatePct })
@@ -455,24 +459,24 @@ export async function recordLateRateCorrection(
     if (exceedsCap(input.ratePct, capPct)) {
       throw new UserError(capExceededMessage(capPct, ibc, month), "ratePct");
     }
-    const [row] = await tx
-      .insert(rateCorrections)
-      .values({
-        kind: "late_rate",
-        projectId: session.projectId,
-        ratePct: input.ratePct,
-        effectiveFrom: input.effectiveFrom,
-        reason: input.reason,
-        recordedBy: session.authUserId,
-      })
-      .returning({ id: rateCorrections.id });
+    // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
+    const row = { id: crypto.randomUUID() };
+    await tx.insert(rateCorrections).values({
+      id: row.id,
+      kind: "late_rate",
+      projectId: session.projectId,
+      ratePct: input.ratePct,
+      effectiveFrom: input.effectiveFrom,
+      reason: input.reason,
+      recordedBy: session.authUserId,
+    });
     await recordAudit(tx, session, {
       projectId: session.projectId,
       action: "project.late_rate_correction_recorded",
       entityType: "project",
       entityId: session.projectId,
       before: { lateInterestRatePct: previous, effectiveFrom: input.effectiveFrom },
-      after: { lateInterestRatePct: input.ratePct, effectiveFrom: input.effectiveFrom, reason: input.reason, correctionId: row?.id },
+      after: { lateInterestRatePct: input.ratePct, effectiveFrom: input.effectiveFrom, reason: input.reason, correctionId: row.id },
     });
   });
 }
@@ -504,7 +508,7 @@ export async function recordFeeDaysCorrection(
   today: string = todayInBogota(),
 ): Promise<void> {
   assertRole(session, WRITE_ROLES);
-  await db.transaction(async (tx) => {
+  await inTransaction(db, async (tx) => {
     const [project] = await tx
       .select({ dueDay: projects.feeDueDay, graceDay: projects.feeGraceDay })
       .from(projects)
@@ -525,10 +529,11 @@ export async function recordFeeDaysCorrection(
     if (previous.dueDay === input.dueDay && previous.graceDay === input.graceDay) {
       throw new UserError("Esos ya son los días vigentes para ese periodo.", "dueDay");
     }
-    const [row] = await tx
+    // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
+    const row = { id: crypto.randomUUID() };
+    await tx
       .insert(feeDayCorrections)
-      .values({ projectId: session.projectId, ...input, recordedBy: session.authUserId })
-      .returning({ id: feeDayCorrections.id });
+      .values({ id: row.id, projectId: session.projectId, ...input, recordedBy: session.authUserId });
     await recordAudit(tx, session, {
       projectId: session.projectId,
       action: "project.fee_days_correction_recorded",
@@ -540,7 +545,7 @@ export async function recordFeeDaysCorrection(
         feeGraceDay: input.graceDay,
         effectiveFrom: input.effectiveFrom,
         reason: input.reason,
-        correctionId: row?.id,
+        correctionId: row.id,
       },
     });
   });

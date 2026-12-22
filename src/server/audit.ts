@@ -30,18 +30,25 @@ export type AuditEntry = {
   after?: Record<string, unknown>;
 };
 
+/**
+ * Quién actúa: un usuario de la administración (`users.id`) o un residente desde
+ * el portal (`residents.id`). Las sesiones del panel y del portal ya lo cumplen.
+ */
+export type AuditActor = { authUserId: string } | { role: "residente"; residentId: string };
+
+function actorColumns(actor: AuditActor) {
+  return "authUserId" in actor
+    ? { actorType: "user" as const, actorUserId: actor.authUserId, actorResidentId: null }
+    : { actorType: "resident" as const, actorUserId: null, actorResidentId: actor.residentId };
+}
+
 /** Registra acciones de un usuario (panel o portal). Llámala en la misma transacción del cambio. */
-export async function recordAudit(
-  db: Db,
-  actor: { authUserId: string },
-  ...entries: AuditEntry[]
-): Promise<void> {
-  await db
-    .insert(auditLog)
-    .values(entries.map((e) => ({ ...e, actorType: "user" as const, actorUserId: actor.authUserId })));
+export async function recordAudit(db: Db, actor: AuditActor, ...entries: AuditEntry[]): Promise<void> {
+  const columns = actorColumns(actor);
+  await db.insert(auditLog).values(entries.map((e) => ({ ...e, ...columns })));
 }
 
 /** Registra acciones del sistema (p. ej. el webhook de la pasarela), sin usuario. */
 export async function recordSystemAudit(db: Db, ...entries: AuditEntry[]): Promise<void> {
-  await db.insert(auditLog).values(entries.map((e) => ({ ...e, actorType: "system" as const, actorUserId: null })));
+  await db.insert(auditLog).values(entries.map((e) => ({ ...e, actorType: "system" as const, actorUserId: null, actorResidentId: null })));
 }

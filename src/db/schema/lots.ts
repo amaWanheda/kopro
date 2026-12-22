@@ -2,46 +2,45 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   check,
+  decimal,
   index,
-  numeric,
-  pgEnum,
-  pgTable,
-  text,
-  timestamp,
+  mysqlEnum,
+  mysqlTable,
   unique,
-  uuid,
-} from "drizzle-orm/pg-core";
+  varchar,
+} from "drizzle-orm/mysql-core";
 
+import { id, utcDatetime, utcNow, uuid } from "./columns";
 import { projects } from "./projects";
 
 /** Esquinero o medianero. */
-export const lotLocation = pgEnum("lot_location", ["corner", "middle"]);
+export const LOT_LOCATIONS = ["corner", "middle"] as const;
 
 /** Disponible o vendido. */
-export const lotStatus = pgEnum("lot_status", ["available", "sold"]);
+export const LOT_STATUSES = ["available", "sold"] as const;
 
 /** Lote de un proyecto, identificado por manzana y número de lote. */
-export const lots = pgTable(
+export const lots = mysqlTable(
   "lots",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     projectId: uuid("project_id")
       .notNull()
       .references(() => projects.id),
     /** Manzana, p. ej. `4` o `B`. En mayúsculas y sin ceros a la izquierda. */
-    blockNumber: text("block_number").notNull(),
+    blockNumber: varchar("block_number", { length: 5 }).notNull(),
     /** Número de lote dentro de la manzana, con el mismo formato. */
-    lotNumber: text("lot_number").notNull(),
+    lotNumber: varchar("lot_number", { length: 5 }).notNull(),
     /** Área en m². Decimal exacto: Drizzle la entrega como texto, nunca como float. */
-    areaM2: numeric("area_m2", { precision: 10, scale: 2 }).notNull(),
-    location: lotLocation("location").notNull(),
-    status: lotStatus("status").notNull().default("available"),
+    areaM2: decimal("area_m2", { precision: 10, scale: 2 }).notNull(),
+    location: mysqlEnum("location", LOT_LOCATIONS).notNull(),
+    status: mysqlEnum("status", LOT_STATUSES).notNull().default("available"),
     /**
      * Saldo en COP (entero). Positivo: el lote debe. Negativo: saldo a favor.
      * Se actualiza en la misma transacción que el cargo, pago o ajuste que lo mueve.
      */
     balance: bigint("balance", { mode: "number" }).notNull().default(0),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
   },
   (t) => [
     unique("lots_project_block_lot_unique").on(t.projectId, t.blockNumber, t.lotNumber),
@@ -49,9 +48,10 @@ export const lots = pgTable(
     // de un lote pertenece al mismo proyecto.
     unique("lots_project_id_unique").on(t.projectId, t.id),
     // Formato único ("4", nunca "04" ni "b"): así el único de arriba no se puede esquivar.
-    check("lots_block_number_format", sql`${t.blockNumber} ~ '^[1-9A-Z][0-9A-Z]{0,4}$'`),
-    check("lots_lot_number_format", sql`${t.lotNumber} ~ '^[1-9A-Z][0-9A-Z]{0,4}$'`),
+    // `(?-i)`: REGEXP distingue mayúsculas (la intercalación de la base no).
+    check("lots_block_number_format", sql`${t.blockNumber} regexp '(?-i)^[1-9A-Z][0-9A-Z]{0,4}$'`),
+    check("lots_lot_number_format", sql`${t.lotNumber} regexp '(?-i)^[1-9A-Z][0-9A-Z]{0,4}$'`),
     check("lots_area_m2_positive", sql`${t.areaM2} > 0`),
     index("lots_project_idx").on(t.projectId),
   ],
-).enableRLS();
+);

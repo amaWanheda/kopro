@@ -1,0 +1,33 @@
+# MariaDB para desarrollo local. Producción usa la MariaDB de Hostinger.
+#   docker compose up -d
+# Crea la base de la app (`kopro`) y la de pruebas (`kopro_test`). El usuario de la app
+# puede crear y borrar las bases `kopro_test*`: cada archivo de prueba usa una propia.
+# Las variables se leen de `.env` (no de `.env.local`); sin ellas, valores de desarrollo.
+services:
+  mariadb:
+    # 11.8 es la versión LTS vigente de MariaDB.
+    image: mariadb:11.8
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-root_dev}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-kopro}
+      MARIADB_USER: ${MARIADB_USER:-kopro}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-kopro_dev}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      # Fechas y horas en UTC.
+      - --default-time-zone=+00:00
+    ports:
+      - "127.0.0.1:${MARIADB_PORT:-3306}:3306"
+    volumes:
+      - mariadb-data:/var/lib/mysql
+      - ./docker/mariadb/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  mariadb-data:

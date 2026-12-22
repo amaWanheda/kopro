@@ -1,1 +1,0 @@
-ALTER TABLE "lot_residents" ADD CONSTRAINT "lot_residents_project_lot_unique" UNIQUE("project_id","lot_id");

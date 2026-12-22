@@ -1,2 +1,0 @@
-ALTER TABLE "projects" ADD COLUMN "fee_visibility_days" smallint DEFAULT 5 NOT NULL;--> statement-breakpoint
-ALTER TABLE "projects" ADD CONSTRAINT "projects_fee_visibility_days_range" CHECK ("projects"."fee_visibility_days" between 0 and 28);

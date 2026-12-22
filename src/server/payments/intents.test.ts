@@ -1,9 +1,7 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ADMIN,
-  AUTH_USER,
   DIC,
   L1,
   L2,
@@ -20,7 +18,7 @@ import {
   TODAY,
   TOTAL,
 } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 
 import type { ResidentSession } from "../auth/resident-session";
 import type { Db } from "../auth/types";
@@ -30,14 +28,16 @@ import { ForbiddenError } from "../session";
 import { createPaymentIntent, newPaymentReference, paymentAmount } from "./intents";
 import { BALANCE_UNAVAILABLE, getResidentBalance } from "./lot-fees";
 
-let pg: PGlite;
+const shared = sharedTestDb();
+
+let sql: TestSql;
 let db: Db;
 
 const session = residentSession;
 const deps = { today: TODAY, now: NOW, newReference: () => "KP-TEST1" };
 
 const count = async (table: string) =>
-  (await pg.query<{ n: number }>(`select count(*)::int as n from ${table}`)).rows[0]?.n;
+  (await sql.query<{ n: number }>(`select count(*) as n from ${table}`)).rows[0]?.n;
 
 const noWrites = async () => {
   expect(await count("payment_intents")).toBe(0);
@@ -46,10 +46,10 @@ const noWrites = async () => {
 };
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
+  await seedPaymentsFixture(sql);
 });
 
 /** Pago registrado con su imputación real, como lo hará el webhook. */
@@ -57,11 +57,13 @@ async function registerPayment(n: number, paidAt: string, lines: { fee: string; 
   const intent = `50000000-0000-4000-8000-00000000000${n}`;
   const payment = `60000000-0000-4000-8000-00000000000${n}`;
   const amount = lines.reduce((s, l) => s + l.interest + l.capital, 0);
-  await pg.exec(`
+  // MariaDB no acepta `T...Z` en datetime: misma hora UTC como `YYYY-MM-DD HH:MM:SS`.
+  const at = paidAt.replace("T", " ").replace("Z", "");
+  await sql.exec(`
     insert into payment_intents (id, project_id, lot_id, resident_id, provider, reference, amount, status, provider_transaction_id, finalized_at, created_at, expires_at)
-      values ('${intent}', '${P1}', '${L1}', '${R1}', 'wompi', 'KP-PAID${n}', ${amount}, 'approved', 'tx-${n}', '${paidAt}', '${paidAt}', '${paidAt}'::timestamptz + interval '30 minutes');
+      values ('${intent}', '${P1}', '${L1}', '${R1}', 'wompi', 'KP-PAID${n}', ${amount}, 'approved', 'tx-${n}', '${at}', '${at}', '${at}' + interval 30 minute);
     insert into payments (id, project_id, lot_id, intent_id, provider, provider_transaction_id, payment_method, amount, paid_at)
-      values ('${payment}', '${P1}', '${L1}', '${intent}', 'wompi', 'tx-${n}', 'PSE', ${amount}, '${paidAt}');
+      values ('${payment}', '${P1}', '${L1}', '${intent}', 'wompi', 'tx-${n}', 'PSE', ${amount}, '${at}');
     ${lines
       .map(
         (l) => `insert into payment_allocations (project_id, lot_id, payment_id, fee_id, interest, capital)
@@ -97,11 +99,11 @@ describe("getResidentBalance", () => {
   });
 
   it("los ajustes de la cuota cambian su capital; las extraordinarias no causan mora", async () => {
-    await pg.exec(`
-      insert into adjustments (project_id, lot_id, amount, reason, fee_id, created_by)
-        values ('${P1}', '${L1}', -48000, 'Valor anterior', '${DIC}', '${ADMIN}');
-      insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by)
-        values ('${P1}', '${L1}', '2026-11-01', 'extraordinary', 120000, 'Acta 13', '${ADMIN}');
+    await sql.exec(`
+      insert into adjustments (id, project_id, lot_id, amount, reason, fee_id, created_by)
+        values (uuid(), '${P1}', '${L1}', -48000, 'Valor anterior', '${DIC}', '${ADMIN}');
+      insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
+        values (uuid(), '${P1}', '${L1}', '2026-11-01', 'extraordinary', 120000, 'Acta 13', '${ADMIN}');
     `);
     const balance = await getResidentBalance(db, session(), TODAY);
     expect(balance.fees.map((f) => [f.period, f.kind, f.capital, f.interest > 0])).toEqual([
@@ -114,11 +116,11 @@ describe("getResidentBalance", () => {
 
   it("si falta el IBC de un mes o la tasa del proyecto, no supone: mensaje para el residente", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    await pg.exec(`delete from ibc_rates where month = '2026-11-01'`);
+    await sql.exec(`delete from ibc_rates where month = '2026-11-01'`);
     await expect(getResidentBalance(db, session(), TODAY)).rejects.toThrow(BALANCE_UNAVAILABLE);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("2026-11"));
 
-    await pg.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-11-01', 17.5, '${ADMIN}');
+    await sql.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-11-01', 17.5, '${ADMIN}');
       update projects set late_interest_rate_pct = null where id = '${P1}'`);
     await expect(getResidentBalance(db, session(), TODAY)).rejects.toThrow(BALANCE_UNAVAILABLE);
     // Sin cuotas fuera de la gracia, no hace falta la tasa: solo capital, y solo
@@ -161,11 +163,11 @@ describe("createPaymentIntent", () => {
     await registerPayment(1, "2026-10-03T15:00:00Z", [{ fee: OCT, interest: 0, capital: 348_000 }]);
     await registerPayment(2, "2026-11-03T15:00:00Z", [{ fee: NOV, interest: 0, capital: 348_000 }]);
     await registerPayment(3, "2026-12-03T15:00:00Z", [{ fee: DIC, interest: 0, capital: 348_000 }]);
-    const { rows } = await pg.query<{ id: string; period: string }>(`
-      insert into fees (project_id, lot_id, period, kind, amount, assembly_reference, created_by)
-        values ('${P1}', '${L1}', '2027-01-01', 'ordinary', 300000, 'Acta 14', '${ADMIN}'),
-               ('${P1}', '${L1}', '2027-02-01', 'ordinary', 300000, 'Acta 14', '${ADMIN}')
-        returning id, period::text as period`);
+    const { rows } = await sql.query<{ id: string; period: string }>(`
+      insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
+        values (uuid(), '${P1}', '${L1}', '2027-01-01', 'ordinary', 300000, 'Acta 14', '${ADMIN}'),
+               (uuid(), '${P1}', '${L1}', '2027-02-01', 'ordinary', 300000, 'Acta 14', '${ADMIN}')
+        returning id, cast(period as char) as period`);
     const jan = rows.find((r) => r.period === "2027-01-01")!.id;
     const feb = rows.find((r) => r.period === "2027-02-01")!.id;
 
@@ -208,7 +210,7 @@ describe("createPaymentIntent", () => {
       expiresAt: new Date("2026-12-18T15:30:00.000Z"),
       reused: false,
     });
-    expect((await pg.query(`select * from payment_intents`)).rows[0]).toMatchObject({
+    expect((await sql.query(`select * from payment_intents`)).rows[0]).toMatchObject({
       project_id: P1,
       lot_id: L1,
       resident_id: R1,
@@ -218,7 +220,7 @@ describe("createPaymentIntent", () => {
       created_at: NOW,
       expires_at: new Date(NOW.getTime() + 30 * 60_000),
     });
-    const planned = await pg.query(`select fee_id, interest, capital from payment_intent_allocations order by fee_id`);
+    const planned = await sql.query(`select fee_id, interest, capital from payment_intent_allocations order by fee_id`);
     expect(planned.rows).toEqual([
       { fee_id: OCT, interest: 16_600, capital: 348_000 },
       { fee_id: NOV, interest: 10_002, capital: 348_000 },
@@ -246,19 +248,20 @@ describe("createPaymentIntent", () => {
       { feeId: NOV, period: "2026-11-01", interest: 10_002, capital: 0 },
       { feeId: DIC, period: "2026-12-01", interest: 3_618, capital: 0 },
     ]);
-    await pg.exec(`update projects set min_partial_payment = 10000 where id = '${P1}'`);
+    await sql.exec(`update projects set min_partial_payment = 10000 where id = '${P1}'`);
     const small = await createPaymentIntent(db, session(), { mode: "partial", amount: 10_000 }, { today: TODAY, now: NOW });
     expect(small.allocation).toEqual([{ feeId: OCT, period: "2026-10-01", interest: 10_000, capital: 0 }]);
   });
 
   it("registra la creación en audit_log con la imputación prevista, sin datos personales", async () => {
     const intent = await createPaymentIntent(db, session(), { mode: "partial", amount: 50_000 }, deps);
-    const rows = (await pg.query<Record<string, unknown>>(`select * from audit_log`)).rows;
+    const rows = (await sql.query<Record<string, unknown>>(`select * from audit_log`)).rows;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       project_id: P1,
-      actor_type: "user",
-      actor_user_id: AUTH_USER,
+      actor_type: "resident",
+      actor_user_id: null,
+      actor_resident_id: R1,
       action: "payment_intent.created",
       entity_type: "payment_intent",
       entity_id: intent.id,
@@ -283,7 +286,7 @@ describe("createPaymentIntent", () => {
   it("en modo total ignora cualquier monto, proyecto o lote que llegue en la entrada", async () => {
     const intent = await createPaymentIntent(db, session(), { mode: "total", amount: 1, projectId: P2, lotId: L2 }, deps);
     expect(intent.amount).toBe(TOTAL);
-    const row = (await pg.query(`select project_id, lot_id from payment_intents`)).rows[0];
+    const row = (await sql.query(`select project_id, lot_id from payment_intents`)).rows[0];
     expect(row).toEqual({ project_id: P1, lot_id: L1 });
   });
 
@@ -313,7 +316,7 @@ describe("createPaymentIntent", () => {
 
   it("si no se puede liquidar la mora, no crea el intento", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    await pg.exec(`delete from ibc_rates where month = '2026-12-01'`);
+    await sql.exec(`delete from ibc_rates where month = '2026-12-01'`);
     await expect(createPaymentIntent(db, session(), { mode: "total" }, deps)).rejects.toThrow(BALANCE_UNAVAILABLE);
     await noWrites();
   });
@@ -330,9 +333,15 @@ describe("createPaymentIntent", () => {
   });
 
   it("si falla la bitácora, no queda ni el intento ni su imputación (misma transacción)", async () => {
-    await expect(
-      createPaymentIntent(db, session({ authUserId: "90000000-0000-4000-8000-000000000099" }), { mode: "total" }, deps),
-    ).rejects.toThrow();
+    // La bitácora falla (la base se comparte en el archivo: un trigger en vez de borrar la tabla).
+    await sql.exec(
+      `create trigger audit_log_fail before insert on audit_log for each row signal sqlstate '45000' set message_text = 'falla'`,
+    );
+    try {
+      await expect(createPaymentIntent(db, session(), { mode: "total" }, deps)).rejects.toThrow();
+    } finally {
+      await sql.exec(`drop trigger audit_log_fail`);
+    }
     await noWrites();
   });
 });
@@ -340,7 +349,7 @@ describe("createPaymentIntent", () => {
 describe("createPaymentIntent sin duplicados", () => {
   const minutes = (n: number) => new Date(NOW.getTime() + n * 60_000);
   const intents = async () =>
-    (await pg.query<{ reference: string; amount: number }>(`select reference, amount from payment_intents order by created_at`))
+    (await sql.query<{ reference: string; amount: number }>(`select reference, amount from payment_intents order by created_at, reference`))
       .rows;
 
   it("reutiliza el intento vigente del mismo residente con el mismo monto e imputación", async () => {
@@ -371,7 +380,7 @@ describe("createPaymentIntent sin duplicados", () => {
   });
 
   it("la vigencia y el margen de reutilización son parámetros del proyecto", async () => {
-    await pg.exec(`update projects set checkout_ttl_minutes = 60, checkout_reuse_margin_minutes = 45 where id = '${P1}'`);
+    await sql.exec(`update projects set checkout_ttl_minutes = 60, checkout_reuse_margin_minutes = 45 where id = '${P1}'`);
     const first = await createPaymentIntent(db, session(), { mode: "total" }, deps);
     expect(first.expiresAt).toEqual(minutes(60));
     // A los 10 minutos le quedan 50 (≥ 45): se reutiliza. A los 20 le quedan 40: no.
@@ -382,14 +391,14 @@ describe("createPaymentIntent sin duplicados", () => {
 
   it("no reutiliza un intento con una transacción conocida en Wompi, aunque siga pendiente", async () => {
     await createPaymentIntent(db, session(), { mode: "total" }, deps);
-    await pg.exec(`update payment_intents set provider_transaction_id = 'tx-pendiente' where reference = 'KP-TEST1'`);
+    await sql.exec(`update payment_intents set provider_transaction_id = 'tx-pendiente' where reference = 'KP-TEST1'`);
     const next = await createPaymentIntent(db, session(), { mode: "total" }, { ...deps, newReference: () => "KP-TEST2" });
     expect(next).toMatchObject({ reference: "KP-TEST2", reused: false });
   });
 
   it("no reutiliza un intento que ya tiene estado final", async () => {
     await createPaymentIntent(db, session(), { mode: "total" }, deps);
-    await pg.exec(`update payment_intents set status = 'declined', finalized_at = now() where reference = 'KP-TEST1'`);
+    await sql.exec(`update payment_intents set status = 'declined', finalized_at = utc_timestamp(3) where reference = 'KP-TEST1'`);
     const next = await createPaymentIntent(db, session(), { mode: "total" }, { ...deps, newReference: () => "KP-TEST2" });
     expect(next).toMatchObject({ reference: "KP-TEST2", reused: false });
   });
@@ -409,10 +418,10 @@ describe("createPaymentIntent sin duplicados", () => {
   it("nunca reutiliza el intento de otro residente del mismo lote", async () => {
     await createPaymentIntent(db, session(), { mode: "total" }, deps);
     // El lote cambia de residente: el intento de Laura sigue vivo, pero no es de Pedro.
-    await handOverL1ToPedro(pg);
+    await handOverL1ToPedro(sql);
     const pedro = await createPaymentIntent(db, pedroSession(), { mode: "total" }, { ...deps, newReference: () => "KP-PEDRO" });
     expect(pedro).toMatchObject({ reference: "KP-PEDRO", reused: false });
-    const owners = await pg.query<{ reference: string }>(`select reference from payment_intents order by reference`);
+    const owners = await sql.query<{ reference: string }>(`select reference from payment_intents order by reference`);
     expect(owners.rows.map((r) => r.reference)).toEqual(["KP-PEDRO", "KP-TEST1"]);
   });
 

@@ -1,11 +1,12 @@
 import "server-only";
 
-import { and, asc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray } from "drizzle-orm";
 
 import { feeMonths, fees, projects } from "@/db/schema";
 import { currentFeeAmount, periodOf, type CurrentFeeChoice } from "@/lib/current-fee";
 import { formatCOP } from "@/lib/money";
 
+import { insertFeesSkippingExistingOrdinary } from "./fee-insert";
 import { type AuditEntry, recordAudit } from "./audit";
 import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
@@ -27,7 +28,11 @@ import { UserError } from "./errors";
  */
 
 /** Cuota de referencia de un mes: la definición vigente del mes. */
-export type ReferenceFee = { period: string; amount: number; assemblyReference: string };
+export type ReferenceFee = {
+  period: string;
+  amount: number;
+  assemblyReference: string;
+};
 
 /** Meses con cuota ordinaria desde `fromPeriod`, con su valor vigente y su acta. */
 export async function referenceFees(db: Db, projectId: string, fromPeriod: string): Promise<ReferenceFee[]> {
@@ -91,7 +96,13 @@ export async function createAssignmentFees(
     );
   const taken = new Set(existing.map((e) => `${e.lotId}|${e.period}`));
 
-  type NewFee = { lotId: string; period: string; amount: number; assemblyReference: string; assignedOn: string | null };
+  type NewFee = {
+    lotId: string;
+    period: string;
+    amount: number;
+    assemblyReference: string;
+    assignedOn: string | null;
+  };
   const toCreate: NewFee[] = [];
   const summaries: AuditEntry[] = [];
   for (const lotId of lotIds) {
@@ -132,33 +143,21 @@ export async function createAssignmentFees(
     });
   }
 
-  const rows =
-    toCreate.length === 0
-      ? []
-      : await tx
-          .insert(fees)
-          .values(
-            toCreate.map((f) => ({
-              projectId,
-              lotId: f.lotId,
-              period: f.period,
-              kind: "ordinary" as const,
-              amount: f.amount,
-              assemblyReference: f.assemblyReference,
-              assignedOn: f.assignedOn,
-              createdBy: session.authUserId,
-            })),
-          )
-          // Respaldo del índice único: una cuota existente no se toca ni se duplica.
-          .onConflictDoNothing({ target: [fees.projectId, fees.lotId, fees.period], where: sql`kind = 'ordinary'` })
-          .returning({
-            id: fees.id,
-            lotId: fees.lotId,
-            period: fees.period,
-            amount: fees.amount,
-            assemblyReference: fees.assemblyReference,
-            assignedOn: fees.assignedOn,
-          });
+  // Respaldo del índice único: una ordinaria existente no se toca ni se duplica.
+  const rows = await insertFeesSkippingExistingOrdinary(
+    tx,
+    toCreate.map((f) => ({
+      id: crypto.randomUUID(),
+      projectId,
+      lotId: f.lotId,
+      period: f.period,
+      kind: "ordinary" as const,
+      amount: f.amount,
+      assemblyReference: f.assemblyReference,
+      assignedOn: f.assignedOn,
+      createdBy: session.authUserId,
+    })),
+  );
 
   await recordAudit(
     tx,
@@ -175,7 +174,7 @@ export async function createAssignmentFees(
         kind: "ordinary",
         amount: fee.amount,
         assemblyReference: fee.assemblyReference,
-        assignedOn: fee.assignedOn,
+        assignedOn: fee.assignedOn ?? null,
       },
     })),
     ...summaries,

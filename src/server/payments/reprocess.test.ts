@@ -1,8 +1,7 @@
-import type { PGlite } from "@electric-sql/pglite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ADMIN, P1, residentSession, seedPaymentsFixture, TODAY, NOW, TOTAL } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 import { EVENTS_SECRET, PAID_AT, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
 
 import type { ProjectSession } from "../auth/staff-session";
@@ -18,7 +17,9 @@ import { startCheckout } from "./start-checkout";
 import { handleWompiWebhook } from "./webhook";
 import type { WompiTransaction } from "./wompi/client";
 
-let pg: PGlite;
+const shared = sharedTestDb();
+
+let sql: TestSql;
 let db: Db;
 let wompi: Map<string, WompiTransaction>;
 const getTransaction = vi.fn(async (id: string) => wompi.get(id) ?? null);
@@ -31,8 +32,8 @@ const admin = (role: ProjectSession["role"] = "admin"): ProjectSession => ({
   projectName: "Proyecto A",
 });
 
-const rows = async <T = Record<string, unknown>>(sql: string) => (await pg.query<T>(sql)).rows;
-const count = async (table: string) => (await rows<{ n: number }>(`select count(*)::int as n from ${table}`))[0]?.n;
+const rows = async <T = Record<string, unknown>>(statement: string) => (await sql.query<T>(statement)).rows;
+const count = async (table: string) => (await rows<{ n: number }>(`select count(*) as n from ${table}`))[0]?.n;
 const send = (body: string) =>
   handleWompiWebhook(db, body, null, { eventsSecret: EVENTS_SECRET, environment: "sandbox", getTransaction });
 
@@ -49,7 +50,7 @@ const reprocess = (alertId: string, session = admin()) => reprocessUnappliedPaym
 async function unappliedPayment(): Promise<string> {
   vi.spyOn(console, "error").mockImplementation(() => {});
   await createPaymentIntent(db, residentSession(), { mode: "total" }, { today: TODAY, now: NOW, newReference: () => "KP-1" });
-  await pg.exec(`delete from ibc_rates where month = '2026-11-01'`);
+  await sql.exec(`delete from ibc_rates where month = '2026-11-01'`);
   expect(await wompiSays(approved)).toBe(200);
   const [alert] = await rows<{ id: string }>(`select id from payment_alerts where kind = 'unprocessable'`);
   if (!alert) throw new Error("No quedó la alerta.");
@@ -57,13 +58,13 @@ async function unappliedPayment(): Promise<string> {
 }
 
 const registerNovemberIbc = () =>
-  pg.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-11-01', 17.5, '${ADMIN}')`);
+  sql.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-11-01', 17.5, '${ADMIN}')`);
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
+  await seedPaymentsFixture(sql);
   wompi = new Map();
   getTransaction.mockClear();
   vi.restoreAllMocks();
@@ -87,7 +88,7 @@ describe("reprocesar un pago pendiente de aplicar", () => {
     const [payment] = await rows<{ amount: number; paid_at: Date; id: string }>(`select id, amount, paid_at from payments`);
     expect(payment?.amount).toBe(TOTAL);
     expect(payment?.paid_at.toISOString()).toBe(PAID_AT.toISOString());
-    expect(await rows(`select sum(interest)::int as interest, sum(capital)::int as capital from payment_allocations`)).toEqual([
+    expect(await rows(`select cast(sum(interest) as signed) as interest, cast(sum(capital) as signed) as capital from payment_allocations`)).toEqual([
       { interest: 16_600 + 10_002 + 3_618, capital: 3 * 348_000 },
     ]);
     expect(await rows(`select status from payment_intents`)).toEqual([{ status: "approved" }]);
@@ -102,7 +103,7 @@ describe("reprocesar un pago pendiente de aplicar", () => {
       { action: "payment.reprocessed", actor_type: "user", actor_user_id: ADMIN },
     ]);
     // Los parámetros que usó quedan bloqueados.
-    expect(await rows(`select kind, to_char(month, 'YYYY-MM') as month, used_until::text from rate_usages order by kind, month`)).toEqual([
+    expect(await rows(`select kind, date_format(month, '%Y-%m') as month, cast(used_until as char) as used_until from rate_usages order by kind, month`)).toEqual([
       { kind: "ibc", month: "2026-10", used_until: TODAY },
       { kind: "ibc", month: "2026-11", used_until: TODAY },
       { kind: "ibc", month: "2026-12", used_until: TODAY },
@@ -122,7 +123,7 @@ describe("reprocesar un pago pendiente de aplicar", () => {
     expect(await count("payments")).toBe(1);
     expect(await count("receipts")).toBe(1);
     expect(await count("payment_allocations")).toBe(3);
-    expect(await rows(`select count(*)::int as n from audit_log where action = 'payment.approved'`)).toEqual([{ n: 1 }]);
+    expect(await rows(`select count(*) as n from audit_log where action = 'payment.approved'`)).toEqual([{ n: 1 }]);
   });
 
   it("un reintento del webhook no aplica el pago: solo se reprocesa desde el panel", async () => {
@@ -156,9 +157,9 @@ describe("reprocesar un pago pendiente de aplicar", () => {
     await expect(reprocess(alertId, { ...admin(), projectId: "10000000-0000-4000-8000-000000000002" })).rejects.toThrow(
       new UserError("La alerta no existe."),
     );
-    await pg.exec(`update payment_alerts set reviewed_at = now(), reviewed_by = '${ADMIN}' where id = '${alertId}'`);
-    await pg.exec(`insert into payment_alerts (project_id, lot_id, kind, provider_transaction_id, amount)
-      select project_id, lot_id, 'credit', 'tx-9', 1000 from payment_alerts limit 1`);
+    await sql.exec(`update payment_alerts set reviewed_at = utc_timestamp(3), reviewed_by = '${ADMIN}' where id = '${alertId}'`);
+    await sql.exec(`insert into payment_alerts (id, project_id, lot_id, kind, provider_transaction_id, amount)
+      select uuid(), project_id, lot_id, 'credit', 'tx-9', 1000 from payment_alerts limit 1`);
     const [credit] = await rows<{ id: string }>(`select id from payment_alerts where kind = 'credit'`);
     await expect(reprocess(credit?.id ?? "")).rejects.toThrow(new UserError("Esta alerta no es de un pago pendiente de aplicar."));
   });
@@ -174,7 +175,7 @@ describe("prevención: no se cobra sin poder liquidar la mora", () => {
 
   it("sin el IBC de un mes, el checkout no deja pagar: mensaje genérico y una sola alerta con el motivo", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    await pg.exec(`delete from ibc_rates where month = '2026-11-01'`);
+    await sql.exec(`delete from ibc_rates where month = '2026-11-01'`);
 
     expect(await checkout()).toEqual({ ok: false, error: BALANCE_UNAVAILABLE });
     expect(await checkout()).toEqual({ ok: false, error: BALANCE_UNAVAILABLE });
@@ -188,7 +189,7 @@ describe("prevención: no se cobra sin poder liquidar la mora", () => {
     expect(BALANCE_UNAVAILABLE).not.toContain("IBC");
 
     // Revisada la alerta, si vuelve a faltar se abre otra.
-    await pg.exec(`update payment_alerts set reviewed_at = now(), reviewed_by = '${ADMIN}'`);
+    await sql.exec(`update payment_alerts set reviewed_at = utc_timestamp(3), reviewed_by = '${ADMIN}'`);
     await checkout();
     expect(await count("payment_alerts")).toBe(2);
   });

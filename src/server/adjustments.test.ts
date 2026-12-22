@@ -1,10 +1,9 @@
-import type { PGlite } from "@electric-sql/pglite";
 import Decimal from "decimal.js";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { manualAdjustmentSchema } from "@/lib/validation/adjustments";
 import { ADMIN, DIC, L1, L2, NOV, NOW, OCT, P1, P2, residentSession, seedPaymentsFixture, TODAY } from "@/test/payments-fixture";
-import { createTestDb } from "@/test/pglite";
+import { sharedTestDb, type TestSql } from "@/test/mariadb";
 import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
 
 import { getFeeDetail, previewManualAdjustment, recordManualAdjustment } from "./adjustments";
@@ -19,7 +18,9 @@ import { computeLotBalance, getResidentBalance, loadInterestTerms, toResidentBal
 import { handleWompiWebhook } from "./payments/webhook";
 import { ForbiddenError } from "./session";
 
-let pg: PGlite;
+const shared = sharedTestDb();
+
+let sql: TestSql;
 let db: Db;
 
 /** Cuota de septiembre de L2 ($1.000) y de P2 (lote L3), del fixture. */
@@ -40,7 +41,7 @@ const adjust = (feeId: string, amount: string, over: Record<string, string> = {}
   recordManualAdjustment(db, session, adjustment(feeId, amount, over), NOW);
 const balance = async () =>
   (await computeLotBalance(db, { projectId: P1, lotId: L1 }, TODAY)).fees.map((f) => [f.feeId, f.capital, f.interest]);
-const rows = async <T = Record<string, unknown>>(sql: string) => (await pg.query<T>(sql)).rows;
+const rows = async <T = Record<string, unknown>>(statement: string) => (await sql.query<T>(statement)).rows;
 
 /** Laura abona $400.000 el 18/12: mora de las tres (30.220), octubre completo y 21.780 de noviembre. */
 async function pay400k() {
@@ -55,10 +56,10 @@ async function pay400k() {
 }
 
 beforeEach(async () => {
-  const test = await createTestDb();
-  pg = test.pg;
+  const test = await shared.fresh();
+  sql = test.sql;
   db = test.db;
-  await seedPaymentsFixture(pg);
+  await seedPaymentsFixture(sql);
 });
 
 describe("el saldo y la mora cambian desde el origen de la cuota", () => {
@@ -106,10 +107,10 @@ describe("el saldo y la mora cambian desde el origen de la cuota", () => {
 
   it("deja el ajuste inmutable y el antes y el después del capital en audit_log", async () => {
     const { id } = await adjust(DIC, "-48.000");
-    expect(await rows(`select kind, amount::int, fee_id, lot_id, reason, created_by from adjustments`)).toEqual([
+    expect(await rows(`select kind, amount, fee_id, lot_id, reason, created_by from adjustments`)).toEqual([
       { kind: "manual", amount: -48_000, fee_id: DIC, lot_id: L1, reason: "Corrección del acta 12", created_by: ADMIN },
     ]);
-    expect(await rows(`select action, entity_type, entity_id, actor_user_id, project_id, before, after from audit_log`)).toEqual([
+    expect(await rows(`select action, entity_type, entity_id, actor_user_id, project_id, \`before\`, \`after\` from audit_log`)).toEqual([
       {
         action: "adjustment.created",
         entity_type: "adjustment",
@@ -130,8 +131,8 @@ describe("el saldo y la mora cambian desde el origen de la cuota", () => {
         },
       },
     ]);
-    await expect(pg.exec(`update adjustments set amount = 1`)).rejects.toThrow();
-    await expect(pg.exec(`delete from adjustments`)).rejects.toThrow();
+    await expect(sql.exec(`update adjustments set amount = 1`)).rejects.toThrow();
+    await expect(sql.exec(`delete from adjustments`)).rejects.toThrow();
   });
 });
 
@@ -147,16 +148,16 @@ describe("límites con lo ya pagado", () => {
     await expect(adjust(OCT, "-348.001")).rejects.toThrow(
       "El capital de la cuota no puede quedar por debajo de $0. Lo máximo que se puede disminuir es $348.000.",
     );
-    expect(await rows(`select count(*)::int as n from adjustments where kind = 'manual'`)).toEqual([{ n: 0 }]);
-    expect(await rows(`select count(*)::int as n from lot_credits where adjustment_id is not null`)).toEqual([{ n: 0 }]);
-    expect(await rows(`select count(*)::int as n from audit_log where action = 'adjustment.created'`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from adjustments where kind = 'manual'`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from lot_credits where adjustment_id is not null`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from audit_log where action = 'adjustment.created'`)).toEqual([{ n: 0 }]);
   });
 
   it("si la mora ya pagada queda por encima de la recalculada, el sobrante pasa a saldo a favor", async () => {
     await pay400k();
     // Noviembre pagó 10.002 de mora; con capital 21.780 desde el origen la mora sería 626.
     await adjust(NOV, "-326.220");
-    expect(await rows(`select amount::int from lot_credits where adjustment_id is not null`)).toEqual([{ amount: 9_376 }]);
+    expect(await rows(`select amount from lot_credits where adjustment_id is not null`)).toEqual([{ amount: 9_376 }]);
   });
 
   it("también con un ajuste pequeño: lo que sobra de mora, por poco que sea, queda a favor", async () => {
@@ -207,8 +208,8 @@ describe("validación", () => {
 
   it("la base rechaza un ajuste en cero aunque se salte la validación", async () => {
     await expect(
-      pg.exec(`insert into adjustments (project_id, lot_id, fee_id, amount, reason, created_by)
-        values ('${P1}', '${L1}', '${DIC}', 0, 'x', '${ADMIN}')`),
+      sql.exec(`insert into adjustments (id, project_id, lot_id, fee_id, amount, reason, created_by)
+        values (uuid(), '${P1}', '${L1}', '${DIC}', 0, 'x', '${ADMIN}')`),
     ).rejects.toThrow();
   });
 });
@@ -217,7 +218,7 @@ describe("permisos y aislamiento", () => {
   it.each(["consejo", "contador"] as const)("%s no puede registrar ajustes, pero ve el detalle", async (role) => {
     await expect(adjust(DIC, "-1.000", {}, staff(role))).rejects.toThrow(ForbiddenError);
     expect(await getFeeDetail(db, staff(role), DIC, TODAY)).toMatchObject({ id: DIC, adjustments: [] });
-    expect(await rows(`select count(*)::int as n from adjustments`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from adjustments`)).toEqual([{ n: 0 }]);
   });
 
   it("superadmin sí puede", async () => {
@@ -234,7 +235,7 @@ describe("permisos y aislamiento", () => {
     );
     expect(await getFeeDetail(db, staff(), SEP_P2, TODAY)).toBeNull();
     expect(await getFeeDetail(db, staff("admin", { projectId: P2 }), DIC, TODAY)).toBeNull();
-    expect(await rows(`select count(*)::int as n from adjustments`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from adjustments`)).toEqual([{ n: 0 }]);
   });
 });
 
@@ -265,13 +266,13 @@ const adjustL4 = (feeId: string, amount: string, session = staff(), reason = "Ac
   recordManualAdjustment(db, session, manualAdjustmentSchema.parse({ feeId, lotId: L4, amount, reason }), ADJUST_AT);
 
 async function seedL4() {
-  await pg.exec(`
+  await sql.exec(`
     insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-09-01', 17.5, '${ADMIN}');
     insert into lots (id, project_id, block_number, lot_number, area_m2, location) values ('${L4}', '${P1}', '4', '14', 100, 'middle');
     insert into lot_residents (project_id, lot_id, resident_id, relation) values ('${P1}', '${L4}', '30000000-0000-4000-8000-000000000001', 'owner');
     insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at) values
-      ('${SEP4}', '${P1}', '${L4}', '2026-09-01', 'ordinary', 500000, 'Acta 12', '${ADMIN}', '2026-09-01T12:00:00Z'),
-      ('${OCT4}', '${P1}', '${L4}', '2026-10-01', 'ordinary', 500000, 'Acta 12', '${ADMIN}', '2026-10-01T12:00:00Z');
+      ('${SEP4}', '${P1}', '${L4}', '2026-09-01', 'ordinary', 500000, 'Acta 12', '${ADMIN}', '2026-09-01 12:00:00'),
+      ('${OCT4}', '${P1}', '${L4}', '2026-10-01', 'ordinary', 500000, 'Acta 12', '${ADMIN}', '2026-10-01 12:00:00');
   `);
 }
 
@@ -286,7 +287,7 @@ async function payL4(capital: number) {
     getTransaction: async () => tx,
   });
   expect(status).toBe(200);
-  expect(await rows(`select fee_id, interest::int, capital::int from payment_allocations where lot_id = '${L4}' and (interest > 0 or capital > 0)`)).toEqual([
+  expect(await rows(`select fee_id, interest, capital from payment_allocations where lot_id = '${L4}' and (interest > 0 or capital > 0)`)).toEqual([
     { fee_id: SEP4, interest: PAID_INTEREST, capital },
   ]);
 }
@@ -308,10 +309,10 @@ describe("mora pagada de más: saldo a favor por ajuste", () => {
     expect(result).toMatchObject({ capitalBefore: 500_000, capitalAfter: 400_000, credit: SURPLUS });
 
     const [adj] = await rows<{ id: string }>(`select id from adjustments where fee_id = '${SEP4}'`);
-    expect(await rows(`select project_id, lot_id, payment_id, adjustment_id, amount::int, credited_at from lot_credits`)).toEqual([
+    expect(await rows(`select project_id, lot_id, payment_id, adjustment_id, amount, credited_at from lot_credits`)).toEqual([
       { project_id: P1, lot_id: L4, payment_id: null, adjustment_id: adj?.id, amount: SURPLUS, credited_at: ADJUST_AT },
     ]);
-    expect(await rows(`select kind, lot_id, adjustment_id, amount::int, reviewed_at from payment_alerts where adjustment_id is not null`)).toEqual([
+    expect(await rows(`select kind, lot_id, adjustment_id, amount, reviewed_at from payment_alerts where adjustment_id is not null`)).toEqual([
       { kind: "credit", lot_id: L4, adjustment_id: adj?.id, amount: SURPLUS, reviewed_at: null },
     ]);
     // La administración la ve con el motivo del ajuste; otro proyecto no la ve.
@@ -382,14 +383,14 @@ describe("mora pagada de más: saldo a favor por ajuste", () => {
       ADJUST_AT,
     );
     expect(result).toMatchObject({ credit: 0, creditCapital: 0, creditInterest: 0 });
-    expect(await rows(`select count(*)::int as n from lot_credits where adjustment_id is not null`)).toEqual([{ n: 0 }]);
-    expect(await rows(`select count(*)::int as n from payment_alerts where adjustment_id is not null`)).toEqual([{ n: 0 }]);
-    expect(await rows(`select count(*)::int as n from audit_log where action = 'lot_credit.created'`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from lot_credits where adjustment_id is not null`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from payment_alerts where adjustment_id is not null`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from audit_log where action = 'lot_credit.created'`)).toEqual([{ n: 0 }]);
   });
 
   it.each(["consejo", "contador"] as const)("%s no puede, y no se crea saldo a favor", async (role) => {
     await expect(adjustSep(staff(role))).rejects.toThrow(ForbiddenError);
-    expect(await rows(`select count(*)::int as n from lot_credits where adjustment_id is not null`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from lot_credits where adjustment_id is not null`)).toEqual([{ n: 0 }]);
   });
 
   it("superadmin sí puede", async () => {
@@ -408,7 +409,7 @@ describe("capital pagado de más: también pasa a saldo a favor", () => {
   beforeEach(seedL4);
 
   const lotCredit = async () =>
-    rows(`select amount::int, refunded_capital::int, refunded_interest::int from lot_credits where adjustment_id is not null`);
+    rows(`select amount, refunded_capital, refunded_interest from lot_credits where adjustment_id is not null`);
 
   it("cuota pagada completa y ajuste de −$100.000: un solo saldo a favor por $100.000 más la mora de más", async () => {
     await payL4(500_000);
@@ -424,11 +425,11 @@ describe("capital pagado de más: también pasa a saldo a favor", () => {
     expect(await lotCredit()).toEqual([
       { amount: 100_000 + interestSurplus, refunded_capital: 100_000, refunded_interest: interestSurplus },
     ]);
-    expect(await rows(`select kind, amount::int from payment_alerts where adjustment_id is not null`)).toEqual([
+    expect(await rows(`select kind, amount from payment_alerts where adjustment_id is not null`)).toEqual([
       { kind: "credit", amount: 100_000 + interestSurplus },
     ]);
     // Las asignaciones del pago no se tocan.
-    expect(await rows(`select capital::int, interest::int from payment_allocations where fee_id = '${SEP4}'`)).toEqual([
+    expect(await rows(`select capital, interest from payment_allocations where fee_id = '${SEP4}'`)).toEqual([
       { capital: 500_000, interest: PAID_INTEREST },
     ]);
   });
@@ -453,7 +454,7 @@ describe("capital pagado de más: también pasa a saldo a favor", () => {
     expect(await adjustL4(SEP4, "-300.000")).toMatchObject({ capitalAfter: 200_000, creditCapital: 0 });
     // Octubre no tiene pagos: ni capital ni mora de más.
     expect(await adjustL4(OCT4, "-100.000")).toMatchObject({ credit: 0, creditCapital: 0, creditInterest: 0 });
-    expect(await rows(`select refunded_capital::int from lot_credits where adjustment_id is not null`)).toEqual([{ refunded_capital: 0 }]);
+    expect(await rows(`select refunded_capital from lot_credits where adjustment_id is not null`)).toEqual([{ refunded_capital: 0 }]);
   });
 
   it("rechaza dejar el capital por debajo de 0; todo el capital sí se puede rebajar", async () => {
@@ -498,7 +499,7 @@ describe("capital pagado de más: también pasa a saldo a favor", () => {
     await payL4(500_000);
     const interestSurplus = PAID_INTEREST - simple(400_000, 30);
     const { id } = await adjustL4(SEP4, "-100.000");
-    expect(await rows(`select before, after from audit_log where action = 'adjustment.created' and entity_id = '${id}'`)).toEqual([
+    expect(await rows(`select \`before\`, \`after\` from audit_log where action = 'adjustment.created' and entity_id = '${id}'`)).toEqual([
       {
         before: { feeId: SEP4, lotId: L4, capital: 500_000, interest: PAID_INTEREST },
         after: {
@@ -539,12 +540,12 @@ describe("capital pagado de más: también pasa a saldo a favor", () => {
       creditInterest: interestSurplus,
       credit: 100_000 + interestSurplus,
     });
-    expect(await rows(`select count(*)::int as n from adjustments`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from adjustments`)).toEqual([{ n: 0 }]);
     // Si al confirmar el saldo a favor ya no es el que se mostró, no se registra.
     await expect(
       recordManualAdjustment(db, staff(), { ...input, expectedCredit: 1 }, ADJUST_AT),
     ).rejects.toThrow("El saldo a favor cambió");
-    expect(await rows(`select count(*)::int as n from adjustments`)).toEqual([{ n: 0 }]);
+    expect(await rows(`select count(*) as n from adjustments`)).toEqual([{ n: 0 }]);
     expect(await recordManualAdjustment(db, staff(), { ...input, expectedCredit: 100_000 + interestSurplus }, ADJUST_AT)).toMatchObject({
       credit: 100_000 + interestSurplus,
     });

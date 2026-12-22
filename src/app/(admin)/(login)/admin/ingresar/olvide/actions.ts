@@ -6,7 +6,8 @@ import { passwordResetRequestSchema, RESET_REQUESTED_MESSAGE } from "@/lib/valid
 import { getClientIp } from "@/server/auth/client-ip";
 import { getLoginDeps, logLoginFailure } from "@/server/auth/login-service";
 import { requestPasswordReset } from "@/server/auth/password-reset";
-import { sendPasswordResetEmail } from "@/server/auth/supabase";
+import { getLinkSettings } from "@/server/auth/staff-auth";
+import { getMailer } from "@/server/mail";
 
 /**
  * Acción pública. Ante un correo con formato válido responde siempre lo mismo,
@@ -23,7 +24,8 @@ export async function requestPasswordResetAction(
     const message = await requestPasswordReset(
       {
         ...getLoginDeps(),
-        sendResetLink: sendPasswordResetEmail,
+        mailer: getMailer(),
+        settings: getLinkSettings(),
         defer: (task) => after(task),
         onDeferredError: (error) => logLoginFailure("passwordResetEmail", error),
       },

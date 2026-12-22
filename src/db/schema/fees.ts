@@ -5,25 +5,21 @@ import {
   date,
   foreignKey,
   index,
-  pgEnum,
-  pgTable,
+  mysqlEnum,
+  mysqlTable,
   text,
-  timestamp,
   unique,
-  uniqueIndex,
-  uuid,
-} from "drizzle-orm/pg-core";
-import { authUsers } from "drizzle-orm/supabase";
+} from "drizzle-orm/mysql-core";
 
 import { FEE_KINDS } from "../../config/fees";
 
+import { id, utcDatetime, utcNow, uuid } from "./columns";
 import { lots } from "./lots";
 import { projects } from "./projects";
-
-export { FEE_KINDS };
+import { users } from "./users";
 
 /** Solo la ordinaria genera intereses de mora; la extraordinaria y la multa no. */
-export const feeKind = pgEnum("fee_kind", FEE_KINDS);
+export { FEE_KINDS };
 
 /**
  * Definición mensual de la cuota ordinaria: una sola por proyecto y mes, con
@@ -31,10 +27,10 @@ export const feeKind = pgEnum("fee_kind", FEE_KINDS);
  * valor se puede editar (mes en curso y futuros): las cuotas de los lotes no se
  * tocan, la diferencia va en un ajuste por lote (`adjustments.fee_month_id`).
  */
-export const feeMonths = pgTable(
+export const feeMonths = mysqlTable(
   "fee_months",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     projectId: uuid("project_id")
       .notNull()
       .references(() => projects.id),
@@ -44,20 +40,18 @@ export const feeMonths = pgTable(
     amount: bigint("amount", { mode: "number" }).notNull(),
     /** Acta de asamblea que aprobó el valor. */
     assemblyReference: text("assembly_reference").notNull(),
-    createdBy: uuid("created_by")
-      .notNull()
-      .references(() => authUsers.id),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    createdBy: uuid("created_by").references(() => users.id).notNull(),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
+    updatedAt: utcDatetime("updated_at").notNull().default(utcNow),
   },
   (t) => [
     unique("fee_months_project_period_unique").on(t.projectId, t.period),
     unique("fee_months_project_id_unique").on(t.projectId, t.id),
     check("fee_months_amount_positive", sql`${t.amount} > 0`),
-    check("fee_months_period_first_day", sql`extract(day from ${t.period}) = 1`),
+    check("fee_months_period_first_day", sql`dayofmonth(${t.period}) = 1`),
     check("fee_months_assembly_reference_not_empty", sql`length(trim(${t.assemblyReference})) > 0`),
   ],
-).enableRLS();
+);
 
 /**
  * Cuota de administración de un lote en un periodo. Inmutable: no se
@@ -66,15 +60,15 @@ export const feeMonths = pgTable(
  * El vencimiento y el último día sin mora son parámetros del proyecto.
  * Toda ordinaria se enlaza a la definición de su mes (`fee_months`).
  */
-export const fees = pgTable(
+export const fees = mysqlTable(
   "fees",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     projectId: uuid("project_id").notNull(),
     lotId: uuid("lot_id").notNull(),
     /** Primer día del mes del periodo, p. ej. `2026-12-01`. */
     period: date("period", { mode: "string" }).notNull(),
-    kind: feeKind("kind").notNull(),
+    kind: mysqlEnum("kind", FEE_KINDS).notNull(),
     /** Valor en COP (entero). */
     amount: bigint("amount", { mode: "number" }).notNull(),
     /**
@@ -92,24 +86,23 @@ export const fees = pgTable(
     assignedOn: date("assigned_on", { mode: "string" }),
     /**
      * Periodo solo en las ordinarias (null en las demás): enlaza la cuota con la
-     * definición del mes (`fee_months`). Si falta, un trigger la crea con el
-     * valor de la cuota (inserciones directas y datos anteriores).
+     * definición del mes (`fee_months`) y sostiene el único de una ordinaria por
+     * lote y periodo. Si la definición falta, un trigger la crea con el valor de
+     * la cuota (inserciones directas).
      */
     ordinaryPeriod: date("ordinary_period", { mode: "string" }).generatedAlwaysAs(
       sql`case when kind = 'ordinary' then period end`,
+      { mode: "stored" },
     ),
-    createdBy: uuid("created_by")
-      .notNull()
-      .references(() => authUsers.id),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    createdBy: uuid("created_by").references(() => users.id).notNull(),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
   },
   (t) => [
     // Una sola cuota ordinaria por lote y periodo (extraordinarias y multas, las que se aprueben).
-    uniqueIndex("fees_ordinary_lot_period_unique")
-      .on(t.projectId, t.lotId, t.period)
-      .where(sql`${t.kind} = 'ordinary'`),
+    // `ordinary_period` es null fuera de las ordinarias, y los null no chocan en un único.
+    unique("fees_ordinary_lot_period_unique").on(t.projectId, t.lotId, t.ordinaryPeriod),
     unique("fees_project_id_unique").on(t.projectId, t.id),
-    // Destino de la llave de `payment_intent_fees`: la cuota es del mismo lote que el intento.
+    // Destino de la llave de las imputaciones: la cuota es del mismo lote que el intento o el pago.
     unique("fees_project_lot_id_unique").on(t.projectId, t.lotId, t.id),
     foreignKey({
       name: "fees_lot_fk",
@@ -117,20 +110,19 @@ export const fees = pgTable(
       foreignColumns: [lots.projectId, lots.id],
     }),
     check("fees_amount_positive", sql`${t.amount} > 0`),
-    check("fees_period_first_day", sql`extract(day from ${t.period}) = 1`),
+    check("fees_period_first_day", sql`dayofmonth(${t.period}) = 1`),
     check("fees_assembly_reference_not_empty", sql`length(trim(${t.assemblyReference})) > 0`),
-    // Como texto: el valor nuevo del enum no se puede usar en la misma transacción que lo agrega.
     check(
       "fees_fine_reason",
-      sql`case when ${t.kind}::text = 'fine'
-        then ${t.reason} is not null and length(trim(${t.reason})) between 1 and 300
+      sql`case when ${t.kind} = 'fine'
+        then ${t.reason} is not null and char_length(trim(${t.reason})) between 1 and 300
         else ${t.reason} is null end`,
     ),
     // Solo en una ordinaria, y dentro del mes de su periodo.
     check(
       "fees_assigned_on_in_period",
-      sql`${t.assignedOn} is null or (${t.kind}::text = 'ordinary'
-        and ${t.assignedOn} >= ${t.period} and ${t.assignedOn} < ${t.period} + interval '1 month')`,
+      sql`${t.assignedOn} is null or (${t.kind} = 'ordinary'
+        and ${t.assignedOn} >= ${t.period} and ${t.assignedOn} < ${t.period} + interval 1 month)`,
     ),
     foreignKey({
       name: "fees_fee_month_fk",
@@ -139,4 +131,4 @@ export const fees = pgTable(
     }),
     index("fees_project_period_idx").on(t.projectId, t.period),
   ],
-).enableRLS();
+);

@@ -2,21 +2,20 @@ import { sql } from "drizzle-orm";
 import {
   check,
   date,
+  decimal,
   foreignKey,
   index,
-  numeric,
-  pgEnum,
-  pgTable,
+  mysqlEnum,
+  mysqlTable,
   primaryKey,
   smallint,
   text,
-  timestamp,
-  uuid,
-} from "drizzle-orm/pg-core";
-import { authUsers } from "drizzle-orm/supabase";
+} from "drizzle-orm/mysql-core";
 
+import { id, utcDatetime, utcNow, uuid } from "./columns";
 import { payments } from "./payments";
 import { projects } from "./projects";
+import { users } from "./users";
 
 /**
  * Interés bancario corriente (IBC) certificado por la Superfinanciera, por mes,
@@ -25,31 +24,29 @@ import { projects } from "./projects";
  * mes no se liquida mora de ese mes.
  *
  * Si un pago aplicado ya lo usó (`rate_usages`), no se edita ni se borra
- * (trigger `ibc_rates_guard`): se corrige hacia adelante en `rate_corrections`.
+ * (triggers `ibc_rates_guard_*`): se corrige hacia adelante en `rate_corrections`.
  */
-export const ibcRates = pgTable(
+export const ibcRates = mysqlTable(
   "ibc_rates",
   {
     /** Primer día del mes: `2026-12-01`. */
     month: date("month", { mode: "string" }).primaryKey(),
     /** % efectivo anual, decimal exacto (`17.8400`). */
-    ratePct: numeric("rate_pct", { precision: 7, scale: 4 }).notNull(),
-    recordedBy: uuid("recorded_by")
-      .notNull()
-      .references(() => authUsers.id),
-    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+    ratePct: decimal("rate_pct", { precision: 7, scale: 4 }).notNull(),
+    recordedBy: uuid("recorded_by").references(() => users.id).notNull(),
+    recordedAt: utcDatetime("recorded_at").notNull().default(utcNow),
   },
   (t) => [
-    check("ibc_rates_month_first_day", sql`extract(day from ${t.month}) = 1`),
+    check("ibc_rates_month_first_day", sql`dayofmonth(${t.month}) = 1`),
     check("ibc_rates_rate_range", sql`${t.ratePct} > 0 and ${t.ratePct} <= 100`),
   ],
-).enableRLS();
+);
 
 /**
  * `ibc`: IBC de un mes (nacional). `late_rate`: tasa de mora de un proyecto.
  * `fee_days`: días de vencimiento y de gracia de un proyecto.
  */
-export const rateKind = pgEnum("rate_kind", ["ibc", "late_rate", "fee_days"]);
+export const RATE_KINDS = ["ibc", "late_rate", "fee_days"] as const;
 
 /**
  * Corrección de un IBC o de una tasa de mora que ya se usó: un valor nuevo
@@ -58,48 +55,46 @@ export const rateKind = pgEnum("rate_kind", ["ibc", "late_rate", "fee_days"]);
  * (a igual fecha, la registrada después). Debe regir después del último día
  * ya usado por un pago aplicado (trigger `rate_corrections_forward_only`).
  */
-export const rateCorrections = pgTable(
+export const rateCorrections = mysqlTable(
   "rate_corrections",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
-    kind: rateKind("kind").notNull(),
+    id: id(),
+    kind: mysqlEnum("kind", RATE_KINDS).notNull(),
     /** Solo en `late_rate`. */
     projectId: uuid("project_id").references(() => projects.id),
     /** Solo en `ibc`: primer día del mes que corrige. */
     month: date("month", { mode: "string" }),
-    ratePct: numeric("rate_pct", { precision: 7, scale: 4 }).notNull(),
+    ratePct: decimal("rate_pct", { precision: 7, scale: 4 }).notNull(),
     effectiveFrom: date("effective_from", { mode: "string" }).notNull(),
     reason: text("reason").notNull(),
-    recordedBy: uuid("recorded_by")
-      .notNull()
-      .references(() => authUsers.id),
-    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+    recordedBy: uuid("recorded_by").references(() => users.id).notNull(),
+    recordedAt: utcDatetime("recorded_at").notNull().default(utcNow),
   },
   (t) => [
     check(
       "rate_corrections_kind_consistent",
       sql`case when ${t.kind} = 'ibc' then
-        ${t.projectId} is null and ${t.month} is not null and extract(day from ${t.month}) = 1
-        and date_trunc('month', ${t.effectiveFrom}) = ${t.month} and ${t.ratePct} > 0
+        ${t.projectId} is null and ${t.month} is not null and dayofmonth(${t.month}) = 1
+        and ${t.effectiveFrom} between ${t.month} and last_day(${t.month}) and ${t.ratePct} > 0
       else ${t.projectId} is not null and ${t.month} is null and ${t.ratePct} >= 0 end`,
     ),
     check("rate_corrections_rate_range", sql`${t.ratePct} <= 100`),
     check("rate_corrections_reason_not_empty", sql`length(trim(${t.reason})) > 0`),
     index("rate_corrections_lookup_idx").on(t.kind, t.projectId, t.month, t.effectiveFrom),
   ],
-).enableRLS();
+);
 
 /**
  * Qué parámetros usó cada pago aplicado para liquidar la mora: los IBC de los
  * meses con mora causada y la tasa del proyecto, hasta `used_until` (la fecha
  * de liquidación). Bloquea editar esos valores. Inmutable.
  */
-export const rateUsages = pgTable(
+export const rateUsages = mysqlTable(
   "rate_usages",
   {
     paymentId: uuid("payment_id").notNull(),
     projectId: uuid("project_id").notNull(),
-    kind: rateKind("kind").notNull(),
+    kind: mysqlEnum("kind", RATE_KINDS).notNull(),
     /** Primer día del mes (IBC) o `1900-01-01` para la tasa y los días del proyecto. */
     month: date("month", { mode: "string" }).notNull(),
     usedUntil: date("used_until", { mode: "string" }).notNull(),
@@ -114,7 +109,7 @@ export const rateUsages = pgTable(
     index("rate_usages_ibc_idx").on(t.kind, t.month),
     index("rate_usages_project_idx").on(t.projectId, t.kind),
   ],
-).enableRLS();
+);
 
 /**
  * Corrección de los días de vencimiento y de gracia de un proyecto, cuando ya
@@ -122,10 +117,10 @@ export const rateUsages = pgTable(
  * `effective_from` (primer día de un mes) o después, solo hacia adelante.
  * Inmutable; debe regir después del último día ya liquidado (trigger).
  */
-export const feeDayCorrections = pgTable(
+export const feeDayCorrections = mysqlTable(
   "fee_day_corrections",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: id(),
     projectId: uuid("project_id")
       .notNull()
       .references(() => projects.id),
@@ -133,15 +128,13 @@ export const feeDayCorrections = pgTable(
     dueDay: smallint("due_day").notNull(),
     graceDay: smallint("grace_day").notNull(),
     reason: text("reason").notNull(),
-    recordedBy: uuid("recorded_by")
-      .notNull()
-      .references(() => authUsers.id),
-    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+    recordedBy: uuid("recorded_by").references(() => users.id).notNull(),
+    recordedAt: utcDatetime("recorded_at").notNull().default(utcNow),
   },
   (t) => [
-    check("fee_day_corrections_first_day", sql`extract(day from ${t.effectiveFrom}) = 1`),
+    check("fee_day_corrections_first_day", sql`dayofmonth(${t.effectiveFrom}) = 1`),
     check("fee_day_corrections_days_range", sql`${t.dueDay} between 1 and 28 and ${t.graceDay} between ${t.dueDay} and 28`),
     check("fee_day_corrections_reason_not_empty", sql`length(trim(${t.reason})) > 0`),
     index("fee_day_corrections_project_idx").on(t.projectId, t.effectiveFrom),
   ],
-).enableRLS();
+);

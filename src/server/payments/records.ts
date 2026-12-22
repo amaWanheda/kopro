@@ -21,13 +21,14 @@ import {
   receipts,
   residents,
 } from "@/db/schema";
-import { TIME_ZONE } from "@/lib/dates";
+import { parseUtcDateTime } from "@/lib/dates";
 import type { PaymentFilters } from "@/lib/validation/payment-filters";
 
 import { recordAudit } from "../audit";
 import type { ResidentSession } from "../auth/resident-session";
 import type { ProjectSession } from "../auth/staff-session";
 import type { Db } from "../auth/types";
+import { sumInt, toSafeInteger } from "../db-values";
 import { UserError } from "../errors";
 import { assertRole } from "../session";
 
@@ -148,21 +149,27 @@ function recordsQuery(db: Db, projectId: string) {
 
 type Records = ReturnType<typeof recordsQuery>;
 
-/** Día de Bogotá de una marca de tiempo, en SQL. */
-const bogotaDay = (value: SQL | Records["date"]) => sql`(${value} at time zone ${TIME_ZONE})::date`;
+/**
+ * Día de Bogotá de una marca de tiempo guardada en UTC, en SQL. Desfase fijo: Colombia no
+ * tiene horario de verano, y así no se depende de las tablas de zonas horarias de MariaDB.
+ */
+const BOGOTA_UTC_OFFSET = "-05:00";
+const bogotaDay = (value: SQL | Records["date"]) => sql`date(convert_tz(${value}, '+00:00', ${BOGOTA_UTC_OFFSET}))`;
+/** Fecha `YYYY-MM-DD` del filtro como `date` de SQL. */
+const sqlDate = (value: string) => sql`cast(${value} as date)`;
 
 function whereRecords(r: Records, filters: Omit<PaymentFilters, "page">, lotId?: string): SQL | undefined {
   const conditions: SQL[] = [sql`${r.status} is not null`];
   if (lotId) conditions.push(eq(r.lotId, lotId));
-  if (filters.from) conditions.push(sql`${bogotaDay(r.date)} >= ${filters.from}::date`);
-  if (filters.to) conditions.push(sql`${bogotaDay(r.date)} <= ${filters.to}::date`);
+  if (filters.from) conditions.push(sql`${bogotaDay(r.date)} >= ${sqlDate(filters.from)}`);
+  if (filters.to) conditions.push(sql`${bogotaDay(r.date)} <= ${sqlDate(filters.to)}`);
   if (filters.status) conditions.push(sql`${r.status} = ${filters.status}`);
   if (filters.block) conditions.push(eq(r.blockNumber, filters.block));
   if (filters.q) {
     const match = or(
       sql`upper(${r.reference}) like ${`%${filters.q.replace(/[\\%_]/g, "\\$&")}%`}`,
       eq(r.lotNumber, filters.q),
-      sql`${r.blockNumber} || '-' || ${r.lotNumber} = ${filters.q}`,
+      sql`concat(${r.blockNumber}, '-', ${r.lotNumber}) = ${filters.q}`,
     );
     if (match) conditions.push(match);
   }
@@ -185,12 +192,13 @@ function toRecord(r: RawRecord): PaymentRecord {
   return {
     ...r,
     status: r.status,
-    date: r.date instanceof Date ? r.date : new Date(r.date),
-    amount: Number(r.amount),
-    capital: Number(r.capital),
-    interest: Number(r.interest),
-    credit: Number(r.credit),
-    receiptNumber: r.receiptNumber === null ? null : Number(r.receiptNumber),
+    date: parseUtcDateTime(r.date),
+    // SUM de bigint llega de MariaDB como texto decimal: conversión exacta, sin pasar por float.
+    amount: toSafeInteger(r.amount),
+    capital: toSafeInteger(r.capital),
+    interest: toSafeInteger(r.interest),
+    credit: toSafeInteger(r.credit),
+    receiptNumber: r.receiptNumber === null ? null : toSafeInteger(r.receiptNumber),
   };
 }
 
@@ -220,24 +228,24 @@ export async function paymentTotals(db: Db, session: ProjectSession, filters: Om
   const reversed = sql`${r.status} = 'reversed'`;
   const [row] = await db
     .select({
-      count: sql<string>`count(*)`,
-      collected: sql<string>`coalesce(sum(${r.amount}) filter (where ${applied}), 0)`,
-      capital: sql<string>`coalesce(sum(${r.capital}) filter (where ${applied}), 0)`,
-      interest: sql<string>`coalesce(sum(${r.interest}) filter (where ${applied}), 0)`,
-      credit: sql<string>`coalesce(sum(${r.credit}) filter (where ${applied}), 0)`,
-      reversedCount: sql<string>`count(*) filter (where ${reversed})`,
-      reversedAmount: sql<string>`coalesce(sum(${r.amount}) filter (where ${reversed}), 0)`,
+      count: sql`count(*)`.mapWith(toSafeInteger),
+      collected: sumInt(sql`case when ${applied} then ${r.amount} end`),
+      capital: sumInt(sql`case when ${applied} then ${r.capital} end`),
+      interest: sumInt(sql`case when ${applied} then ${r.interest} end`),
+      credit: sumInt(sql`case when ${applied} then ${r.credit} end`),
+      reversedCount: sql`count(case when ${reversed} then 1 end)`.mapWith(toSafeInteger),
+      reversedAmount: sumInt(sql`case when ${reversed} then ${r.amount} end`),
     })
     .from(r)
     .where(whereRecords(r, filters));
   return {
-    count: Number(row?.count ?? 0),
-    collected: Number(row?.collected ?? 0),
-    capital: Number(row?.capital ?? 0),
-    interest: Number(row?.interest ?? 0),
-    credit: Number(row?.credit ?? 0),
-    reversedCount: Number(row?.reversedCount ?? 0),
-    reversedAmount: Number(row?.reversedAmount ?? 0),
+    count: row?.count ?? 0,
+    collected: row?.collected ?? 0,
+    capital: row?.capital ?? 0,
+    interest: row?.interest ?? 0,
+    credit: row?.credit ?? 0,
+    reversedCount: row?.reversedCount ?? 0,
+    reversedAmount: row?.reversedAmount ?? 0,
   };
 }
 
@@ -257,7 +265,7 @@ export type AdjustmentRow = {
 export type AuditRow = {
   id: string;
   action: string;
-  actorType: "user" | "system";
+  actorType: "user" | "resident" | "system";
   createdAt: Date;
   before: unknown;
   after: unknown;
@@ -393,13 +401,13 @@ export async function exportPaymentRecords(
     : [];
 
   const adjustmentConditions: SQL[] = [eq(adjustments.projectId, session.projectId)];
-  if (filters.from) adjustmentConditions.push(sql`${bogotaDay(sql`${adjustments.createdAt}`)} >= ${filters.from}::date`);
-  if (filters.to) adjustmentConditions.push(sql`${bogotaDay(sql`${adjustments.createdAt}`)} <= ${filters.to}::date`);
+  if (filters.from) adjustmentConditions.push(sql`${bogotaDay(sql`${adjustments.createdAt}`)} >= ${sqlDate(filters.from)}`);
+  if (filters.to) adjustmentConditions.push(sql`${bogotaDay(sql`${adjustments.createdAt}`)} <= ${sqlDate(filters.to)}`);
   if (filters.block) adjustmentConditions.push(eq(lots.blockNumber, filters.block));
   if (filters.q) {
     const match = or(
       eq(lots.lotNumber, filters.q),
-      sql`${lots.blockNumber} || '-' || ${lots.lotNumber} = ${filters.q}`,
+      sql`concat(${lots.blockNumber}, '-', ${lots.lotNumber}) = ${filters.q}`,
       sql`upper(${paymentIntents.reference}) like ${`%${filters.q.replace(/[\\%_]/g, "\\$&")}%`}`,
     );
     if (match) adjustmentConditions.push(match);

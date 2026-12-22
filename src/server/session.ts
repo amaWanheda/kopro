@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { StaffRole } from "@/config/roles";
+import { FORBIDDEN_DIGEST } from "@/lib/forbidden";
 
 export type Role = StaffRole | "residente";
 
@@ -13,6 +14,9 @@ export type Session = {
 };
 
 export class ForbiddenError extends Error {
+  /** Lo conserva Next.js hasta el error.tsx del panel (ver `FORBIDDEN_DIGEST`). */
+  readonly digest = FORBIDDEN_DIGEST;
+
   constructor() {
     super("No tienes permiso para esta acción.");
     this.name = "ForbiddenError";
