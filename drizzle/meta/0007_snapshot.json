@@ -1,0 +1,4266 @@
+{
+  "version": "5",
+  "dialect": "mysql",
+  "id": "6b1c5174-1abd-4c0b-8626-349a18d69ad6",
+  "prevId": "e536de88-c028-4f4c-a2e3-1bd33b78132f",
+  "tables": {
+    "adjustments": {
+      "name": "adjustments",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "enum('manual','payment_reversal')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'manual'"
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "fee_id": {
+          "name": "fee_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "payment_id": {
+          "name": "payment_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "fee_month_id": {
+          "name": "fee_month_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "reversed_interest": {
+          "name": "reversed_interest",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "reversed_capital": {
+          "name": "reversed_capital",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "reversed_credit": {
+          "name": "reversed_credit",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "reversal_marker": {
+          "name": "reversal_marker",
+          "type": "tinyint",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false,
+          "generated": {
+            "as": "case when kind = 'payment_reversal' then 1 end",
+            "type": "stored"
+          }
+        }
+      },
+      "indexes": {
+        "adjustments_lot_idx": {
+          "name": "adjustments_lot_idx",
+          "columns": [
+            "lot_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "adjustments_created_by_users_id_fk": {
+          "name": "adjustments_created_by_users_id_fk",
+          "tableFrom": "adjustments",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "adjustments_lot_fk": {
+          "name": "adjustments_lot_fk",
+          "tableFrom": "adjustments",
+          "tableTo": "lots",
+          "columnsFrom": [
+            "project_id",
+            "lot_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "adjustments_fee_fk": {
+          "name": "adjustments_fee_fk",
+          "tableFrom": "adjustments",
+          "tableTo": "fees",
+          "columnsFrom": [
+            "project_id",
+            "fee_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "adjustments_payment_fk": {
+          "name": "adjustments_payment_fk",
+          "tableFrom": "adjustments",
+          "tableTo": "payments",
+          "columnsFrom": [
+            "project_id",
+            "payment_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "adjustments_fee_month_fk": {
+          "name": "adjustments_fee_month_fk",
+          "tableFrom": "adjustments",
+          "tableTo": "fee_months",
+          "columnsFrom": [
+            "project_id",
+            "fee_month_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "adjustments_id": {
+          "name": "adjustments_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "adjustments_payment_reversal_unique": {
+          "name": "adjustments_payment_reversal_unique",
+          "columns": [
+            "payment_id",
+            "reversal_marker"
+          ]
+        },
+        "adjustments_project_lot_id_unique": {
+          "name": "adjustments_project_lot_id_unique",
+          "columns": [
+            "project_id",
+            "lot_id",
+            "id"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "adjustments_fee_month_manual": {
+          "name": "adjustments_fee_month_manual",
+          "value": "`adjustments`.`fee_month_id` is null or (`adjustments`.`kind` = 'manual' and `adjustments`.`fee_id` is not null)"
+        },
+        "adjustments_amount_not_zero": {
+          "name": "adjustments_amount_not_zero",
+          "value": "`adjustments`.`amount` <> 0"
+        },
+        "adjustments_reason_not_empty": {
+          "name": "adjustments_reason_not_empty",
+          "value": "length(trim(`adjustments`.`reason`)) > 0"
+        },
+        "adjustments_kind_consistent": {
+          "name": "adjustments_kind_consistent",
+          "value": "case when `adjustments`.`kind` = 'payment_reversal' then\n        `adjustments`.`payment_id` is not null and `adjustments`.`fee_id` is null\n        and `adjustments`.`reversed_interest` is not null and `adjustments`.`reversed_capital` is not null and `adjustments`.`reversed_credit` is not null\n        and `adjustments`.`reversed_interest` >= 0 and `adjustments`.`reversed_capital` >= 0 and `adjustments`.`reversed_credit` >= 0\n        and `adjustments`.`amount` = `adjustments`.`reversed_interest` + `adjustments`.`reversed_capital` + `adjustments`.`reversed_credit`\n      else\n        `adjustments`.`created_by` is not null and `adjustments`.`reversed_interest` is null\n        and `adjustments`.`reversed_capital` is null and `adjustments`.`reversed_credit` is null\n      end"
+        }
+      }
+    },
+    "audit_log": {
+      "name": "audit_log",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "actor_type": {
+          "name": "actor_type",
+          "type": "enum('user','resident','system')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "actor_user_id": {
+          "name": "actor_user_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "actor_resident_id": {
+          "name": "actor_resident_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "action": {
+          "name": "action",
+          "type": "varchar(100)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "entity_type": {
+          "name": "entity_type",
+          "type": "varchar(100)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "entity_id": {
+          "name": "entity_id",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "before": {
+          "name": "before",
+          "type": "json",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "after": {
+          "name": "after",
+          "type": "json",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "audit_log_project_created_idx": {
+          "name": "audit_log_project_created_idx",
+          "columns": [
+            "project_id",
+            "created_at"
+          ],
+          "isUnique": false
+        },
+        "audit_log_entity_idx": {
+          "name": "audit_log_entity_idx",
+          "columns": [
+            "project_id",
+            "entity_type",
+            "entity_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "audit_log_project_id_projects_id_fk": {
+          "name": "audit_log_project_id_projects_id_fk",
+          "tableFrom": "audit_log",
+          "tableTo": "projects",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "audit_log_actor_user_id_users_id_fk": {
+          "name": "audit_log_actor_user_id_users_id_fk",
+          "tableFrom": "audit_log",
+          "tableTo": "users",
+          "columnsFrom": [
+            "actor_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "audit_log_actor_resident_fk": {
+          "name": "audit_log_actor_resident_fk",
+          "tableFrom": "audit_log",
+          "tableTo": "residents",
+          "columnsFrom": [
+            "project_id",
+            "actor_resident_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "audit_log_id": {
+          "name": "audit_log_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {
+        "audit_log_actor_consistent": {
+          "name": "audit_log_actor_consistent",
+          "value": "(`audit_log`.`actor_type` = 'user') = (`audit_log`.`actor_user_id` is not null)\n        and (`audit_log`.`actor_type` = 'resident') = (`audit_log`.`actor_resident_id` is not null)"
+        },
+        "audit_log_single_actor": {
+          "name": "audit_log_single_actor",
+          "value": "`audit_log`.`actor_user_id` is null or `audit_log`.`actor_resident_id` is null"
+        },
+        "audit_log_project_required": {
+          "name": "audit_log_project_required",
+          "value": "`audit_log`.`project_id` is not null or `audit_log`.`entity_type` in ('staff', 'ibc_rate')"
+        },
+        "audit_log_action_not_empty": {
+          "name": "audit_log_action_not_empty",
+          "value": "length(trim(`audit_log`.`action`)) > 0"
+        }
+      }
+    },
+    "fee_months": {
+      "name": "fee_months",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "period": {
+          "name": "period",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "assembly_reference": {
+          "name": "assembly_reference",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "fee_months_project_id_projects_id_fk": {
+          "name": "fee_months_project_id_projects_id_fk",
+          "tableFrom": "fee_months",
+          "tableTo": "projects",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "fee_months_created_by_users_id_fk": {
+          "name": "fee_months_created_by_users_id_fk",
+          "tableFrom": "fee_months",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "fee_months_id": {
+          "name": "fee_months_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "fee_months_project_period_unique": {
+          "name": "fee_months_project_period_unique",
+          "columns": [
+            "project_id",
+            "period"
+          ]
+        },
+        "fee_months_project_id_unique": {
+          "name": "fee_months_project_id_unique",
+          "columns": [
+            "project_id",
+            "id"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "fee_months_amount_positive": {
+          "name": "fee_months_amount_positive",
+          "value": "`fee_months`.`amount` > 0"
+        },
+        "fee_months_period_first_day": {
+          "name": "fee_months_period_first_day",
+          "value": "dayofmonth(`fee_months`.`period`) = 1"
+        },
+        "fee_months_assembly_reference_not_empty": {
+          "name": "fee_months_assembly_reference_not_empty",
+          "value": "length(trim(`fee_months`.`assembly_reference`)) > 0"
+        }
+      }
+    },
+    "fees": {
+      "name": "fees",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "period": {
+          "name": "period",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "enum('ordinary','extraordinary','fine')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "assembly_reference": {
+          "name": "assembly_reference",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "assigned_on": {
+          "name": "assigned_on",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "ordinary_period": {
+          "name": "ordinary_period",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false,
+          "generated": {
+            "as": "case when kind = 'ordinary' then period end",
+            "type": "stored"
+          }
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "fees_project_period_idx": {
+          "name": "fees_project_period_idx",
+          "columns": [
+            "project_id",
+            "period"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "fees_created_by_users_id_fk": {
+          "name": "fees_created_by_users_id_fk",
+          "tableFrom": "fees",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "fees_lot_fk": {
+          "name": "fees_lot_fk",
+          "tableFrom": "fees",
+          "tableTo": "lots",
+          "columnsFrom": [
+            "project_id",
+            "lot_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "fees_fee_month_fk": {
+          "name": "fees_fee_month_fk",
+          "tableFrom": "fees",
+          "tableTo": "fee_months",
+          "columnsFrom": [
+            "project_id",
+            "ordinary_period"
+          ],
+          "columnsTo": [
+            "project_id",
+            "period"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "fees_id": {
+          "name": "fees_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "fees_ordinary_lot_period_unique": {
+          "name": "fees_ordinary_lot_period_unique",
+          "columns": [
+            "project_id",
+            "lot_id",
+            "ordinary_period"
+          ]
+        },
+        "fees_project_id_unique": {
+          "name": "fees_project_id_unique",
+          "columns": [
+            "project_id",
+            "id"
+          ]
+        },
+        "fees_project_lot_id_unique": {
+          "name": "fees_project_lot_id_unique",
+          "columns": [
+            "project_id",
+            "lot_id",
+            "id"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "fees_amount_positive": {
+          "name": "fees_amount_positive",
+          "value": "`fees`.`amount` > 0"
+        },
+        "fees_period_first_day": {
+          "name": "fees_period_first_day",
+          "value": "dayofmonth(`fees`.`period`) = 1"
+        },
+        "fees_assembly_reference_not_empty": {
+          "name": "fees_assembly_reference_not_empty",
+          "value": "length(trim(`fees`.`assembly_reference`)) > 0"
+        },
+        "fees_fine_reason": {
+          "name": "fees_fine_reason",
+          "value": "case when `fees`.`kind` = 'fine'\n        then `fees`.`reason` is not null and char_length(trim(`fees`.`reason`)) between 1 and 300\n        else `fees`.`reason` is null end"
+        },
+        "fees_assigned_on_in_period": {
+          "name": "fees_assigned_on_in_period",
+          "value": "`fees`.`assigned_on` is null or (`fees`.`kind` = 'ordinary'\n        and `fees`.`assigned_on` >= `fees`.`period` and `fees`.`assigned_on` < `fees`.`period` + interval 1 month)"
+        }
+      }
+    },
+    "login_attempts": {
+      "name": "login_attempts",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "scope": {
+          "name": "scope",
+          "type": "enum('resident_ip','resident_lot','staff_ip','staff_user','reset_ip','reset_user')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "key_hash": {
+          "name": "key_hash",
+          "type": "char(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "login_attempts_key_created_idx": {
+          "name": "login_attempts_key_created_idx",
+          "columns": [
+            "scope",
+            "key_hash",
+            "created_at"
+          ],
+          "isUnique": false
+        },
+        "login_attempts_created_idx": {
+          "name": "login_attempts_created_idx",
+          "columns": [
+            "created_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "login_attempts_id": {
+          "name": "login_attempts_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {
+        "login_attempts_key_hash_format": {
+          "name": "login_attempts_key_hash_format",
+          "value": "`login_attempts`.`key_hash` regexp '(?-i)^[0-9a-f]{64}$'"
+        }
+      }
+    },
+    "lots": {
+      "name": "lots",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "block_number": {
+          "name": "block_number",
+          "type": "varchar(5)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_number": {
+          "name": "lot_number",
+          "type": "varchar(5)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "area_m2": {
+          "name": "area_m2",
+          "type": "decimal(10,2)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "location": {
+          "name": "location",
+          "type": "enum('corner','middle')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "enum('available','sold')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'available'"
+        },
+        "balance": {
+          "name": "balance",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "lots_project_idx": {
+          "name": "lots_project_idx",
+          "columns": [
+            "project_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "lots_project_id_projects_id_fk": {
+          "name": "lots_project_id_projects_id_fk",
+          "tableFrom": "lots",
+          "tableTo": "projects",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "lots_id": {
+          "name": "lots_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "lots_project_block_lot_unique": {
+          "name": "lots_project_block_lot_unique",
+          "columns": [
+            "project_id",
+            "block_number",
+            "lot_number"
+          ]
+        },
+        "lots_project_id_unique": {
+          "name": "lots_project_id_unique",
+          "columns": [
+            "project_id",
+            "id"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "lots_block_number_format": {
+          "name": "lots_block_number_format",
+          "value": "`lots`.`block_number` regexp '(?-i)^[1-9A-Z][0-9A-Z]{0,4}$'"
+        },
+        "lots_lot_number_format": {
+          "name": "lots_lot_number_format",
+          "value": "`lots`.`lot_number` regexp '(?-i)^[1-9A-Z][0-9A-Z]{0,4}$'"
+        },
+        "lots_area_m2_positive": {
+          "name": "lots_area_m2_positive",
+          "value": "`lots`.`area_m2` > 0"
+        }
+      }
+    },
+    "lot_credit_applications": {
+      "name": "lot_credit_applications",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "movement_id": {
+          "name": "movement_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "fee_id": {
+          "name": "fee_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "interest": {
+          "name": "interest",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "capital": {
+          "name": "capital",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "lot_credit_applications_fee_idx": {
+          "name": "lot_credit_applications_fee_idx",
+          "columns": [
+            "fee_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "lot_credit_applications_movement_fk": {
+          "name": "lot_credit_applications_movement_fk",
+          "tableFrom": "lot_credit_applications",
+          "tableTo": "lot_credit_movements",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "movement_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "lot_credit_applications_fee_fk": {
+          "name": "lot_credit_applications_fee_fk",
+          "tableFrom": "lot_credit_applications",
+          "tableTo": "fees",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "fee_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "lot_credit_applications_movement_id_fee_id_pk": {
+          "name": "lot_credit_applications_movement_id_fee_id_pk",
+          "columns": [
+            "movement_id",
+            "fee_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {
+        "lot_credit_applications_amounts": {
+          "name": "lot_credit_applications_amounts",
+          "value": "`lot_credit_applications`.`interest` >= 0 and `lot_credit_applications`.`capital` >= 0 and `lot_credit_applications`.`interest` + `lot_credit_applications`.`capital` > 0"
+        }
+      }
+    },
+    "lot_credit_movements": {
+      "name": "lot_credit_movements",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_credit_id": {
+          "name": "lot_credit_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "enum('application','refund','cancellation')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "refunded_on": {
+          "name": "refunded_on",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "refund_method": {
+          "name": "refund_method",
+          "type": "enum('bank_transfer','other')",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "refund_reference": {
+          "name": "refund_reference",
+          "type": "varchar(100)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "note": {
+          "name": "note",
+          "type": "varchar(300)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "cancelled_movement_id": {
+          "name": "cancelled_movement_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "lot_credit_movements_credit_idx": {
+          "name": "lot_credit_movements_credit_idx",
+          "columns": [
+            "project_id",
+            "lot_credit_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "lot_credit_movements_created_by_users_id_fk": {
+          "name": "lot_credit_movements_created_by_users_id_fk",
+          "tableFrom": "lot_credit_movements",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "lot_credit_movements_lot_fk": {
+          "name": "lot_credit_movements_lot_fk",
+          "tableFrom": "lot_credit_movements",
+          "tableTo": "lots",
+          "columnsFrom": [
+            "project_id",
+            "lot_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "lot_credit_movements_credit_fk": {
+          "name": "lot_credit_movements_credit_fk",
+          "tableFrom": "lot_credit_movements",
+          "tableTo": "lot_credits",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "lot_credit_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "lot_credit_movements_cancelled_fk": {
+          "name": "lot_credit_movements_cancelled_fk",
+          "tableFrom": "lot_credit_movements",
+          "tableTo": "lot_credit_movements",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "lot_credit_id",
+            "cancelled_movement_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "lot_credit_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "lot_credit_movements_id": {
+          "name": "lot_credit_movements_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "lot_credit_movements_cancelled_movement_id_unique": {
+          "name": "lot_credit_movements_cancelled_movement_id_unique",
+          "columns": [
+            "cancelled_movement_id"
+          ]
+        },
+        "lot_credit_movements_project_lot_id_unique": {
+          "name": "lot_credit_movements_project_lot_id_unique",
+          "columns": [
+            "project_id",
+            "lot_id",
+            "id"
+          ]
+        },
+        "lot_credit_movements_credit_id_unique": {
+          "name": "lot_credit_movements_credit_id_unique",
+          "columns": [
+            "project_id",
+            "lot_id",
+            "lot_credit_id",
+            "id"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "lot_credit_movements_amount_positive": {
+          "name": "lot_credit_movements_amount_positive",
+          "value": "`lot_credit_movements`.`amount` > 0"
+        },
+        "lot_credit_movements_kind_fields": {
+          "name": "lot_credit_movements_kind_fields",
+          "value": "case `lot_credit_movements`.`kind`\n        when 'refund' then `lot_credit_movements`.`refunded_on` is not null and `lot_credit_movements`.`refund_method` is not null\n          and `lot_credit_movements`.`refund_reference` is not null and `lot_credit_movements`.`cancelled_movement_id` is null\n        when 'cancellation' then `lot_credit_movements`.`cancelled_movement_id` is not null and `lot_credit_movements`.`note` is not null\n          and `lot_credit_movements`.`refunded_on` is null and `lot_credit_movements`.`refund_method` is null and `lot_credit_movements`.`refund_reference` is null\n        else `lot_credit_movements`.`refunded_on` is null and `lot_credit_movements`.`refund_method` is null and `lot_credit_movements`.`refund_reference` is null\n          and `lot_credit_movements`.`cancelled_movement_id` is null and `lot_credit_movements`.`note` is null end"
+        }
+      }
+    },
+    "lot_credits": {
+      "name": "lot_credits",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "payment_id": {
+          "name": "payment_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "adjustment_id": {
+          "name": "adjustment_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "refunded_capital": {
+          "name": "refunded_capital",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "refunded_interest": {
+          "name": "refunded_interest",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "credited_at": {
+          "name": "credited_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "lot_credits_lot_idx": {
+          "name": "lot_credits_lot_idx",
+          "columns": [
+            "project_id",
+            "lot_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "lot_credits_payment_fk": {
+          "name": "lot_credits_payment_fk",
+          "tableFrom": "lot_credits",
+          "tableTo": "payments",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "payment_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "lot_credits_adjustment_fk": {
+          "name": "lot_credits_adjustment_fk",
+          "tableFrom": "lot_credits",
+          "tableTo": "adjustments",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "adjustment_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "lot_credits_id": {
+          "name": "lot_credits_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "lot_credits_payment_id_unique": {
+          "name": "lot_credits_payment_id_unique",
+          "columns": [
+            "payment_id"
+          ]
+        },
+        "lot_credits_adjustment_id_unique": {
+          "name": "lot_credits_adjustment_id_unique",
+          "columns": [
+            "adjustment_id"
+          ]
+        },
+        "lot_credits_project_lot_id_unique": {
+          "name": "lot_credits_project_lot_id_unique",
+          "columns": [
+            "project_id",
+            "lot_id",
+            "id"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "lot_credits_amount_positive": {
+          "name": "lot_credits_amount_positive",
+          "value": "`lot_credits`.`amount` > 0"
+        },
+        "lot_credits_one_source": {
+          "name": "lot_credits_one_source",
+          "value": "(`lot_credits`.`payment_id` is not null) + (`lot_credits`.`adjustment_id` is not null) = 1"
+        },
+        "lot_credits_refund_breakdown": {
+          "name": "lot_credits_refund_breakdown",
+          "value": "case when `lot_credits`.`adjustment_id` is null then `lot_credits`.`refunded_capital` is null and `lot_credits`.`refunded_interest` is null\n        else `lot_credits`.`refunded_capital` is not null and `lot_credits`.`refunded_interest` is not null\n          and `lot_credits`.`refunded_capital` >= 0 and `lot_credits`.`refunded_interest` >= 0\n          and `lot_credits`.`refunded_capital` + `lot_credits`.`refunded_interest` = `lot_credits`.`amount` end"
+        }
+      }
+    },
+    "payment_alerts": {
+      "name": "payment_alerts",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "enum('credit','mismatch','intent_closed','status_changed','unprocessable','reversal','missing_parameter')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "intent_id": {
+          "name": "intent_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "payment_id": {
+          "name": "payment_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "adjustment_id": {
+          "name": "adjustment_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "provider_transaction_id": {
+          "name": "provider_transaction_id",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "dedupe_key": {
+          "name": "dedupe_key",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "expected_amount": {
+          "name": "expected_amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "reviewed_at": {
+          "name": "reviewed_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "reviewed_by": {
+          "name": "reviewed_by",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "open_marker": {
+          "name": "open_marker",
+          "type": "tinyint",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false,
+          "generated": {
+            "as": "case when reviewed_at is null then 1 end",
+            "type": "stored"
+          }
+        }
+      },
+      "indexes": {
+        "payment_alerts_open_idx": {
+          "name": "payment_alerts_open_idx",
+          "columns": [
+            "project_id",
+            "reviewed_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "payment_alerts_reviewed_by_users_id_fk": {
+          "name": "payment_alerts_reviewed_by_users_id_fk",
+          "tableFrom": "payment_alerts",
+          "tableTo": "users",
+          "columnsFrom": [
+            "reviewed_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_alerts_lot_fk": {
+          "name": "payment_alerts_lot_fk",
+          "tableFrom": "payment_alerts",
+          "tableTo": "lots",
+          "columnsFrom": [
+            "project_id",
+            "lot_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_alerts_intent_fk": {
+          "name": "payment_alerts_intent_fk",
+          "tableFrom": "payment_alerts",
+          "tableTo": "payment_intents",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "intent_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_alerts_payment_fk": {
+          "name": "payment_alerts_payment_fk",
+          "tableFrom": "payment_alerts",
+          "tableTo": "payments",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "payment_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_alerts_adjustment_fk": {
+          "name": "payment_alerts_adjustment_fk",
+          "tableFrom": "payment_alerts",
+          "tableTo": "adjustments",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "adjustment_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "payment_alerts_id": {
+          "name": "payment_alerts_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "payment_alerts_kind_tx_unique": {
+          "name": "payment_alerts_kind_tx_unique",
+          "columns": [
+            "kind",
+            "provider_transaction_id"
+          ]
+        },
+        "payment_alerts_adjustment_unique": {
+          "name": "payment_alerts_adjustment_unique",
+          "columns": [
+            "adjustment_id"
+          ]
+        },
+        "payment_alerts_open_dedupe_unique": {
+          "name": "payment_alerts_open_dedupe_unique",
+          "columns": [
+            "dedupe_key",
+            "open_marker"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "payment_alerts_reviewed_consistent": {
+          "name": "payment_alerts_reviewed_consistent",
+          "value": "(`payment_alerts`.`reviewed_at` is null) = (`payment_alerts`.`reviewed_by` is null)"
+        },
+        "payment_alerts_subject": {
+          "name": "payment_alerts_subject",
+          "value": "(`payment_alerts`.`provider_transaction_id` is not null) + (`payment_alerts`.`dedupe_key` is not null) + (`payment_alerts`.`adjustment_id` is not null) = 1"
+        },
+        "payment_alerts_adjustment_kind": {
+          "name": "payment_alerts_adjustment_kind",
+          "value": "`payment_alerts`.`adjustment_id` is null or `payment_alerts`.`kind` = 'credit'"
+        }
+      }
+    },
+    "payment_allocations": {
+      "name": "payment_allocations",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "payment_id": {
+          "name": "payment_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "fee_id": {
+          "name": "fee_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "interest": {
+          "name": "interest",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "capital": {
+          "name": "capital",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "payment_allocations_fee_idx": {
+          "name": "payment_allocations_fee_idx",
+          "columns": [
+            "fee_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "payment_allocations_payment_fk": {
+          "name": "payment_allocations_payment_fk",
+          "tableFrom": "payment_allocations",
+          "tableTo": "payments",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "payment_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_allocations_fee_fk": {
+          "name": "payment_allocations_fee_fk",
+          "tableFrom": "payment_allocations",
+          "tableTo": "fees",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "fee_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "payment_allocations_payment_id_fee_id_pk": {
+          "name": "payment_allocations_payment_id_fee_id_pk",
+          "columns": [
+            "payment_id",
+            "fee_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {
+        "payment_allocations_amounts": {
+          "name": "payment_allocations_amounts",
+          "value": "`payment_allocations`.`interest` >= 0 and `payment_allocations`.`capital` >= 0 and `payment_allocations`.`interest` + `payment_allocations`.`capital` > 0"
+        }
+      }
+    },
+    "payment_intent_allocations": {
+      "name": "payment_intent_allocations",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "intent_id": {
+          "name": "intent_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "fee_id": {
+          "name": "fee_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "interest": {
+          "name": "interest",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "capital": {
+          "name": "capital",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "payment_intent_allocations_fee_idx": {
+          "name": "payment_intent_allocations_fee_idx",
+          "columns": [
+            "fee_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "payment_intent_allocations_intent_fk": {
+          "name": "payment_intent_allocations_intent_fk",
+          "tableFrom": "payment_intent_allocations",
+          "tableTo": "payment_intents",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "intent_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_intent_allocations_fee_fk": {
+          "name": "payment_intent_allocations_fee_fk",
+          "tableFrom": "payment_intent_allocations",
+          "tableTo": "fees",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "fee_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "payment_intent_allocations_intent_id_fee_id_pk": {
+          "name": "payment_intent_allocations_intent_id_fee_id_pk",
+          "columns": [
+            "intent_id",
+            "fee_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {
+        "payment_intent_allocations_amounts": {
+          "name": "payment_intent_allocations_amounts",
+          "value": "`payment_intent_allocations`.`interest` >= 0 and `payment_intent_allocations`.`capital` >= 0 and `payment_intent_allocations`.`interest` + `payment_intent_allocations`.`capital` > 0"
+        }
+      }
+    },
+    "payment_intents": {
+      "name": "payment_intents",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "resident_id": {
+          "name": "resident_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "provider": {
+          "name": "provider",
+          "type": "enum('wompi')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "reference": {
+          "name": "reference",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "enum('pending','approved','declined','voided','error','mismatch')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'pending'"
+        },
+        "provider_transaction_id": {
+          "name": "provider_transaction_id",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "finalized_at": {
+          "name": "finalized_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "payment_intents_project_created_idx": {
+          "name": "payment_intents_project_created_idx",
+          "columns": [
+            "project_id",
+            "created_at"
+          ],
+          "isUnique": false
+        },
+        "payment_intents_lot_pending_idx": {
+          "name": "payment_intents_lot_pending_idx",
+          "columns": [
+            "project_id",
+            "lot_id",
+            "resident_id",
+            "status",
+            "expires_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "payment_intents_lot_fk": {
+          "name": "payment_intents_lot_fk",
+          "tableFrom": "payment_intents",
+          "tableTo": "lots",
+          "columnsFrom": [
+            "project_id",
+            "lot_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payment_intents_resident_fk": {
+          "name": "payment_intents_resident_fk",
+          "tableFrom": "payment_intents",
+          "tableTo": "residents",
+          "columnsFrom": [
+            "project_id",
+            "resident_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "payment_intents_id": {
+          "name": "payment_intents_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "payment_intents_reference_unique": {
+          "name": "payment_intents_reference_unique",
+          "columns": [
+            "reference"
+          ]
+        },
+        "payment_intents_project_id_unique": {
+          "name": "payment_intents_project_id_unique",
+          "columns": [
+            "project_id",
+            "id"
+          ]
+        },
+        "payment_intents_project_lot_id_unique": {
+          "name": "payment_intents_project_lot_id_unique",
+          "columns": [
+            "project_id",
+            "lot_id",
+            "id"
+          ]
+        },
+        "payment_intents_provider_tx_unique": {
+          "name": "payment_intents_provider_tx_unique",
+          "columns": [
+            "provider",
+            "provider_transaction_id"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "payment_intents_amount_positive": {
+          "name": "payment_intents_amount_positive",
+          "value": "`payment_intents`.`amount` > 0"
+        },
+        "payment_intents_amount_max": {
+          "name": "payment_intents_amount_max",
+          "value": "`payment_intents`.`amount` <= 90071992547409"
+        },
+        "payment_intents_reference_format": {
+          "name": "payment_intents_reference_format",
+          "value": "`payment_intents`.`reference` regexp '^[A-Za-z0-9_-]{1,255}$'"
+        },
+        "payment_intents_approved_has_tx": {
+          "name": "payment_intents_approved_has_tx",
+          "value": "`payment_intents`.`status` <> 'approved' or `payment_intents`.`provider_transaction_id` is not null"
+        },
+        "payment_intents_finalized_consistent": {
+          "name": "payment_intents_finalized_consistent",
+          "value": "(`payment_intents`.`status` = 'pending') = (`payment_intents`.`finalized_at` is null)"
+        },
+        "payment_intents_expires_after_created": {
+          "name": "payment_intents_expires_after_created",
+          "value": "`payment_intents`.`expires_at` > `payment_intents`.`created_at`"
+        }
+      }
+    },
+    "payment_webhook_events": {
+      "name": "payment_webhook_events",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "provider": {
+          "name": "provider",
+          "type": "enum('wompi')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "provider_transaction_id": {
+          "name": "provider_transaction_id",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "intent_id": {
+          "name": "intent_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "enum('pending','approved','declined','voided','error','mismatch')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "enum('applied','closed','mismatch','intent_closed','unknown_reference','unapplied')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "event_at": {
+          "name": "event_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "processed_at": {
+          "name": "processed_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "payment_webhook_events_intent_fk": {
+          "name": "payment_webhook_events_intent_fk",
+          "tableFrom": "payment_webhook_events",
+          "tableTo": "payment_intents",
+          "columnsFrom": [
+            "project_id",
+            "intent_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "payment_webhook_events_id": {
+          "name": "payment_webhook_events_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "payment_webhook_events_provider_tx_unique": {
+          "name": "payment_webhook_events_provider_tx_unique",
+          "columns": [
+            "provider",
+            "provider_transaction_id"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "payment_webhook_events_project_known": {
+          "name": "payment_webhook_events_project_known",
+          "value": "(`payment_webhook_events`.`project_id` is null) = (`payment_webhook_events`.`outcome` = 'unknown_reference') and (`payment_webhook_events`.`project_id` is null) = (`payment_webhook_events`.`intent_id` is null)"
+        },
+        "payment_webhook_events_final_status": {
+          "name": "payment_webhook_events_final_status",
+          "value": "`payment_webhook_events`.`status` <> 'pending'"
+        }
+      }
+    },
+    "payments": {
+      "name": "payments",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "intent_id": {
+          "name": "intent_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "provider": {
+          "name": "provider",
+          "type": "enum('wompi')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "provider_transaction_id": {
+          "name": "provider_transaction_id",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "payment_method": {
+          "name": "payment_method",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "amount": {
+          "name": "amount",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "paid_at": {
+          "name": "paid_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "payments_project_paid_idx": {
+          "name": "payments_project_paid_idx",
+          "columns": [
+            "project_id",
+            "paid_at"
+          ],
+          "isUnique": false
+        },
+        "payments_lot_idx": {
+          "name": "payments_lot_idx",
+          "columns": [
+            "lot_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "payments_lot_fk": {
+          "name": "payments_lot_fk",
+          "tableFrom": "payments",
+          "tableTo": "lots",
+          "columnsFrom": [
+            "project_id",
+            "lot_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "payments_intent_fk": {
+          "name": "payments_intent_fk",
+          "tableFrom": "payments",
+          "tableTo": "payment_intents",
+          "columnsFrom": [
+            "project_id",
+            "intent_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "payments_id": {
+          "name": "payments_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "payments_intent_id_unique": {
+          "name": "payments_intent_id_unique",
+          "columns": [
+            "intent_id"
+          ]
+        },
+        "payments_provider_tx_unique": {
+          "name": "payments_provider_tx_unique",
+          "columns": [
+            "provider",
+            "provider_transaction_id"
+          ]
+        },
+        "payments_project_id_unique": {
+          "name": "payments_project_id_unique",
+          "columns": [
+            "project_id",
+            "id"
+          ]
+        },
+        "payments_project_lot_id_unique": {
+          "name": "payments_project_lot_id_unique",
+          "columns": [
+            "project_id",
+            "lot_id",
+            "id"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "payments_amount_positive": {
+          "name": "payments_amount_positive",
+          "value": "`payments`.`amount` > 0"
+        }
+      }
+    },
+    "receipts": {
+      "name": "receipts",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "payment_id": {
+          "name": "payment_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "number": {
+          "name": "number",
+          "type": "int",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "block_number": {
+          "name": "block_number",
+          "type": "varchar(5)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_number": {
+          "name": "lot_number",
+          "type": "varchar(5)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "issued_at": {
+          "name": "issued_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "receipts_payment_fk": {
+          "name": "receipts_payment_fk",
+          "tableFrom": "receipts",
+          "tableTo": "payments",
+          "columnsFrom": [
+            "project_id",
+            "payment_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "receipts_id": {
+          "name": "receipts_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "receipts_payment_id_unique": {
+          "name": "receipts_payment_id_unique",
+          "columns": [
+            "payment_id"
+          ]
+        },
+        "receipts_project_number_unique": {
+          "name": "receipts_project_number_unique",
+          "columns": [
+            "project_id",
+            "number"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "receipts_number_positive": {
+          "name": "receipts_number_positive",
+          "value": "`receipts`.`number` > 0"
+        },
+        "receipts_block_number_format": {
+          "name": "receipts_block_number_format",
+          "value": "`receipts`.`block_number` regexp '(?-i)^[1-9A-Z][0-9A-Z]{0,4}$'"
+        },
+        "receipts_lot_number_format": {
+          "name": "receipts_lot_number_format",
+          "value": "`receipts`.`lot_number` regexp '(?-i)^[1-9A-Z][0-9A-Z]{0,4}$'"
+        }
+      }
+    },
+    "projects": {
+      "name": "projects",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "nit": {
+          "name": "nit",
+          "type": "varchar(15)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "enum('active','inactive')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'active'"
+        },
+        "late_interest_rate_pct": {
+          "name": "late_interest_rate_pct",
+          "type": "decimal(7,4)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "fee_due_day": {
+          "name": "fee_due_day",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 1
+        },
+        "fee_grace_day": {
+          "name": "fee_grace_day",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 5
+        },
+        "fee_visibility_days": {
+          "name": "fee_visibility_days",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 5
+        },
+        "min_partial_payment": {
+          "name": "min_partial_payment",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "checkout_ttl_minutes": {
+          "name": "checkout_ttl_minutes",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 30
+        },
+        "checkout_reuse_margin_minutes": {
+          "name": "checkout_reuse_margin_minutes",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 10
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "projects_id": {
+          "name": "projects_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "projects_nit_unique": {
+          "name": "projects_nit_unique",
+          "columns": [
+            "nit"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "projects_name_not_empty": {
+          "name": "projects_name_not_empty",
+          "value": "length(trim(`projects`.`name`)) > 0"
+        },
+        "projects_nit_format": {
+          "name": "projects_nit_format",
+          "value": "`projects`.`nit` regexp '^[0-9]{6,15}$'"
+        },
+        "projects_late_interest_rate_range": {
+          "name": "projects_late_interest_rate_range",
+          "value": "`projects`.`late_interest_rate_pct` >= 0 and `projects`.`late_interest_rate_pct` <= 100"
+        },
+        "projects_fee_days_range": {
+          "name": "projects_fee_days_range",
+          "value": "`projects`.`fee_due_day` between 1 and 28 and `projects`.`fee_grace_day` between `projects`.`fee_due_day` and 28"
+        },
+        "projects_fee_visibility_days_range": {
+          "name": "projects_fee_visibility_days_range",
+          "value": "`projects`.`fee_visibility_days` between 0 and 28"
+        },
+        "projects_min_partial_payment_positive": {
+          "name": "projects_min_partial_payment_positive",
+          "value": "`projects`.`min_partial_payment` > 0"
+        },
+        "projects_checkout_minutes_range": {
+          "name": "projects_checkout_minutes_range",
+          "value": "`projects`.`checkout_ttl_minutes` between 5 and 1440 and `projects`.`checkout_reuse_margin_minutes` between 0 and `projects`.`checkout_ttl_minutes` - 1"
+        }
+      }
+    },
+    "fee_day_corrections": {
+      "name": "fee_day_corrections",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "effective_from": {
+          "name": "effective_from",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "due_day": {
+          "name": "due_day",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "grace_day": {
+          "name": "grace_day",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "recorded_by": {
+          "name": "recorded_by",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "fee_day_corrections_project_idx": {
+          "name": "fee_day_corrections_project_idx",
+          "columns": [
+            "project_id",
+            "effective_from"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "fee_day_corrections_project_id_projects_id_fk": {
+          "name": "fee_day_corrections_project_id_projects_id_fk",
+          "tableFrom": "fee_day_corrections",
+          "tableTo": "projects",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "fee_day_corrections_recorded_by_users_id_fk": {
+          "name": "fee_day_corrections_recorded_by_users_id_fk",
+          "tableFrom": "fee_day_corrections",
+          "tableTo": "users",
+          "columnsFrom": [
+            "recorded_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "fee_day_corrections_id": {
+          "name": "fee_day_corrections_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {
+        "fee_day_corrections_first_day": {
+          "name": "fee_day_corrections_first_day",
+          "value": "dayofmonth(`fee_day_corrections`.`effective_from`) = 1"
+        },
+        "fee_day_corrections_days_range": {
+          "name": "fee_day_corrections_days_range",
+          "value": "`fee_day_corrections`.`due_day` between 1 and 28 and `fee_day_corrections`.`grace_day` between `fee_day_corrections`.`due_day` and 28"
+        },
+        "fee_day_corrections_reason_not_empty": {
+          "name": "fee_day_corrections_reason_not_empty",
+          "value": "length(trim(`fee_day_corrections`.`reason`)) > 0"
+        }
+      }
+    },
+    "ibc_rates": {
+      "name": "ibc_rates",
+      "columns": {
+        "month": {
+          "name": "month",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "rate_pct": {
+          "name": "rate_pct",
+          "type": "decimal(7,4)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "recorded_by": {
+          "name": "recorded_by",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "ibc_rates_recorded_by_users_id_fk": {
+          "name": "ibc_rates_recorded_by_users_id_fk",
+          "tableFrom": "ibc_rates",
+          "tableTo": "users",
+          "columnsFrom": [
+            "recorded_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "ibc_rates_month": {
+          "name": "ibc_rates_month",
+          "columns": [
+            "month"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {
+        "ibc_rates_month_first_day": {
+          "name": "ibc_rates_month_first_day",
+          "value": "dayofmonth(`ibc_rates`.`month`) = 1"
+        },
+        "ibc_rates_rate_range": {
+          "name": "ibc_rates_rate_range",
+          "value": "`ibc_rates`.`rate_pct` > 0 and `ibc_rates`.`rate_pct` <= 100"
+        }
+      }
+    },
+    "lot_credit_rate_usages": {
+      "name": "lot_credit_rate_usages",
+      "columns": {
+        "movement_id": {
+          "name": "movement_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "enum('ibc','late_rate','fee_days')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "month": {
+          "name": "month",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "used_until": {
+          "name": "used_until",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "lot_credit_rate_usages_ibc_idx": {
+          "name": "lot_credit_rate_usages_ibc_idx",
+          "columns": [
+            "kind",
+            "month"
+          ],
+          "isUnique": false
+        },
+        "lot_credit_rate_usages_project_idx": {
+          "name": "lot_credit_rate_usages_project_idx",
+          "columns": [
+            "project_id",
+            "kind"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "lot_credit_rate_usages_movement_fk": {
+          "name": "lot_credit_rate_usages_movement_fk",
+          "tableFrom": "lot_credit_rate_usages",
+          "tableTo": "lot_credit_movements",
+          "columnsFrom": [
+            "project_id",
+            "lot_id",
+            "movement_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "lot_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "lot_credit_rate_usages_movement_id_kind_month_pk": {
+          "name": "lot_credit_rate_usages_movement_id_kind_month_pk",
+          "columns": [
+            "movement_id",
+            "kind",
+            "month"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {}
+    },
+    "rate_corrections": {
+      "name": "rate_corrections",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "enum('ibc','late_rate','fee_days')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "month": {
+          "name": "month",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "rate_pct": {
+          "name": "rate_pct",
+          "type": "decimal(7,4)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "effective_from": {
+          "name": "effective_from",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "recorded_by": {
+          "name": "recorded_by",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "rate_corrections_lookup_idx": {
+          "name": "rate_corrections_lookup_idx",
+          "columns": [
+            "kind",
+            "project_id",
+            "month",
+            "effective_from"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "rate_corrections_project_id_projects_id_fk": {
+          "name": "rate_corrections_project_id_projects_id_fk",
+          "tableFrom": "rate_corrections",
+          "tableTo": "projects",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "rate_corrections_recorded_by_users_id_fk": {
+          "name": "rate_corrections_recorded_by_users_id_fk",
+          "tableFrom": "rate_corrections",
+          "tableTo": "users",
+          "columnsFrom": [
+            "recorded_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "rate_corrections_id": {
+          "name": "rate_corrections_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {
+        "rate_corrections_kind_consistent": {
+          "name": "rate_corrections_kind_consistent",
+          "value": "case when `rate_corrections`.`kind` = 'ibc' then\n        `rate_corrections`.`project_id` is null and `rate_corrections`.`month` is not null and dayofmonth(`rate_corrections`.`month`) = 1\n        and `rate_corrections`.`effective_from` between `rate_corrections`.`month` and last_day(`rate_corrections`.`month`) and `rate_corrections`.`rate_pct` > 0\n      else `rate_corrections`.`project_id` is not null and `rate_corrections`.`month` is null and `rate_corrections`.`rate_pct` >= 0 end"
+        },
+        "rate_corrections_rate_range": {
+          "name": "rate_corrections_rate_range",
+          "value": "`rate_corrections`.`rate_pct` <= 100"
+        },
+        "rate_corrections_reason_not_empty": {
+          "name": "rate_corrections_reason_not_empty",
+          "value": "length(trim(`rate_corrections`.`reason`)) > 0"
+        }
+      }
+    },
+    "rate_usages": {
+      "name": "rate_usages",
+      "columns": {
+        "payment_id": {
+          "name": "payment_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "enum('ibc','late_rate','fee_days')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "month": {
+          "name": "month",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "used_until": {
+          "name": "used_until",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "rate_usages_ibc_idx": {
+          "name": "rate_usages_ibc_idx",
+          "columns": [
+            "kind",
+            "month"
+          ],
+          "isUnique": false
+        },
+        "rate_usages_project_idx": {
+          "name": "rate_usages_project_idx",
+          "columns": [
+            "project_id",
+            "kind"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "rate_usages_payment_fk": {
+          "name": "rate_usages_payment_fk",
+          "tableFrom": "rate_usages",
+          "tableTo": "payments",
+          "columnsFrom": [
+            "project_id",
+            "payment_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "rate_usages_payment_id_kind_month_pk": {
+          "name": "rate_usages_payment_id_kind_month_pk",
+          "columns": [
+            "payment_id",
+            "kind",
+            "month"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {}
+    },
+    "resident_sessions": {
+      "name": "resident_sessions",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "resident_id": {
+          "name": "resident_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "char(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "last_activity_at": {
+          "name": "last_activity_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "resident_sessions_resident_idx": {
+          "name": "resident_sessions_resident_idx",
+          "columns": [
+            "project_id",
+            "resident_id",
+            "lot_id"
+          ],
+          "isUnique": false
+        },
+        "resident_sessions_expires_idx": {
+          "name": "resident_sessions_expires_idx",
+          "columns": [
+            "expires_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "resident_sessions_resident_fk": {
+          "name": "resident_sessions_resident_fk",
+          "tableFrom": "resident_sessions",
+          "tableTo": "residents",
+          "columnsFrom": [
+            "project_id",
+            "resident_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "resident_sessions_lot_fk": {
+          "name": "resident_sessions_lot_fk",
+          "tableFrom": "resident_sessions",
+          "tableTo": "lots",
+          "columnsFrom": [
+            "project_id",
+            "lot_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "resident_sessions_id": {
+          "name": "resident_sessions_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "resident_sessions_token_hash_unique": {
+          "name": "resident_sessions_token_hash_unique",
+          "columns": [
+            "token_hash"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "resident_sessions_token_hash_format": {
+          "name": "resident_sessions_token_hash_format",
+          "value": "`resident_sessions`.`token_hash` regexp '(?-i)^[0-9a-f]{64}$'"
+        },
+        "resident_sessions_expiry_after_creation": {
+          "name": "resident_sessions_expiry_after_creation",
+          "value": "`resident_sessions`.`expires_at` > `resident_sessions`.`created_at`"
+        }
+      }
+    },
+    "lot_residents": {
+      "name": "lot_residents",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "lot_id": {
+          "name": "lot_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "resident_id": {
+          "name": "resident_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "relation": {
+          "name": "relation",
+          "type": "enum('owner','tenant')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "lot_residents_resident_idx": {
+          "name": "lot_residents_resident_idx",
+          "columns": [
+            "resident_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "lot_residents_lot_fk": {
+          "name": "lot_residents_lot_fk",
+          "tableFrom": "lot_residents",
+          "tableTo": "lots",
+          "columnsFrom": [
+            "project_id",
+            "lot_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "lot_residents_resident_fk": {
+          "name": "lot_residents_resident_fk",
+          "tableFrom": "lot_residents",
+          "tableTo": "residents",
+          "columnsFrom": [
+            "project_id",
+            "resident_id"
+          ],
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "lot_residents_lot_id_resident_id_pk": {
+          "name": "lot_residents_lot_id_resident_id_pk",
+          "columns": [
+            "lot_id",
+            "resident_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "lot_residents_project_lot_unique": {
+          "name": "lot_residents_project_lot_unique",
+          "columns": [
+            "project_id",
+            "lot_id"
+          ]
+        }
+      },
+      "checkConstraint": {}
+    },
+    "residents": {
+      "name": "residents",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "full_name": {
+          "name": "full_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "document_hash": {
+          "name": "document_hash",
+          "type": "char(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "document_last4": {
+          "name": "document_last4",
+          "type": "char(4)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "phone": {
+          "name": "phone",
+          "type": "varchar(16)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "data_consent_at": {
+          "name": "data_consent_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "data_consent_version": {
+          "name": "data_consent_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "data_consent_channel": {
+          "name": "data_consent_channel",
+          "type": "enum('portal','paper','email','whatsapp','phone')",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "deleted_by": {
+          "name": "deleted_by",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "active_marker": {
+          "name": "active_marker",
+          "type": "tinyint",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false,
+          "generated": {
+            "as": "case when deleted_at is null then 1 end",
+            "type": "stored"
+          }
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "residents_project_id_projects_id_fk": {
+          "name": "residents_project_id_projects_id_fk",
+          "tableFrom": "residents",
+          "tableTo": "projects",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "residents_deleted_by_users_id_fk": {
+          "name": "residents_deleted_by_users_id_fk",
+          "tableFrom": "residents",
+          "tableTo": "users",
+          "columnsFrom": [
+            "deleted_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "residents_id": {
+          "name": "residents_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "residents_project_document_unique": {
+          "name": "residents_project_document_unique",
+          "columns": [
+            "project_id",
+            "document_hash",
+            "active_marker"
+          ]
+        },
+        "residents_project_id_unique": {
+          "name": "residents_project_id_unique",
+          "columns": [
+            "project_id",
+            "id"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "residents_deleted_complete": {
+          "name": "residents_deleted_complete",
+          "value": "(`residents`.`deleted_at` is null) = (`residents`.`deleted_by` is null)"
+        },
+        "residents_full_name_not_empty": {
+          "name": "residents_full_name_not_empty",
+          "value": "length(trim(`residents`.`full_name`)) > 0"
+        },
+        "residents_document_hash_format": {
+          "name": "residents_document_hash_format",
+          "value": "`residents`.`document_hash` regexp '(?-i)^[0-9a-f]{64}$'"
+        },
+        "residents_document_last4_format": {
+          "name": "residents_document_last4_format",
+          "value": "`residents`.`document_last4` regexp '^[0-9]{4}$'"
+        },
+        "residents_phone_e164": {
+          "name": "residents_phone_e164",
+          "value": "`residents`.`phone` regexp '^[+][1-9][0-9]{7,14}$'"
+        },
+        "residents_consent_complete": {
+          "name": "residents_consent_complete",
+          "value": "(`residents`.`data_consent_at` is null) = (`residents`.`data_consent_version` is null)\n        and (`residents`.`data_consent_at` is null) = (`residents`.`data_consent_channel` is null)"
+        }
+      }
+    },
+    "accounts": {
+      "name": "accounts",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "provider_id": {
+          "name": "provider_id",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "access_token": {
+          "name": "access_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "refresh_token": {
+          "name": "refresh_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "id_token": {
+          "name": "id_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "access_token_expires_at": {
+          "name": "access_token_expires_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "refresh_token_expires_at": {
+          "name": "refresh_token_expires_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "password": {
+          "name": "password",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "accounts_user_id_idx": {
+          "name": "accounts_user_id_idx",
+          "columns": [
+            "user_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "accounts_user_id_users_id_fk": {
+          "name": "accounts_user_id_users_id_fk",
+          "tableFrom": "accounts",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "accounts_id": {
+          "name": "accounts_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "accounts_provider_account_unique": {
+          "name": "accounts_provider_account_unique",
+          "columns": [
+            "provider_id",
+            "account_id"
+          ]
+        }
+      },
+      "checkConstraint": {}
+    },
+    "sessions": {
+      "name": "sessions",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "token": {
+          "name": "token",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "ip_address": {
+          "name": "ip_address",
+          "type": "varchar(45)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "user_agent": {
+          "name": "user_agent",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "sessions_user_id_idx": {
+          "name": "sessions_user_id_idx",
+          "columns": [
+            "user_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "sessions_user_id_users_id_fk": {
+          "name": "sessions_user_id_users_id_fk",
+          "tableFrom": "sessions",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "sessions_id": {
+          "name": "sessions_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "sessions_token_unique": {
+          "name": "sessions_token_unique",
+          "columns": [
+            "token"
+          ]
+        }
+      },
+      "checkConstraint": {}
+    },
+    "staff_members": {
+      "name": "staff_members",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "role": {
+          "name": "role",
+          "type": "enum('superadmin','admin','consejo','contador')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "active_project_id": {
+          "name": "active_project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "enum('invited','active','disabled')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'invited'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "staff_members_user_id_users_id_fk": {
+          "name": "staff_members_user_id_users_id_fk",
+          "tableFrom": "staff_members",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "staff_members_active_project_id_projects_id_fk": {
+          "name": "staff_members_active_project_id_projects_id_fk",
+          "tableFrom": "staff_members",
+          "tableTo": "projects",
+          "columnsFrom": [
+            "active_project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "staff_members_user_id": {
+          "name": "staff_members_user_id",
+          "columns": [
+            "user_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {}
+    },
+    "staff_password_tokens": {
+      "name": "staff_password_tokens",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "purpose": {
+          "name": "purpose",
+          "type": "enum('invitation','reset')",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "char(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "used_at": {
+          "name": "used_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "staff_password_tokens_user_idx": {
+          "name": "staff_password_tokens_user_idx",
+          "columns": [
+            "user_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "staff_password_tokens_user_id_users_id_fk": {
+          "name": "staff_password_tokens_user_id_users_id_fk",
+          "tableFrom": "staff_password_tokens",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "staff_password_tokens_id": {
+          "name": "staff_password_tokens_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "staff_password_tokens_token_hash_unique": {
+          "name": "staff_password_tokens_token_hash_unique",
+          "columns": [
+            "token_hash"
+          ]
+        }
+      },
+      "checkConstraint": {
+        "staff_password_tokens_hash_format": {
+          "name": "staff_password_tokens_hash_format",
+          "value": "`staff_password_tokens`.`token_hash` regexp '(?-i)^[0-9a-f]{64}$'"
+        }
+      }
+    },
+    "staff_project_access": {
+      "name": "staff_project_access",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "staff_project_access_project_idx": {
+          "name": "staff_project_access_project_idx",
+          "columns": [
+            "project_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "staff_project_access_user_id_staff_members_user_id_fk": {
+          "name": "staff_project_access_user_id_staff_members_user_id_fk",
+          "tableFrom": "staff_project_access",
+          "tableTo": "staff_members",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "user_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "staff_project_access_project_id_projects_id_fk": {
+          "name": "staff_project_access_project_id_projects_id_fk",
+          "tableFrom": "staff_project_access",
+          "tableTo": "projects",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "staff_project_access_pk": {
+          "name": "staff_project_access_pk",
+          "columns": [
+            "user_id",
+            "project_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {}
+    },
+    "users": {
+      "name": "users",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "varchar(80)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "email": {
+          "name": "email",
+          "type": "varchar(254)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "email_verified": {
+          "name": "email_verified",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "image": {
+          "name": "image",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "users_id": {
+          "name": "users_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "users_email_unique": {
+          "name": "users_email_unique",
+          "columns": [
+            "email"
+          ]
+        }
+      },
+      "checkConstraint": {}
+    },
+    "verifications": {
+      "name": "verifications",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "char(36)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "identifier": {
+          "name": "identifier",
+          "type": "varchar(255)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "value": {
+          "name": "value",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "datetime(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(utc_timestamp(3))"
+        }
+      },
+      "indexes": {
+        "verifications_identifier_idx": {
+          "name": "verifications_identifier_idx",
+          "columns": [
+            "identifier"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "verifications_id": {
+          "name": "verifications_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {}
+    }
+  },
+  "views": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "tables": {},
+    "indexes": {}
+  }
+}

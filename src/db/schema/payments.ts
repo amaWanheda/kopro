@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   check,
+  date,
   foreignKey,
   index,
   int,
@@ -15,6 +16,7 @@ import {
 } from "drizzle-orm/mysql-core";
 
 import { MAX_COP_FOR_CENTS } from "../../lib/money";
+import { REFUND_METHODS } from "../../lib/validation/lot-credits";
 
 import { adjustments } from "./adjustments";
 import { id, utcDatetime, utcNow, uuid } from "./columns";
@@ -247,9 +249,8 @@ export const receipts = mysqlTable(
  * o de un ajuste manual negativo que dejó capital o mora ya pagados de una cuota
  * por encima de lo recalculado desde el origen (`adjustment_id`): exactamente
  * uno de los dos. El de un ajuste guarda cuánto devuelve de capital y de mora.
- * Inmutable. No se imputa aquí: el cálculo del saldo lo aplica desde
- * `credited_at` con la imputación global (primero la mora de todas las cuotas,
- * de la más antigua a la más nueva; luego el capital en el mismo orden).
+ * Inmutable. Nunca se aplica solo: queda disponible hasta que la administración
+ * decide aplicarlo a cuotas o devolverlo (`lot_credit_movements`).
  */
 export const lotCredits = mysqlTable(
   "lot_credits",
@@ -271,6 +272,7 @@ export const lotCredits = mysqlTable(
     createdAt: utcDatetime("created_at").notNull().default(utcNow),
   },
   (t) => [
+    unique("lot_credits_project_lot_id_unique").on(t.projectId, t.lotId, t.id),
     foreignKey({
       name: "lot_credits_payment_fk",
       columns: [t.projectId, t.lotId, t.paymentId],
@@ -294,6 +296,117 @@ export const lotCredits = mysqlTable(
           and ${t.refundedCapital} + ${t.refundedInterest} = ${t.amount} end`,
     ),
     index("lot_credits_lot_idx").on(t.projectId, t.lotId),
+  ],
+);
+
+export const LOT_CREDIT_MOVEMENT_KINDS = [
+  /** Aplicación a cuotas (detalle en `lot_credit_applications`). */
+  "application",
+  /** Devolución ya hecha por fuera de Kopro. */
+  "refund",
+  /** Anulación de una aplicación o una devolución: el importe vuelve a estar disponible. */
+  "cancellation",
+] as const;
+
+/** Medio de una devolución de saldo a favor. Nunca se guardan números de cuenta. */
+export const LOT_CREDIT_REFUND_METHODS = REFUND_METHODS;
+
+/**
+ * Decisiones de la administración sobre un saldo a favor: aplicarlo a cuotas,
+ * registrar una devolución hecha por fuera o anular una de las dos (una sola
+ * vez por movimiento, con motivo). Inmutable. Lo disponible de un saldo es su
+ * valor menos sus aplicaciones y devoluciones no anuladas.
+ */
+export const lotCreditMovements = mysqlTable(
+  "lot_credit_movements",
+  {
+    id: id(),
+    projectId: uuid("project_id").notNull(),
+    lotId: uuid("lot_id").notNull(),
+    lotCreditId: uuid("lot_credit_id").notNull(),
+    kind: mysqlEnum("kind", LOT_CREDIT_MOVEMENT_KINDS).notNull(),
+    /** Pesos COP enteros. En una anulación, el del movimiento que anula. */
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    /** Solo en devoluciones: día en que se hizo, medio y referencia (p. ej. comprobante bancario). */
+    refundedOn: date("refunded_on", { mode: "string" }),
+    refundMethod: mysqlEnum("refund_method", LOT_CREDIT_REFUND_METHODS),
+    refundReference: varchar("refund_reference", { length: 100 }),
+    /** Nota opcional de la devolución, o motivo obligatorio de la anulación. */
+    note: varchar("note", { length: 300 }),
+    /** Solo en anulaciones: el movimiento que anula. Uno por movimiento. */
+    cancelledMovementId: uuid("cancelled_movement_id").unique(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
+  },
+  (t) => [
+    unique("lot_credit_movements_project_lot_id_unique").on(t.projectId, t.lotId, t.id),
+    unique("lot_credit_movements_credit_id_unique").on(t.projectId, t.lotId, t.lotCreditId, t.id),
+    foreignKey({
+      name: "lot_credit_movements_lot_fk",
+      columns: [t.projectId, t.lotId],
+      foreignColumns: [lots.projectId, lots.id],
+    }),
+    foreignKey({
+      name: "lot_credit_movements_credit_fk",
+      columns: [t.projectId, t.lotId, t.lotCreditId],
+      foreignColumns: [lotCredits.projectId, lotCredits.lotId, lotCredits.id],
+    }),
+    // La anulación es del mismo saldo a favor (y del mismo lote y proyecto).
+    foreignKey({
+      name: "lot_credit_movements_cancelled_fk",
+      columns: [t.projectId, t.lotId, t.lotCreditId, t.cancelledMovementId],
+      foreignColumns: [t.projectId, t.lotId, t.lotCreditId, t.id],
+    }),
+    check("lot_credit_movements_amount_positive", sql`${t.amount} > 0`),
+    check(
+      "lot_credit_movements_kind_fields",
+      sql`case ${t.kind}
+        when 'refund' then ${t.refundedOn} is not null and ${t.refundMethod} is not null
+          and ${t.refundReference} is not null and ${t.cancelledMovementId} is null
+        when 'cancellation' then ${t.cancelledMovementId} is not null and ${t.note} is not null
+          and ${t.refundedOn} is null and ${t.refundMethod} is null and ${t.refundReference} is null
+        else ${t.refundedOn} is null and ${t.refundMethod} is null and ${t.refundReference} is null
+          and ${t.cancelledMovementId} is null and ${t.note} is null end`,
+    ),
+    index("lot_credit_movements_credit_idx").on(t.projectId, t.lotCreditId),
+  ],
+);
+
+/**
+ * Detalle de una aplicación de saldo a favor: mora y capital por cuota. Cuenta
+ * como pago de la cuota desde el día del movimiento, mientras no se anule.
+ * Inmutable.
+ */
+export const lotCreditApplications = mysqlTable(
+  "lot_credit_applications",
+  {
+    projectId: uuid("project_id").notNull(),
+    lotId: uuid("lot_id").notNull(),
+    movementId: uuid("movement_id").notNull(),
+    feeId: uuid("fee_id").notNull(),
+    /** Pesos COP enteros. */
+    interest: bigint("interest", { mode: "number" }).notNull(),
+    capital: bigint("capital", { mode: "number" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.movementId, t.feeId] }),
+    foreignKey({
+      name: "lot_credit_applications_movement_fk",
+      columns: [t.projectId, t.lotId, t.movementId],
+      foreignColumns: [lotCreditMovements.projectId, lotCreditMovements.lotId, lotCreditMovements.id],
+    }),
+    foreignKey({
+      name: "lot_credit_applications_fee_fk",
+      columns: [t.projectId, t.lotId, t.feeId],
+      foreignColumns: [fees.projectId, fees.lotId, fees.id],
+    }),
+    check(
+      "lot_credit_applications_amounts",
+      sql`${t.interest} >= 0 and ${t.capital} >= 0 and ${t.interest} + ${t.capital} > 0`,
+    ),
+    index("lot_credit_applications_fee_idx").on(t.feeId),
   ],
 );
 
@@ -348,7 +461,7 @@ export const paymentWebhookEvents = mysqlTable(
 );
 
 export const PAYMENT_ALERT_KINDS = [
-  /** Un pago o un ajuste (mora pagada de más) dejó saldo a favor. */
+  /** Un pago o un ajuste (capital o mora pagados de más) dejó saldo a favor: la administración decide qué hacer. */
   "credit",
   /** Monto, moneda o referencia de la transacción no coinciden con el intento. */
   "mismatch",

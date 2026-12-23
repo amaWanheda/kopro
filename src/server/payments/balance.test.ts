@@ -98,96 +98,101 @@ describe("lotBalance", () => {
   });
 });
 
-describe("lotStatement: saldo a favor", () => {
-  const paidOct = ledger("oct", "2026-10-01", 348_000, {
-    createdDay: "2026-09-20",
-    payments: [{ date: "2026-10-03", interest: 0, capital: 348_000 }],
+describe("lotStatement: saldo a favor (no se aplica solo)", () => {
+  // Caso real: diciembre de $350.000 pagada el 22/12/2026 con $4.495 de mora; luego un ajuste de −$150.000.
+  const dic = ledger("dic", "2026-12-01", 350_000, {
+    adjustments: -150_000,
+    payments: [{ date: "2026-12-22", interest: 4_495, capital: 350_000 }],
+  });
+  const ene = ledger("ene", "2027-01-01", 350_000);
+  const feb = ledger("feb", "2027-02-01", 400_000);
+  const credit = { id: "c1", date: "2026-12-22", amount: 151_927, refund: { feeId: "dic", capital: 150_000, interest: 1_927 } };
+
+  it("caso real: el ajuste deja $151.927 pagados de más (capital 150.000 y mora 1.927)", () => {
+    expect(lotStatement([dic], "2026-12-22", terms)).toMatchObject({
+      overpaidCapital: [{ feeId: "dic", amount: 150_000 }],
+      overpaidInterest: [{ feeId: "dic", amount: 1_927, paidInterest: 4_495, accruedInterest: 2_568 }],
+    });
   });
 
-  it("se aplica solo a la próxima cuota desde que existe; sin mora si alcanza antes del vencimiento", () => {
-    // Saldo a favor del 10/11; la cuota de diciembre se crea el 25/11: cubre 100.000 de capital antes de vencer.
-    const dic = ledger("dic", "2026-12-01", 348_000, { createdDay: "2026-11-25" });
-    const statement = lotStatement([paidOct, dic], ASOF, terms, [{ date: "2026-11-10", amount: 100_000 }]);
-    // Mora del 2 al 18 de diciembre solo sobre 248.000 (calculada aparte).
-    expect(statement.fees).toMatchObject([{ feeId: "dic", capital: 248_000, interest: 2_578, creditApplied: 100_000 }]);
-    expect(statement.credit).toBe(0);
-  });
-
-  it("si sobra después de cubrir todo, queda disponible", () => {
-    const dic = ledger("dic", "2026-12-01", 348_000, { createdDay: "2026-11-25" });
-    const statement = lotStatement([paidOct, dic], ASOF, terms, [{ date: "2026-11-10", amount: 400_000 }]);
-    expect(statement).toMatchObject({ fees: [], credit: 52_000, overpaidInterest: [], overpaidCapital: [] });
-  });
-
-  it("sin cuotas pendientes, todo el saldo a favor sigue disponible", () => {
-    expect(lotStatement([paidOct], ASOF, terms, [{ date: "2026-11-10", amount: 7_000 }])).toMatchObject({ fees: [], credit: 7_000, overpaidInterest: [], overpaidCapital: [] });
-  });
-
-  it("a una cuota vencida que aparece después, primero cubre la mora causada hasta ese día y luego capital", () => {
-    // Cuota de octubre creada tarde (10/12). Saldo a favor de 100.000 desde el 10/11.
-    const late = ledger("oct", "2026-10-01", 348_000, { createdDay: "2026-12-10" });
-    const statement = lotStatement([late], ASOF, terms, [{ date: "2026-11-10", amount: 100_000 }]);
-    // Al 10/12: mora 14.897 y capital 85.103. Al 18/12 queda mora 1.286 (calculado aparte).
-    expect(statement.fees).toMatchObject([{ capital: 262_897, interest: 1_286, creditApplied: 100_000 }]);
-  });
-
-  it("varios saldos a favor se usan del más antiguo y pasan de una cuota a la siguiente", () => {
-    const nov = ledger("nov", "2026-11-01", 50_000, { createdDay: "2026-10-20" });
-    const dic = ledger("dic", "2026-12-01", 50_000, { createdDay: "2026-11-20" });
-    const statement = lotStatement([dic, nov], ASOF, terms, [
-      { date: "2026-10-25", amount: 30_000 },
-      { date: "2026-10-01", amount: 40_000 },
+  it("caso real: quedan $151.927 disponibles, enero en $350.000 y febrero en $400.000", () => {
+    const statement = lotStatement([dic, ene, feb], "2026-12-23", terms, [credit]);
+    expect(statement.fees.map((f) => [f.feeId, f.capital, f.interest, f.creditApplied])).toEqual([
+      ["ene", 350_000, 0, 0],
+      ["feb", 400_000, 0, 0],
     ]);
-    // Noviembre: 40.000 + 10.000. Diciembre: 20.000.
-    expect(statement.fees).toMatchObject([{ feeId: "dic", capital: 30_000, creditApplied: 20_000 }]);
+    expect(statement.credit).toBe(151_927);
+    expect(statement.credits).toEqual([{ creditId: "c1", date: "2026-12-22", amount: 151_927, applied: 0, paidOut: 0, available: 151_927 }]);
+    expect(statement).toMatchObject({ overpaidCapital: [], overpaidInterest: [] });
+  });
+
+  it("caso real: al aplicarlo, enero queda en $198.073 y hay $0 disponibles", () => {
+    const applied = { ...ene, payments: [{ date: "2026-12-23", interest: 0, capital: 151_927, creditId: "c1" }] };
+    const statement = lotStatement([dic, applied, feb], "2026-12-23", terms, [credit]);
+    expect(statement.fees.map((f) => [f.feeId, f.capital, f.interest, f.creditApplied])).toEqual([
+      ["ene", 198_073, 0, 151_927],
+      ["feb", 400_000, 0, 0],
+    ]);
+    expect(statement.credit).toBe(0);
+    expect(statement.credits).toEqual([{ creditId: "c1", date: "2026-12-22", amount: 151_927, applied: 151_927, paidOut: 0, available: 0 }]);
+  });
+
+  it("mientras no se decida, la cuota se debe completa y la mora corre normal", () => {
+    const dicOwed = ledger("dic", "2026-12-01", 348_000);
+    const statement = lotStatement([dicOwed], ASOF, terms, [{ id: "c1", date: "2026-11-10", amount: 100_000 }]);
+    expect(statement.fees).toMatchObject([{ feeId: "dic", capital: 348_000, interest: 3_618, creditApplied: 0 }]);
+    expect(statement.credit).toBe(100_000);
+  });
+
+  it("una aplicación cuenta como pago de su cuota desde el día en que se aplica: la mora corre hasta ese día", () => {
+    // 100.000 a capital de diciembre el 10/12: mora sobre 348.000 del 2 al 10 y sobre 248.000 del 11 al 18.
+    const dicApplied = ledger("dic", "2026-12-01", 348_000, {
+      payments: [{ date: "2026-12-10", interest: 0, capital: 100_000, creditId: "c1" }],
+    });
+    const plain = ledger("dic", "2026-12-01", 348_000, { payments: [{ date: "2026-12-10", interest: 0, capital: 100_000 }] });
+    const statement = lotStatement([dicApplied], ASOF, terms, [{ id: "c1", date: "2026-11-10", amount: 100_000 }]);
+    expect(statement.fees).toEqual([{ ...lotStatement([plain], ASOF, terms).fees[0], creditApplied: 100_000 }]);
     expect(statement.credit).toBe(0);
   });
 
-  describe("con varias cuotas vencidas: primero toda la mora, luego capital", () => {
-    const created = (id: string, period: string, createdDay: string) => ledger(id, period, 348_000, { createdDay });
-    const three = [
-      created("dic", "2026-12-01", "2026-11-20"),
-      created("oct", "2026-10-01", "2026-09-20"),
-      created("nov", "2026-11-01", "2026-10-20"),
-    ];
-
-    it("cubre la mora de las tres y solo el excedente va al capital de la más antigua", () => {
-      // Al 10/12 la mora es 14.897 + 8.300 + 1.915 = 25.112; los 24.888 restantes van a capital de octubre.
-      const statement = lotStatement(three, ASOF, terms, [{ date: "2026-12-10", amount: 50_000 }]);
-      expect(statement.fees).toMatchObject([
-        { feeId: "oct", capital: 323_112, interest: 1_581, creditApplied: 39_785 },
-        { feeId: "nov", capital: 348_000, interest: 1_702, creditApplied: 8_300 },
-        { feeId: "dic", capital: 348_000, interest: 1_703, creditApplied: 1_915 },
-      ]);
-      expect(statement.credit).toBe(0);
-    });
-
-    it("si no alcanza para la mora total, no toca el capital: mora de la más antigua a la más nueva", () => {
-      const statement = lotStatement(three, ASOF, terms, [{ date: "2026-12-10", amount: 20_000 }]);
-      expect(statement.fees).toMatchObject([
-        { feeId: "oct", capital: 348_000, interest: 16_600 - 14_897, creditApplied: 14_897 },
-        { feeId: "nov", capital: 348_000, interest: 10_002 - 5_103, creditApplied: 5_103 },
-        { feeId: "dic", capital: 348_000, interest: 3_618, creditApplied: 0 },
-      ]);
-    });
+  it("una devolución registrada baja lo disponible desde su fecha", () => {
+    const credits = [{ id: "c1", date: "2026-11-10", amount: 100_000, paidOut: [{ date: "2026-12-01", amount: 30_000 }] }];
+    expect(lotStatement([], "2026-11-30", terms, credits).credit).toBe(100_000);
+    expect(lotStatement([], ASOF, terms, credits).credits).toEqual([
+      { creditId: "c1", date: "2026-11-10", amount: 100_000, applied: 0, paidOut: 30_000, available: 70_000 },
+    ]);
   });
 
-  it("no usa un saldo a favor posterior a la fecha del cálculo", () => {
-    const dic = ledger("dic", "2026-12-01", 348_000, { createdDay: "2026-11-25" });
-    const statement = lotStatement([dic], ASOF, terms, [{ date: "2026-12-19", amount: 100_000 }]);
-    expect(statement.fees).toMatchObject([{ capital: 348_000, creditApplied: 0 }]);
+  it("varios saldos a favor: cada uno con su disponible", () => {
+    const nov = ledger("nov", "2026-11-01", 50_000, { payments: [{ date: "2026-11-02", interest: 0, capital: 20_000, creditId: "b" }] });
+    const statement = lotStatement([nov], ASOF, terms, [
+      { id: "b", date: "2026-10-25", amount: 30_000 },
+      { id: "a", date: "2026-10-01", amount: 40_000 },
+    ]);
+    expect(statement.credits.map((c) => [c.creditId, c.available])).toEqual([
+      ["a", 40_000],
+      ["b", 10_000],
+    ]);
+    expect(statement.credit).toBe(50_000);
+  });
+
+  it("no cuenta un saldo a favor posterior a la fecha del cálculo", () => {
+    const statement = lotStatement([], ASOF, terms, [{ id: "c1", date: "2026-12-19", amount: 100_000 }]);
     expect(statement.credit).toBe(0);
+    expect(statement.credits).toEqual([]);
   });
 
-  it("las extraordinarias también reciben saldo a favor, sin mora", () => {
-    const extra = ledger("ext", "2026-11-01", 120_000, { kind: "extraordinary", createdDay: "2026-11-15" });
-    const statement = lotStatement([extra], ASOF, terms, [{ date: "2026-11-10", amount: 20_000 }]);
-    expect(statement.fees).toMatchObject([{ capital: 100_000, interest: 0, creditApplied: 20_000 }]);
+  it("rechaza usar más de lo disponible y aplicaciones de un saldo que no existe", () => {
+    const over = ledger("dic", "2026-12-01", 348_000, { payments: [{ date: "2026-12-10", interest: 0, capital: 60_000, creditId: "c1" }] });
+    const credits = [{ id: "c1", date: "2026-11-10", amount: 100_000, paidOut: [{ date: "2026-12-11", amount: 50_000 }] }];
+    expect(() => lotStatement([over], ASOF, terms, credits)).toThrow(RangeError);
+    expect(() => lotStatement([over], ASOF, terms)).toThrow(RangeError);
   });
 
-  it("rechaza saldos a favor que no son pesos enteros positivos", () => {
+  it("rechaza saldos a favor y devoluciones que no son pesos enteros positivos", () => {
     for (const amount of [0, -1, 10.5]) {
-      expect(() => lotStatement([], ASOF, terms, [{ date: "2026-11-10", amount }])).toThrow(RangeError);
+      expect(() => lotStatement([], ASOF, terms, [{ id: "c1", date: "2026-11-10", amount }])).toThrow(RangeError);
+      expect(() => lotStatement([], ASOF, terms, [{ id: "c1", date: "2026-11-10", amount: 100, paidOut: [{ date: "2026-11-11", amount }] }])).toThrow(RangeError);
     }
   });
 });
@@ -204,7 +209,6 @@ describe("lotStatement: saldo a favor por ajuste (mora pagada de más)", () => {
   const surplus = paidInterest - simple(400_000, 30);
   const sep = ledger("sep", "2026-09-01", 500_000, {
     adjustments: -100_000,
-    createdDay: "2026-09-01",
     payments: [{ date: "2026-10-01", interest: paidInterest, capital: 400_000 }],
   });
 
@@ -218,47 +222,22 @@ describe("lotStatement: saldo a favor por ajuste (mora pagada de más)", () => {
     expect(statement.fees).toEqual([]);
   });
 
-  it("con él, la cuota queda en mora 0, overpaidInterest vacío y el saldo pasa a la siguiente cuota", () => {
-    const oct = ledger("oct", "2026-10-01", 500_000, { createdDay: "2026-10-01" });
-    const credit = { date: "2026-10-15", amount: surplus, refund: { feeId: "sep", capital: 0, interest: surplus } };
+  it("con él, la cuota queda en mora 0, overpaidInterest vacío y el saldo queda disponible, sin tocar la siguiente cuota", () => {
+    const oct = ledger("oct", "2026-10-01", 500_000);
+    const credit = { id: "c1", date: "2026-10-15", amount: surplus, refund: { feeId: "sep", capital: 0, interest: surplus } };
     const statement = lotStatement([sep, oct], "2026-10-15", termsSep, [credit]);
     expect(statement.overpaidInterest).toEqual([]);
-    expect(statement.credit).toBe(0);
-    // Septiembre no debe nada; octubre recibe todo el saldo a favor en su mora (14 días).
+    expect(statement.credit).toBe(surplus);
+    // Septiembre no debe nada; octubre se debe completa, con su mora (14 días).
     expect(statement.fees).toEqual([
-      expect.objectContaining({ feeId: "oct", capital: 500_000, interest: simple(500_000, 14) - surplus, creditApplied: surplus }),
+      expect.objectContaining({ feeId: "oct", capital: 500_000, interest: simple(500_000, 14), creditApplied: 0 }),
     ]);
     // Más tarde, septiembre sigue sin deber mora: lo devuelto no se le vuelve a cobrar.
     expect(lotStatement([sep, oct], "2026-12-18", termsSep, [credit]).fees.map((f) => f.feeId)).toEqual(["oct"]);
   });
 
-  it("se imputa con la regla global: primero la mora de todas las cuotas y luego el capital de la más antigua", () => {
-    const bigPaid = simple(50_000_000, 30);
-    const bigSurplus = bigPaid - simple(40_000_000, 30);
-    const big = ledger("sep", "2026-09-01", 50_000_000, {
-      adjustments: -10_000_000,
-      createdDay: "2026-09-01",
-      payments: [{ date: "2026-10-01", interest: bigPaid, capital: 40_000_000 }],
-    });
-    const oct = ledger("oct", "2026-10-01", 300_000, { createdDay: "2026-10-01" });
-    const nov = ledger("nov", "2026-11-01", 300_000, { createdDay: "2026-11-01" });
-    const statement = lotStatement([nov, big, oct], "2026-11-15", termsSep, [
-      { date: "2026-11-15", amount: bigSurplus, refund: { feeId: "sep", capital: 0, interest: bigSurplus } },
-    ]);
-    const octInterest = simple(300_000, 45);
-    const novInterest = simple(300_000, 14);
-    const toCapital = bigSurplus - octInterest - novInterest;
-    expect(toCapital).toBeGreaterThan(0);
-    expect(toCapital).toBeLessThan(300_000);
-    expect(statement.overpaidInterest).toEqual([]);
-    expect(statement.fees.map((f) => [f.feeId, f.capital, f.interest, f.creditApplied])).toEqual([
-      ["oct", 300_000 - toCapital, 0, octInterest + toCapital],
-      ["nov", 300_000, 0, novInterest],
-    ]);
-  });
-
   it("un saldo a favor de pago (sin cuota de origen) no devuelve mora a ninguna cuota", () => {
-    const statement = lotStatement([sep], "2026-10-15", termsSep, [{ date: "2026-10-15", amount: surplus }]);
+    const statement = lotStatement([sep], "2026-10-15", termsSep, [{ id: "c1", date: "2026-10-15", amount: surplus }]);
     expect(statement.overpaidInterest).toHaveLength(1);
     expect(statement.credit).toBe(surplus);
   });
@@ -274,10 +253,9 @@ describe("lotStatement: saldo a favor por ajuste con capital pagado de más", ()
   const interestSurplus = paidInterest - simple(400_000, 30);
   const sep = ledger("sep", "2026-09-01", 500_000, {
     adjustments: -100_000,
-    createdDay: "2026-09-01",
     payments: [{ date: "2026-10-01", interest: paidInterest, capital: 500_000 }],
   });
-  const oct = ledger("oct", "2026-10-01", 500_000, { createdDay: "2026-10-01" });
+  const oct = ledger("oct", "2026-10-01", 500_000);
 
   it("sin el saldo a favor, informa el capital y la mora pagados de más, sin mostrar negativos", () => {
     const statement = lotStatement([sep], "2026-10-15", termsSep);
@@ -288,30 +266,28 @@ describe("lotStatement: saldo a favor por ajuste con capital pagado de más", ()
     expect(statement.fees).toEqual([]);
   });
 
-  it("con él, la cuota queda en 0 sin contarse dos veces y el saldo va a la próxima cuota con la imputación global", () => {
+  it("con él, la cuota queda en 0 sin contarse dos veces y el saldo queda disponible", () => {
     const amount = 100_000 + interestSurplus;
-    const credit = { date: "2026-10-15", amount, refund: { feeId: "sep", capital: 100_000, interest: interestSurplus } };
+    const credit = { id: "c1", date: "2026-10-15", amount, refund: { feeId: "sep", capital: 100_000, interest: interestSurplus } };
     const statement = lotStatement([sep, oct], "2026-10-15", termsSep, [credit]);
     expect(statement.overpaidCapital).toEqual([]);
     expect(statement.overpaidInterest).toEqual([]);
-    expect(statement.credit).toBe(0);
-    // Primero la mora de octubre (14 días), luego su capital.
-    const octInterest = simple(500_000, 14);
+    expect(statement.credit).toBe(amount);
     expect(statement.fees).toEqual([
-      expect.objectContaining({ feeId: "oct", capital: 500_000 - (amount - octInterest), interest: 0, creditApplied: amount }),
+      expect.objectContaining({ feeId: "oct", capital: 500_000, interest: simple(500_000, 14), creditApplied: 0 }),
     ]);
     // Meses después, septiembre sigue en 0: ni capital ni mora pendientes, ni negativos.
     const later = lotStatement([sep, oct], "2026-12-18", termsSep, [credit]);
     expect(later.fees.map((f) => f.feeId)).toEqual(["oct"]);
     expect(later.overpaidCapital).toEqual([]);
     expect(later.overpaidInterest).toEqual([]);
+    expect(later.credit).toBe(amount);
   });
 
   it("pago parcial de capital: solo lo pagado por encima del capital nuevo queda a favor", () => {
     const partial = ledger("sep", "2026-09-01", 500_000, {
       adjustments: -400_000,
-      createdDay: "2026-09-01",
-      payments: [{ date: "2026-10-01", interest: paidInterest, capital: 200_000 }],
+        payments: [{ date: "2026-10-01", interest: paidInterest, capital: 200_000 }],
     });
     expect(lotStatement([partial], "2026-10-15", termsSep)).toMatchObject({
       fees: [],

@@ -219,7 +219,7 @@ describe("pago aprobado", () => {
     expect(await rows(`select paid_at from payments`)).toEqual([{ paid_at: new Date(1_797_000_000 * 1000) }]);
   });
 
-  it("pago con excedente: el sobrante queda como saldo a favor, con alerta y bitácora, y se aplica a la próxima cuota", async () => {
+  it("pago con excedente: el sobrante queda como saldo a favor, con alerta y bitácora, y no se aplica solo a la próxima cuota", async () => {
     // Laura y luego Pedro (el lote cambió de residente) pagan el total; el segundo pago sobra completo.
     await createPaymentIntent(db, residentSession(), { mode: "total" }, intentDeps("KP-1"));
     await handOverL1ToPedro(sql);
@@ -236,14 +236,28 @@ describe("pago aprobado", () => {
     expect(await count("payment_allocations")).toBe(3); // el segundo pago no imputa a cuotas
     expect(await getResidentBalance(db, residentSession(), TODAY)).toMatchObject({ fees: [], total: 0, credit: TOTAL });
 
-    // Llega la cuota de enero: el saldo a favor la cubre solo.
+    // Llega la cuota de enero: el saldo a favor no la cubre solo; la administración decide.
     await sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at)
       values (uuid(), '${P1}', '${L1}', '2027-01-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}', '2026-12-20 15:00:00')`);
-    expect(await getResidentBalance(db, residentSession(), "2026-12-21")).toMatchObject({
-      fees: [],
-      total: 0,
-      credit: TOTAL - 348_000,
+    expect(await getResidentBalance(db, residentSession(), "2026-12-27")).toMatchObject({
+      total: 348_000,
+      credit: TOTAL,
     });
+  });
+
+  it("el excedente no paga solo cuotas futuras que aún no se cobran: queda completo como saldo a favor", async () => {
+    // Cuota de febrero ya generada: vence en más de 5 días, no se cobra hoy.
+    await sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at)
+      values (uuid(), '${P1}', '${L1}', '2027-02-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}', '2026-12-10 15:00:00')`);
+    await createPaymentIntent(db, residentSession(), { mode: "total" }, intentDeps("KP-1"));
+    await handOverL1ToPedro(sql);
+    await createPaymentIntent(db, pedroSession(), { mode: "total" }, intentDeps("KP-2"));
+    expect(await send(wompiSays(transaction({ id: "tx-1", reference: "KP-1", amountInCents: TOTAL * 100 })))).toBe(200);
+    expect(await send(wompiSays(transaction({ id: "tx-2", reference: "KP-2", amountInCents: TOTAL * 100 })))).toBe(200);
+
+    expect(await rows(`select amount from lot_credits`)).toEqual([{ amount: TOTAL }]);
+    expect(await count("payment_allocations")).toBe(3);
+    expect(await getResidentBalance(db, residentSession(), TODAY)).toMatchObject({ total: 0, credit: TOTAL, advance: { amount: 348_000 } });
   });
 
   it("pago por adelantado: se imputa solo a la siguiente cuota, sin mora ni saldo a favor, y se ofrece la siguiente", async () => {

@@ -108,7 +108,7 @@ export async function reprocessUnappliedPayment(
       .where(and(eq(paymentWebhookEvents.provider, "wompi"), eq(paymentWebhookEvents.providerTransactionId, confirmed.id)));
     const paidAt = confirmed.finalizedAt ?? event?.eventAt ?? alert.createdAt;
 
-    const planned = await planApprovedPayment(tx, { projectId: intent.projectId, lotId: intent.lotId }, intent.amount, paidAt);
+    const planned = await planApprovedPayment(tx, { projectId: intent.projectId, lotId: intent.lotId }, intent.id, intent.amount, paidAt);
     if (!planned.ok) throw new UserError(`Aún no se puede aplicar: ${planned.reason}`);
     const { paymentId, receiptNumber } = await writeApprovedPayment(tx, intent, confirmed, paidAt, planned.plan, session);
     await closeAlert(tx, session, alert.id, { result: "applied", paymentId, receiptNumber });

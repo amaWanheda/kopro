@@ -13,7 +13,7 @@ import {
 } from "drizzle-orm/mysql-core";
 
 import { id, utcDatetime, utcNow, uuid } from "./columns";
-import { payments } from "./payments";
+import { lotCreditMovements, payments } from "./payments";
 import { projects } from "./projects";
 import { users } from "./users";
 
@@ -108,6 +108,35 @@ export const rateUsages = mysqlTable(
     }),
     index("rate_usages_ibc_idx").on(t.kind, t.month),
     index("rate_usages_project_idx").on(t.projectId, t.kind),
+  ],
+);
+
+/**
+ * Lo mismo que `rate_usages`, para cada aplicación de saldo a favor que liquidó
+ * mora (`lot_credit_movements` de tipo `application`): los IBC de los meses con
+ * mora causada, la tasa y los días del proyecto, hasta `used_until`. También
+ * bloquea editarlos: solo se corrigen hacia adelante. Inmutable.
+ */
+export const lotCreditRateUsages = mysqlTable(
+  "lot_credit_rate_usages",
+  {
+    movementId: uuid("movement_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    lotId: uuid("lot_id").notNull(),
+    kind: mysqlEnum("kind", RATE_KINDS).notNull(),
+    /** Primer día del mes (IBC) o `1900-01-01` para la tasa y los días del proyecto. */
+    month: date("month", { mode: "string" }).notNull(),
+    usedUntil: date("used_until", { mode: "string" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.movementId, t.kind, t.month] }),
+    foreignKey({
+      name: "lot_credit_rate_usages_movement_fk",
+      columns: [t.projectId, t.lotId, t.movementId],
+      foreignColumns: [lotCreditMovements.projectId, lotCreditMovements.lotId, lotCreditMovements.id],
+    }),
+    index("lot_credit_rate_usages_ibc_idx").on(t.kind, t.month),
+    index("lot_credit_rate_usages_project_idx").on(t.projectId, t.kind),
   ],
 );
 

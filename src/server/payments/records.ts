@@ -10,6 +10,8 @@ import {
   adjustments,
   auditLog,
   fees,
+  lotCreditApplications,
+  lotCreditMovements,
   lotCredits,
   lots,
   paymentAlerts,
@@ -372,7 +374,28 @@ export type ExportAdjustment = AdjustmentRow & {
   receiptLot: string | null;
 };
 
-export type PaymentsExport = { lines: ExportLine[]; adjustments: ExportAdjustment[] };
+/**
+ * Una decisión sobre un saldo a favor (no es un pago recibido): aplicación a
+ * cuotas (con su mora y capital por cuota), devolución hecha por fuera o anulación.
+ */
+export type ExportCreditMovement = {
+  id: string;
+  kind: "application" | "refund" | "cancellation";
+  amount: number;
+  createdAt: Date;
+  blockNumber: string;
+  lotNumber: string;
+  /** Solo en aplicaciones: mora y capital por cuota. */
+  applications: AllocationRow[];
+  refundMethod: "bank_transfer" | "other" | null;
+  refundedOn: string | null;
+  refundReference: string | null;
+  /** En una anulación: el movimiento que anula y su tipo. */
+  cancelledMovementId: string | null;
+  cancelledKind: "application" | "refund" | "cancellation" | null;
+};
+
+export type PaymentsExport = { lines: ExportLine[]; adjustments: ExportAdjustment[]; creditMovements: ExportCreditMovement[] };
 
 /**
  * Datos de la exportación contable del filtro: todos los pagos (no solo una
@@ -455,12 +478,19 @@ export async function exportPaymentRecords(
     .where(and(...adjustmentConditions))
     .orderBy(asc(adjustments.createdAt));
 
+  const creditMovements = await exportCreditMovements(db, session.projectId, filters);
+
   await recordAudit(db, session, {
     projectId: session.projectId,
     action: "payments.exported",
     entityType: "project",
     entityId: session.projectId,
-    after: { filters: auditedFilters(filters), payments: records.length, adjustments: adjustmentRows.length },
+    after: {
+      filters: auditedFilters(filters),
+      payments: records.length,
+      adjustments: adjustmentRows.length,
+      creditMovements: creditMovements.length,
+    },
   });
 
   return {
@@ -475,7 +505,72 @@ export async function exportPaymentRecords(
       ...a,
       receiptLot: receiptLotLabel({ blockNumber: receiptBlockNumber, lotNumber: receiptLotNumber }),
     })),
+    creditMovements,
   };
+}
+
+/**
+ * Movimientos de saldo a favor del proyecto en el periodo, por la fecha del
+ * movimiento (día de Bogotá), con el mismo filtro de fechas, manzana y lote que
+ * los ajustes. La referencia del pago no aplica: un movimiento no es un pago.
+ */
+async function exportCreditMovements(
+  db: Db,
+  projectId: string,
+  filters: Omit<PaymentFilters, "page">,
+): Promise<ExportCreditMovement[]> {
+  const conditions: SQL[] = [eq(lotCreditMovements.projectId, projectId)];
+  if (filters.from) conditions.push(sql`${bogotaDay(sql`${lotCreditMovements.createdAt}`)} >= ${sqlDate(filters.from)}`);
+  if (filters.to) conditions.push(sql`${bogotaDay(sql`${lotCreditMovements.createdAt}`)} <= ${sqlDate(filters.to)}`);
+  if (filters.block) conditions.push(eq(lots.blockNumber, filters.block));
+  if (filters.q) {
+    const match = or(eq(lots.lotNumber, filters.q), sql`concat(${lots.blockNumber}, '-', ${lots.lotNumber}) = ${filters.q}`);
+    if (match) conditions.push(match);
+  }
+  const movements = await db
+    .select({
+      id: lotCreditMovements.id,
+      kind: lotCreditMovements.kind,
+      amount: lotCreditMovements.amount,
+      createdAt: lotCreditMovements.createdAt,
+      blockNumber: lots.blockNumber,
+      lotNumber: lots.lotNumber,
+      refundMethod: lotCreditMovements.refundMethod,
+      refundedOn: lotCreditMovements.refundedOn,
+      refundReference: lotCreditMovements.refundReference,
+      cancelledMovementId: lotCreditMovements.cancelledMovementId,
+      cancelledKind: sql<ExportCreditMovement["cancelledKind"]>`(select cancelled.kind from ${lotCreditMovements} as cancelled
+        where cancelled.project_id = ${lotCreditMovements.projectId} and cancelled.id = ${lotCreditMovements.cancelledMovementId})`,
+    })
+    .from(lotCreditMovements)
+    .innerJoin(lots, and(eq(lots.projectId, lotCreditMovements.projectId), eq(lots.id, lotCreditMovements.lotId)))
+    .where(and(...conditions))
+    .orderBy(asc(lotCreditMovements.createdAt), sql`${lotCreditMovements.kind} = 'cancellation'`, asc(lotCreditMovements.id));
+  if (movements.length > 50_000) throw new UserError("El periodo tiene demasiados movimientos: acota las fechas.");
+
+  const applicationIds = movements.filter((m) => m.kind === "application").map((m) => m.id);
+  const applications = applicationIds.length
+    ? await db
+        .select({
+          movementId: lotCreditApplications.movementId,
+          feeId: fees.id,
+          period: fees.period,
+          kind: fees.kind,
+          interest: lotCreditApplications.interest,
+          capital: lotCreditApplications.capital,
+        })
+        .from(lotCreditApplications)
+        .innerJoin(fees, and(eq(fees.projectId, lotCreditApplications.projectId), eq(fees.id, lotCreditApplications.feeId)))
+        .where(and(eq(lotCreditApplications.projectId, projectId), inArray(lotCreditApplications.movementId, applicationIds)))
+        .orderBy(asc(fees.period), asc(fees.kind))
+    : [];
+  return movements.map((m) => ({
+    ...m,
+    cancelledKind: m.cancelledKind ?? null,
+    applications: applications
+      .filter((a) => a.movementId === m.id)
+      .map((a) => ({ feeId: a.feeId, period: a.period, kind: a.kind, interest: a.interest, capital: a.capital })),
+  }));
 }
 
 /** Filtros para la bitácora, sin la página. */

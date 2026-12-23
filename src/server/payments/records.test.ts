@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import readXlsxFile from "read-excel-file/node";
 
+import { manualAdjustmentSchema } from "@/lib/validation/adjustments";
+import {
+  creditApplicationPreviewSchema,
+  creditApplicationSchema,
+  creditCancellationSchema,
+  creditRefundSchema,
+} from "@/lib/validation/lot-credits";
 import { paymentFiltersSchema } from "@/lib/validation/payment-filters";
 import { ADMIN, L1, L2, L3, NOW, P1, P2, handOverL1ToPedro, pedroSession, residentSession, seedPaymentsFixture, TODAY, TOTAL } from "@/test/payments-fixture";
 import { sharedTestDb, type TestSql } from "@/test/mariadb";
@@ -8,6 +15,8 @@ import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-
 
 import type { ProjectSession } from "../auth/staff-session";
 import type { Db } from "../auth/types";
+import { recordManualAdjustment } from "../adjustments";
+import { applyLotCredit, cancelCreditMovement, previewCreditApplication, recordCreditRefund } from "../lot-credits";
 import { updateLot } from "../lots";
 import { ForbiddenError } from "../session";
 
@@ -190,7 +199,7 @@ describe("exportación contable", () => {
       {
         action: "payments.exported",
         actor_user_id: ADMIN,
-        after: { filters: { q: "", status: "applied" }, payments: 1, adjustments: 1 },
+        after: { filters: { q: "", status: "applied" }, payments: 1, adjustments: 1, creditMovements: 0 },
       },
     ]);
   });
@@ -218,7 +227,7 @@ describe("exportación contable", () => {
     const file = await buildPaymentsWorkbook(data);
 
     const sheets = await readXlsxFile(file);
-    expect(sheets.map((s) => s.sheet)).toEqual(["Pagos", "Ajustes y anulaciones"]);
+    expect(sheets.map((s) => s.sheet)).toEqual(["Pagos", "Ajustes y anulaciones", "Movimientos de saldo a favor"]);
     const [header, ...lines] = sheets[0]?.data ?? [];
     expect(header).toEqual([
       "Fecha",
@@ -395,4 +404,111 @@ describe("comprobante", () => {
     expect(new Set(byRef("KP-B").map(String))).toEqual(new Set(["7,3,7-3"]));
   });
 
+});
+
+describe("exportación contable: movimientos de saldo a favor", () => {
+  /** 10 a. m. del 22/12/2026 en Bogotá. */
+  const D22 = new Date("2026-12-22T15:00:00.000Z");
+  const CREDIT = 348_000 + 16_600;
+
+  /**
+   * Laura abona 400.000 el 18/12; la administración baja octubre a $0 (364.600 a favor) y el 22/12
+   * aplica 100.000, registra una devolución de 50.000 y la anula.
+   */
+  async function seedMovements() {
+    await createPaymentIntent(db, residentSession(), { mode: "partial", amount: 400_000 }, { today: TODAY, now: NOW, newReference: () => "KP-1" });
+    await wompiSays(wompiTransaction({ id: "tx-1", reference: "KP-1", amountInCents: 40_000_000 }));
+    const oct = "40000000-0000-4000-8000-000000000010";
+    await recordManualAdjustment(db, staff(), manualAdjustmentSchema.parse({ feeId: oct, lotId: L1, amount: "-348.000", reason: "Exonerada" }), NOW);
+    const [credit] = await rows<{ id: string }>(`select id from lot_credits`);
+    const creditId = credit?.id ?? "";
+    const plan = await previewCreditApplication(db, staff(), creditApplicationPreviewSchema.parse({ lotId: L1, creditId, amount: "100.000" }), D22);
+    const applied = await applyLotCredit(
+      db,
+      staff(),
+      creditApplicationSchema.parse({
+        lotId: L1,
+        creditId,
+        amount: "100.000",
+        expected: plan.lines.map((l) => ({ feeId: l.feeId, interest: l.interest, capital: l.capital })),
+      }),
+      D22,
+    );
+    const refund = await recordCreditRefund(
+      db,
+      staff(),
+      creditRefundSchema.parse({ lotId: L1, creditId, amount: "50.000", refundedOn: "2026-12-22", method: "bank_transfer", reference: "TRF-9", expectedAvailable: CREDIT - 100_000 }),
+      new Date(D22.getTime() + 60_000),
+    );
+    const cancellation = await cancelCreditMovement(db, staff(), creditCancellationSchema.parse({ lotId: L1, movementId: refund.movementId, reason: "Rebotó" }), new Date(D22.getTime() + 120_000));
+    return { plan, applied, refund, cancellation };
+  }
+
+  it("una línea por cuota en cada aplicación, la devolución con su medio y la anulación con lo que anula", async () => {
+    const { plan, applied, refund, cancellation } = await seedMovements();
+    const data = await exportPaymentRecords(db, staff(), filters());
+    expect(data.creditMovements.map((m) => [m.kind, m.amount])).toEqual([
+      ["application", 100_000],
+      ["refund", 50_000],
+      ["cancellation", 50_000],
+    ]);
+
+    const sheets = await readXlsxFile(await buildPaymentsWorkbook(data));
+    const movements = sheets.find((sh) => sh.sheet === "Movimientos de saldo a favor")?.data ?? [];
+    const [header, ...lines] = movements;
+    expect(header).toEqual([
+      "Fecha",
+      "Manzana",
+      "Lote",
+      "Tipo",
+      "Importe",
+      "Cuota",
+      "Intereses",
+      "Capital",
+      "Medio de la devolución",
+      "Fecha de la devolución",
+      "Referencia de la devolución",
+      "Movimiento anulado",
+      "Id del movimiento",
+    ]);
+    const applicationLines = lines.filter((l) => l[3] === "Aplicación");
+    expect(applicationLines.map((l) => [l[1], l[2], l[4], l[5], l[6], l[7], l[12]])).toEqual(
+      plan.lines.map((p) => ["4", "12", 100_000, `Cuota ordinaria ${p.period.slice(0, 7)}`, p.interest, p.capital, applied.movementId]),
+    );
+    expect(applicationLines.reduce((t, l) => t + Number(l[6]) + Number(l[7]), 0)).toBe(100_000);
+    expect(lines.find((l) => l[3] === "Devolución")?.slice(4, 13)).toEqual([
+      50_000,
+      null,
+      null,
+      null,
+      "Transferencia bancaria",
+      "2026-12-22",
+      "TRF-9",
+      null,
+      refund.movementId,
+    ]);
+    expect(lines.find((l) => l[3] === "Anulación")?.slice(11, 13)).toEqual([`Devolución ${refund.movementId}`, cancellation.movementId]);
+  });
+
+  it("no cambia las hojas de pagos: una aplicación no es un pago recibido", async () => {
+    await seedMovements();
+    const data = await exportPaymentRecords(db, staff(), filters());
+    expect(data.lines.map((l) => l.record.reference)).toEqual(["KP-1"]);
+    const sheets = await readXlsxFile(await buildPaymentsWorkbook(data));
+    const pagos = sheets[0]?.data.slice(1) ?? [];
+    expect(pagos.every((l) => l[4] === "KP-1")).toBe(true);
+    expect(pagos.reduce((t, l) => t + Number(l[12]), 0)).toBe(400_000);
+    expect(sheets[1]?.data.slice(1).map((l) => l[3])).toEqual(["Ajuste manual"]);
+    expect((await paymentTotals(db, staff(), filters())).collected).toBe(400_000);
+  });
+
+  it("mismo filtro de fechas por la fecha del movimiento, y solo el proyecto de la sesión", async () => {
+    await seedMovements();
+    expect((await exportPaymentRecords(db, staff(), filters({ from: "2026-12-23" }))).creditMovements).toEqual([]);
+    expect((await exportPaymentRecords(db, staff(), filters({ to: "2026-12-21" }))).creditMovements).toEqual([]);
+    expect((await exportPaymentRecords(db, staff(), filters({ from: "2026-12-22", to: "2026-12-22" }))).creditMovements).toHaveLength(3);
+    expect((await exportPaymentRecords(db, staff(), filters({ q: "4-13" }))).creditMovements).toEqual([]);
+    // Otro proyecto no ve los movimientos de P1.
+    expect((await exportPaymentRecords(db, staff("admin", { projectId: P2 }), filters())).creditMovements).toEqual([]);
+  });
 });

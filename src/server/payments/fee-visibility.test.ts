@@ -142,14 +142,20 @@ describe("residentView", () => {
     expect(view(afterAdvance, "2027-01-11").advance).toMatchObject({ feeId: "mar", amount: 310_000 });
   });
 
-  it("el importe a adelantar descuenta lo que ya cubrió el saldo a favor", () => {
-    const statement = lotStatement(
-      [paid("ene", "2027-01-01", 300_000), ledger("feb", "2027-02-01", 300_000, { createdDay: "2027-01-02" })],
-      "2027-01-10",
-      terms,
-      [{ date: "2027-01-03", amount: 50_000 }],
-    );
+  it("el importe a adelantar descuenta lo que la administración ya aplicó del saldo a favor", () => {
+    const feb = ledger("feb", "2027-02-01", 300_000, { payments: [{ date: "2027-01-03", interest: 0, capital: 50_000, creditId: "c1" }] });
+    const statement = lotStatement([paid("ene", "2027-01-01", 300_000), feb], "2027-01-10", terms, [
+      { id: "c1", date: "2027-01-02", amount: 80_000 },
+    ]);
     expect(residentView(statement.fees, "2027-01-10", WINDOW).advance).toMatchObject({ feeId: "feb", amount: 250_000 });
+    expect(statement.credit).toBe(30_000);
+  });
+
+  it("un saldo a favor sin decidir no rebaja el importe a adelantar", () => {
+    const statement = lotStatement([paid("ene", "2027-01-01", 300_000), ledger("feb", "2027-02-01", 300_000)], "2027-01-10", terms, [
+      { id: "c1", date: "2027-01-03", amount: 50_000 },
+    ]);
+    expect(residentView(statement.fees, "2027-01-10", WINDOW).advance).toMatchObject({ feeId: "feb", amount: 300_000 });
   });
 });
 

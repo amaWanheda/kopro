@@ -71,11 +71,16 @@ describe("estado de cuenta del lote", () => {
 
     // El residente ve las mismas cifras, solo de las cuotas visibles hoy.
     expect(toResidentBalance(balance)).toEqual(await getResidentBalance(db, residentSession(), TODAY));
-    // Los 499 a favor ya se aplicaron con la regla global: sin mora pendiente, van al capital de noviembre.
-    expect(balance.credit).toBe(0);
+    expect(balance.due).toEqual(await getResidentBalance(db, residentSession(), TODAY));
+    // Los 499 a favor no se aplican solos: quedan disponibles y las cuotas se deben completas.
+    expect(balance.credit).toBe(499);
     expect(balance.fees.map((f) => [f.feeId, f.capital, f.interest, f.dueDate, f.graceUntil, f.creditApplied])).toEqual([
-      [NOV, 325_721, 0, "2026-11-01", "2026-11-05", 499],
+      [NOV, 326_220, 0, "2026-11-01", "2026-11-05", 0],
       [DIC, 300_000, 0, "2026-12-01", "2026-12-05", 0],
+    ]);
+    expect(balance.upcoming).toEqual([]);
+    expect(account.credits).toMatchObject([
+      { amount: 499, available: 499, reversed: false, origin: { kind: "adjustment", reason: "Corrección del acta", fee: { id: DIC } }, movements: [] },
     ]);
 
     // La imputación del pago no cambia: el pago es inmutable.
@@ -137,6 +142,49 @@ describe("estado de cuenta del lote", () => {
       ok: false,
       missingParameter: "La tasa de mora del proyecto no está registrada.",
     });
+  });
+});
+
+describe("lo que se debe hoy: ventana de 5 días", () => {
+  const ENE = "40000000-0000-4000-8000-000000000013";
+  const addJanuary = () =>
+    sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at) values
+      ('${ENE}', '${P1}', '${L1}', '2027-01-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}', '2026-12-20 12:00:00')`);
+
+  async function due(asOf: string) {
+    const account = await getLotAccount(db, staff(), L1, asOf);
+    if (!account?.balance.ok) throw new Error("debería calcular el saldo");
+    const { due, upcoming } = account.balance.data;
+    // Siempre lo mismo que ve y paga el residente.
+    expect(due).toEqual(await getResidentBalance(db, residentSession(), asOf));
+    return { due, upcoming };
+  }
+
+  it("con diciembre pagada: el 26/12 se debe $0 y enero es futura; el 27/12 se debe solo enero", async () => {
+    await pay(TOTAL, "KP-1");
+    await addJanuary();
+
+    const dec26 = await due("2026-12-26");
+    expect(dec26.due).toMatchObject({ fees: [], capital: 0, interest: 0, total: 0 });
+    expect(dec26.upcoming.map((f) => [f.feeId, f.capital, f.interest])).toEqual([[ENE, 348_000, 0]]);
+
+    const dec27 = await due("2026-12-27");
+    expect(dec27.due).toMatchObject({ capital: 348_000, interest: 0, total: 348_000 });
+    expect(dec27.due.fees.map((f) => f.feeId)).toEqual([ENE]);
+    expect(dec27.upcoming).toEqual([]);
+  });
+
+  it("una cuota vencida suma con su mora; la futura va aparte y no suma", async () => {
+    await addJanuary();
+    const dec26 = await due("2026-12-26");
+    expect(dec26.due.fees.map((f) => f.feeId)).toEqual([OCT, NOV, DIC]);
+    expect(dec26.due.interest).toBeGreaterThan(16_600 + 10_002 + 3_618);
+    expect(dec26.due.total).toBe(3 * 348_000 + dec26.due.interest);
+    expect(dec26.upcoming.map((f) => f.feeId)).toEqual([ENE]);
+
+    const dec27 = await due("2026-12-27");
+    expect(dec27.due.fees.map((f) => f.feeId)).toEqual([OCT, NOV, DIC, ENE]);
+    expect(dec27.due.capital).toBe(4 * 348_000);
   });
 });
 

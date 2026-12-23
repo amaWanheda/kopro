@@ -120,7 +120,7 @@ export function Receipt({ receipt }: { receipt: ReceiptData }) {
         </table>
         {receipt.credit > 0 ? (
           <p className="mt-3 text-xs text-muted-foreground">
-            El saldo a favor se aplica automáticamente a las próximas cuotas del lote.
+            Saldo a favor del lote. La administración decidirá si lo aplica a tu próxima cuota o te lo devuelve.
           </p>
         ) : null}
       </section>

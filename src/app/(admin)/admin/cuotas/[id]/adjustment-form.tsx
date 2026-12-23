@@ -132,7 +132,7 @@ export function AdjustmentForm({ projectId, feeId, lotId }: { projectId: string;
                   <dt>Mora pagada de más</dt>
                   <dd className="text-right font-semibold">{formatCOP(preview.creditInterest)}</dd>
                 </dl>
-                <p className="mt-2 text-xs">Se aplicará solo a la próxima cuota del lote.</p>
+                <p className="mt-2 text-xs">No se aplica solo: queda disponible en el lote hasta que decidas aplicarlo a sus cuotas o devolverlo.</p>
               </div>
             ) : (
               <p className="text-sm text-muted-foreground" data-testid="adjustment-preview-credit">

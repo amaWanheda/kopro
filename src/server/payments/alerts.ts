@@ -18,10 +18,11 @@ export type PaymentAlertKind = (typeof PAYMENT_ALERT_KINDS)[number];
 export type PaymentAlertRow = {
   id: string;
   kind: PaymentAlertKind;
+  lotId: string;
   lotLabel: string;
   reference: string | null;
   transactionId: string | null;
-  /** Motivo para la administración (pago pendiente de aplicar, parámetro faltante). */
+  /** Motivo para la administración (pago pendiente de aplicar, parámetro faltante, saldo a favor de un pago anulado). */
   reason: string | null;
   /** Motivo del ajuste, en el saldo a favor que dejó un ajuste (mora pagada de más). */
   adjustmentReason: string | null;
@@ -39,6 +40,7 @@ export async function listPaymentAlerts(db: Db, session: ProjectSession): Promis
     .select({
       id: paymentAlerts.id,
       kind: paymentAlerts.kind,
+      lotId: paymentAlerts.lotId,
       block: lots.blockNumber,
       lot: lots.lotNumber,
       reference: paymentIntents.reference,

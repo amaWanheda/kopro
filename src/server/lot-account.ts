@@ -11,7 +11,16 @@ import { todayInBogota } from "@/lib/dates";
 import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
 import { toSafeInteger } from "./db-values";
-import { BalanceUnavailableError, computeLotBalance, type LotBalance } from "./payments/lot-fees";
+import { listLotCredits, type LotCreditDetail } from "./lot-credits";
+import type { FeeBalance } from "./payments/balance";
+import { isFeeVisible } from "./payments/fee-visibility";
+import {
+  BalanceUnavailableError,
+  computeLotBalance,
+  type LotBalance,
+  type ResidentBalance,
+  toResidentBalance,
+} from "./payments/lot-fees";
 import { lotPaymentsWithAllocations, type LotPayment } from "./payments/records";
 import { assertRole } from "./session";
 
@@ -35,17 +44,22 @@ export type LotAccount = {
   lot: { id: string; blockNumber: string; lotNumber: string; status: LotStatus };
   asOf: string;
   /**
-   * Saldo calculado con el mismo cálculo que ve el residente (`computeLotBalance`).
-   * Si falta un parámetro de mora, `missingParameter` dice cuál, para la administración.
+   * Saldo calculado con el mismo cálculo que ve el residente (`computeLotBalance`):
+   * `due` es lo que se debe hoy, exactamente lo que ve y paga el residente
+   * (`toResidentBalance`), y `upcoming`, las cuotas ya generadas que aún no se
+   * cobran (no suman). Si falta un parámetro de mora, `missingParameter` dice
+   * cuál, para la administración.
    */
-  balance: { ok: true; data: LotBalance } | { ok: false; missingParameter: string };
+  balance: { ok: true; data: LotBalance & { due: ResidentBalance; upcoming: FeeBalance[] } } | { ok: false; missingParameter: string };
+  /** Saldos a favor con su origen, lo disponible y sus decisiones. */
+  credits: LotCreditDetail[];
   adjustments: LotAdjustment[];
   payments: LotPayment[];
 };
 
 /**
- * Estado de cuenta de un lote para el panel: saldo por cuota, ajustes y pagos
- * con su imputación. Lectura para todos los roles del panel, solo en el
+ * Estado de cuenta de un lote para el panel: lo que se debe hoy, las próximas
+ * cuotas, saldos a favor, ajustes y pagos con su imputación. Lectura para todos los roles del panel, solo en el
  * proyecto de la sesión. Null si el lote no es de ese proyecto.
  */
 export async function getLotAccount(
@@ -63,9 +77,16 @@ export async function getLotAccount(
     .where(and(eq(lots.projectId, scope.projectId), eq(lots.id, lotId)));
   if (!lot) return null;
 
-  const [balance, adjustmentRows, payments] = await Promise.all([
+  const [balance, adjustmentRows, payments, credits] = await Promise.all([
     computeLotBalance(db, scope, asOf).then(
-      (data) => ({ ok: true as const, data }),
+      (data) => ({
+        ok: true as const,
+        data: {
+          ...data,
+          due: toResidentBalance(data),
+          upcoming: data.fees.filter((f) => !isFeeVisible(f.dueDate, asOf, data.visibilityDays)),
+        },
+      }),
       (error: unknown) => {
         if (error instanceof BalanceUnavailableError) return { ok: false as const, missingParameter: error.reason };
         throw error;
@@ -94,6 +115,7 @@ export async function getLotAccount(
       .where(and(eq(adjustments.projectId, scope.projectId), eq(adjustments.lotId, lotId)))
       .orderBy(desc(adjustments.createdAt), asc(adjustments.id)),
     lotPaymentsWithAllocations(db, scope.projectId, lotId),
+    listLotCredits(db, scope),
   ]);
 
   return {
@@ -101,6 +123,7 @@ export async function getLotAccount(
     asOf,
     balance,
     payments,
+    credits,
     adjustments: adjustmentRows.map((a) => ({
       id: a.id,
       kind: a.kind,

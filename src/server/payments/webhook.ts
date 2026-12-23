@@ -5,10 +5,12 @@ import { and, eq, isNull, max, sql } from "drizzle-orm";
 import {
   adjustments,
   ibcRates,
+  lotCreditMovements,
   lotCredits,
   lots,
   paymentAlerts,
   paymentAllocations,
+  paymentIntentAllocations,
   paymentIntents,
   payments,
   paymentWebhookEvents,
@@ -17,7 +19,7 @@ import {
   receipts,
 } from "@/db/schema";
 import { toBogotaDay } from "@/lib/dates";
-import { copToCents } from "@/lib/money";
+import { copToCents, formatCOP } from "@/lib/money";
 
 import { type AuditActor, type AuditEntry, recordAudit, recordSystemAudit } from "../audit";
 import type { Db } from "../auth/types";
@@ -27,8 +29,9 @@ import { inTransaction } from "../transaction";
 
 import { type AllocationLine, allocatePayment } from "./allocation";
 import { lotStatement } from "./balance";
+import { residentView } from "./fee-visibility";
 import { LateInterestConfigError, MissingIbcError, newRateUsage, type RateUsage } from "./late-interest";
-import { loadInterestTerms, loadLotCredits, loadLotLedger } from "./lot-fees";
+import { loadInterestTerms, loadLotCredits, loadLotLedger, movementNotCancelled } from "./lot-fees";
 import type { WompiTransaction } from "./wompi/client";
 import { transactionEventDataSchema, verifyEventChecksum, wompiEventSchema } from "./wompi/events";
 import { WOMPI_CURRENCY } from "./wompi/signature";
@@ -237,9 +240,27 @@ export async function reversePayment(db: Db, transaction: WompiTransaction): Pro
       .from(paymentAllocations)
       .where(and(eq(paymentAllocations.projectId, scope.projectId), eq(paymentAllocations.paymentId, payment.id)));
     const [credited] = await tx
-      .select({ amount: lotCredits.amount })
+      .select({ id: lotCredits.id, amount: lotCredits.amount })
       .from(lotCredits)
       .where(and(eq(lotCredits.projectId, scope.projectId), eq(lotCredits.paymentId, payment.id)));
+    // Lo que la administración ya decidió sobre el saldo a favor del pago. Al revertirse el pago,
+    // sus aplicaciones dejan de contar (las cuotas vuelven a deberlo); lo ya devuelto salió del
+    // lote: no se inventa un cargo, se avisa en la alerta.
+    const decided = credited
+      ? await tx
+          .select({ kind: lotCreditMovements.kind, total: sumInt(lotCreditMovements.amount) })
+          .from(lotCreditMovements)
+          .where(
+            and(
+              eq(lotCreditMovements.projectId, scope.projectId),
+              eq(lotCreditMovements.lotCreditId, credited.id),
+              movementNotCancelled,
+            ),
+          )
+          .groupBy(lotCreditMovements.kind)
+      : [];
+    const creditApplied = decided.find((d) => d.kind === "application")?.total ?? 0;
+    const creditRefunded = decided.find((d) => d.kind === "refund")?.total ?? 0;
     const reversedInterest = allocated?.interest ?? 0;
     const reversedCapital = allocated?.capital ?? 0;
     const reversedCredit = credited?.amount ?? 0;
@@ -264,6 +285,16 @@ export async function reversePayment(db: Db, transaction: WompiTransaction): Pro
     );
     if (!reversed) return "duplicate";
 
+    const reason = [
+      creditApplied > 0
+        ? `Se dejaron de contar ${formatCOP(creditApplied)} del saldo a favor de este pago que estaban aplicados a cuotas: el lote vuelve a deberlos.`
+        : null,
+      creditRefunded > 0
+        ? `Del saldo a favor de este pago ya se habían devuelto ${formatCOP(creditRefunded)} al residente: Kopro no lo cobra; revisa la devolución con el residente.`
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
     await tx.insert(paymentAlerts).values({
       ...scope,
       kind: "reversal",
@@ -271,6 +302,7 @@ export async function reversePayment(db: Db, transaction: WompiTransaction): Pro
       paymentId: payment.id,
       providerTransactionId: transaction.id,
       amount: payment.amount,
+      reason: reason || null,
     });
     await recordSystemAudit(tx, {
       projectId: scope.projectId,
@@ -284,6 +316,8 @@ export async function reversePayment(db: Db, transaction: WompiTransaction): Pro
         reversedInterest,
         reversedCapital,
         reversedCredit,
+        creditApplied,
+        creditRefunded,
       },
     });
     return "reversed";
@@ -360,7 +394,7 @@ export async function processFinalTransaction(
     // pendiente de aplicar en vez de fallar.
     const plan =
       !mismatch && !closed && transaction.status === "approved"
-        ? await planApprovedPayment(tx, { projectId: intent.projectId, lotId: intent.lotId }, intent.amount, paidAt)
+        ? await planApprovedPayment(tx, { projectId: intent.projectId, lotId: intent.lotId }, intent.id, intent.amount, paidAt)
         : null;
     const outcome = mismatch
       ? "mismatch"
@@ -488,13 +522,15 @@ export async function closeIntent(db: Db, intent: Intent, transaction: WompiTran
 
 /**
  * Imputa un pago aprobado con la fecha real (mora y capital por cuota, de la
- * más antigua) sin escribir nada. Bloquea el proyecto (numeración de
+ * más antigua) sin escribir nada. Solo a las cuotas que se cobran ese día y a
+ * las que preveía el intento (`intentId`); lo que sobra queda a favor. Bloquea el proyecto (numeración de
  * comprobantes), el lote (sus pagos) y los IBC (para que una corrección no se
  * cruce con este cálculo). Si falta un parámetro de mora, devuelve el motivo.
  */
 export async function planApprovedPayment(
   db: Db,
   scope: { projectId: string; lotId: string },
+  intentId: string,
   amount: number,
   paidAt: Date,
 ): Promise<{ ok: true; plan: PaymentPlan } | { ok: false; reason: string }> {
@@ -513,6 +549,10 @@ export async function planApprovedPayment(
   const ledger = await loadLotLedger(db, scope);
   const credits = await loadLotCredits(db, scope);
   const terms = await loadInterestTerms(db, scope.projectId);
+  const planned = await db
+    .select({ feeId: paymentIntentAllocations.feeId })
+    .from(paymentIntentAllocations)
+    .where(and(eq(paymentIntentAllocations.projectId, scope.projectId), eq(paymentIntentAllocations.intentId, intentId)));
   const payDay = toBogotaDay(paidAt);
   // Si ya hay pagos con fecha posterior (eventos fuera de orden), se liquida a esa fecha.
   const asOf = [payDay, ...ledger.flatMap((f) => f.payments.map((p) => p.date)), ...credits.map((c) => c.date)].reduce(
@@ -520,7 +560,15 @@ export async function planApprovedPayment(
   );
   const usage = newRateUsage();
   try {
-    const allocation = allocatePayment(amount, lotStatement(ledger, asOf, { ...terms, usage }, credits).fees);
+    // Solo a lo que el residente pagó: las cuotas que se cobran ese día (`residentView`, la misma
+    // regla de `toResidentBalance`) y las que preveía su intento (p. ej. la que adelantó). El resto
+    // es saldo a favor: nunca paga solo cuotas que aún no se cobran.
+    const statement = lotStatement(ledger, asOf, { ...terms, usage }, credits);
+    const payable = new Set([
+      ...residentView(statement.fees, asOf, terms.visibilityDays).fees.map((f) => f.feeId),
+      ...planned.map((p) => p.feeId),
+    ]);
+    const allocation = allocatePayment(amount, statement.fees.filter((f) => payable.has(f.feeId)));
     return {
       ok: true,
       plan: {

@@ -354,17 +354,17 @@ describe("mora pagada de más: saldo a favor por ajuste", () => {
     ]);
   });
 
-  it("la cuota queda con mora 0, overpaidInterest vacío y el saldo a favor va solo a la siguiente cuota", async () => {
+  it("la cuota queda con mora 0, overpaidInterest vacío y el saldo a favor queda disponible sin aplicarse solo", async () => {
     await adjustSep();
     const [ledger, credits, terms] = await Promise.all([loadLotLedger(db, scope), loadLotCredits(db, scope), loadInterestTerms(db, P1)]);
-    expect(credits).toEqual([{ date: "2026-10-15", amount: SURPLUS, refund: { feeId: SEP4, capital: 0, interest: SURPLUS } }]);
+    expect(credits).toEqual([{ id: expect.any(String), date: "2026-10-15", amount: SURPLUS, refund: { feeId: SEP4, capital: 0, interest: SURPLUS } }]);
     expect(lotStatement(ledger, "2026-10-15", terms, credits).overpaidInterest).toEqual([]);
 
     const balance = await computeLotBalance(db, scope, "2026-10-15");
-    expect(balance.credit).toBe(0);
-    // Septiembre no aparece; octubre recibe el saldo en su mora (14 días sobre 500.000).
+    expect(balance.credit).toBe(SURPLUS);
+    // Septiembre no aparece; octubre se debe completa, con su mora (14 días sobre 500.000).
     expect(balance.fees.map((f) => [f.feeId, f.capital, f.interest, f.creditApplied])).toEqual([
-      [OCT4, 500_000, simple(500_000, 14) - SURPLUS, SURPLUS],
+      [OCT4, 500_000, simple(500_000, 14), 0],
     ]);
     // El residente ve lo mismo.
     expect(toResidentBalance(balance)).toEqual(await getResidentBalance(db, lauraL4(), "2026-10-15"));
@@ -472,7 +472,7 @@ describe("capital pagado de más: también pasa a saldo a favor", () => {
     });
   });
 
-  it("después, la cuota no muestra pendientes negativos y el saldo va a la próxima cuota con la imputación global", async () => {
+  it("después, la cuota no muestra pendientes negativos y el saldo queda disponible para que la administración decida", async () => {
     await payL4(500_000);
     const { credit } = await adjustL4(SEP4, "-100.000");
     const [ledger, credits, terms] = await Promise.all([loadLotLedger(db, scopeL4), loadLotCredits(db, scopeL4), loadInterestTerms(db, P1)]);
@@ -481,11 +481,10 @@ describe("capital pagado de más: también pasa a saldo a favor", () => {
     expect(statement.overpaidInterest).toEqual([]);
 
     const balance = await computeLotBalance(db, scopeL4, "2026-10-15");
-    expect(balance.credit).toBe(0);
-    // Octubre: primero su mora (14 días sobre 500.000), luego el capital.
-    const octInterest = simple(500_000, 14);
+    expect(balance.credit).toBe(credit);
+    // Octubre se debe completa, con su mora (14 días sobre 500.000).
     expect(balance.fees.map((f) => [f.feeId, f.capital, f.interest, f.creditApplied])).toEqual([
-      [OCT4, 500_000 - (credit - octInterest), 0, credit],
+      [OCT4, 500_000, simple(500_000, 14), 0],
     ]);
     expect(toResidentBalance(balance)).toEqual(await getResidentBalance(db, lauraL4(), "2026-10-15"));
     expect(await getFeeDetail(db, staff(), SEP4, "2026-10-15")).toMatchObject({

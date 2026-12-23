@@ -23,11 +23,16 @@ const header = (titles: string[]): Row => titles.map((value) => ({ value, fontWe
 /** `2026-12-01` → `2026-12`. */
 const period = (day: string) => day.slice(0, 7);
 
+const MOVEMENT_LABELS = { application: "Aplicación", refund: "Devolución", cancellation: "Anulación" } as const;
+const REFUND_METHOD_LABELS = { bank_transfer: "Transferencia bancaria", other: "Otro" } as const;
+
 /**
  * Libro para el contador: «Pagos», una línea por cuota imputada (más una de
- * saldo a favor si lo hubo, o una sin imputación si el pago no se aplicó), y
- * «Ajustes y anulaciones». Manzana y Lote son los actuales; la última columna,
- * los del comprobante al emitirse. Sin cédulas ni teléfonos.
+ * saldo a favor si lo hubo, o una sin imputación si el pago no se aplicó),
+ * «Ajustes y anulaciones» y «Movimientos de saldo a favor» (decisiones de la
+ * administración: no son pagos recibidos; una aplicación lleva una línea por
+ * cuota). Manzana y Lote son los actuales; en «Pagos», la última columna, los
+ * del comprobante al emitirse. Sin cédulas ni teléfonos.
  */
 export async function buildPaymentsWorkbook(data: PaymentsExport): Promise<Buffer> {
   const paymentRows: Row[] = [];
@@ -81,6 +86,25 @@ export async function buildPaymentsWorkbook(data: PaymentsExport): Promise<Buffe
     text(a.receiptLot),
   ]);
 
+  const movementRows: Row[] = data.creditMovements.flatMap((m) => {
+    const common: Cell[] = [bogotaDate(m.createdAt), text(m.blockNumber), text(m.lotNumber), text(MOVEMENT_LABELS[m.kind]), cop(m.amount)];
+    const tail: Cell[] = [
+      text(m.refundMethod === null ? null : REFUND_METHOD_LABELS[m.refundMethod]),
+      text(m.refundedOn),
+      text(m.refundReference),
+      text(m.cancelledMovementId === null ? null : `${m.cancelledKind ? MOVEMENT_LABELS[m.cancelledKind] : "Movimiento"} ${m.cancelledMovementId}`),
+      text(m.id),
+    ];
+    if (m.applications.length === 0) return [[...common, null, null, null, ...tail]];
+    return m.applications.map((a): Row => [
+      ...common,
+      text(`${FEE_CONCEPT_LABELS[a.kind]} ${period(a.period)}`),
+      cop(a.interest),
+      cop(a.capital),
+      ...tail,
+    ]);
+  });
+
   const file = await writeXlsxFile([
     {
       sheet: "Pagos",
@@ -128,6 +152,29 @@ export async function buildPaymentsWorkbook(data: PaymentsExport): Promise<Buffe
         ...adjustmentRows,
       ],
       columns: [18, 10, 8, 18, 18, 14, 44, 16, 16, 18, 14, 38, 16].map((width) => ({ width })),
+      stickyRowsCount: 1,
+    },
+    {
+      sheet: "Movimientos de saldo a favor",
+      data: [
+        header([
+          "Fecha",
+          "Manzana",
+          "Lote",
+          "Tipo",
+          "Importe",
+          "Cuota",
+          "Intereses",
+          "Capital",
+          "Medio de la devolución",
+          "Fecha de la devolución",
+          "Referencia de la devolución",
+          "Movimiento anulado",
+          "Id del movimiento",
+        ]),
+        ...movementRows,
+      ],
+      columns: [18, 10, 8, 14, 14, 26, 14, 14, 22, 18, 24, 50, 38].map((width) => ({ width })),
       stickyRowsCount: 1,
     },
   ]).toBuffer();

@@ -69,6 +69,13 @@ async function loginResident(page: Page, seed: Seed = {}): Promise<string> {
   const project = `Proyecto ${randomUUID()}`;
   const seeded = await page.request.post(`${BACKEND_URL}/seed`, { data: { project, cedula: CEDULA, ...seed } });
   expect(seeded.ok()).toBe(true);
+  await enterPortal(page, project);
+  return project;
+}
+
+/** El residente de la manzana 4, lote 12, entra al portal de un proyecto ya sembrado. */
+async function enterPortal(page: Page, project: string): Promise<void> {
+  await page.context().clearCookies();
   await page.goto("/");
   await page.getByRole("combobox", { name: "Proyecto" }).click();
   await page.getByPlaceholder("Buscar proyecto…").fill(project);
@@ -78,7 +85,6 @@ async function loginResident(page: Page, seed: Seed = {}): Promise<string> {
   await page.getByLabel("Número de cédula").fill(CEDULA);
   await page.getByRole("button", { name: "Ingresar" }).click();
   await expect(page).toHaveURL(/\/portal$/);
-  return project;
 }
 
 const inspect = async (page: Page, project: string) =>
@@ -459,7 +465,7 @@ test("panel de pagos: datos reales, anulación visible en el portal y el panel, 
   const exported = await page.request.get(href ?? "");
   expect(exported.status()).toBe(200);
   const sheets = await readXlsxFile(await exported.body());
-  expect(sheets.map((sh) => sh.sheet)).toEqual(["Pagos", "Ajustes y anulaciones"]);
+  expect(sheets.map((sh) => sh.sheet)).toEqual(["Pagos", "Ajustes y anulaciones", "Movimientos de saldo a favor"]);
   const lines = sheets[0]?.data.slice(1) ?? [];
   expect(lines.filter((l) => l[4] === partial).every((l) => l[7] === "Anulado")).toBe(true);
   expect(lines.some((l) => l[4] === total && l[8] === "Saldo a favor" && l[11] === 400_000)).toBe(true);
@@ -767,4 +773,147 @@ test("saldos del lote: otro proyecto no lo abre por URL", async ({ page }) => {
   await page.goto(lotUrl ?? "");
   await expect(page.getByRole("heading", { name: "404" })).toBeVisible();
   await expect(page.getByText("Manzana 4 · Lote 12")).toHaveCount(0);
+});
+
+/** Cuota ordinaria dentro de dos meses: ya generada, pero aún no se cobra (no suma al total de hoy). */
+const FUTURE_FEE = { period: monthStart(-2), amount: 300_000 };
+
+/** Abona 400.000 y paga el total: el segundo pago deja $400.000 a favor y el lote queda al día. */
+async function payWithCredit(page: Page, expected: ReturnType<typeof expectedBalance>) {
+  const received = await fakeCheckout(page, "APPROVED");
+  await page.goto("/portal/pagar");
+  await page.getByLabel(/Abonar otro valor/).check();
+  await page.getByLabel("Valor del abono").fill("400.000");
+  await page.getByRole("button", { name: "Pagar con Wompi" }).click();
+  await expect(page.getByRole("heading", { name: "Pago aprobado" })).toBeVisible();
+  await page.goto("/portal/pagar");
+  await page.getByRole("button", { name: "Pagar con Wompi" }).click();
+  await expect(page.getByRole("heading", { name: "Pago aprobado" })).toBeVisible();
+  expect(await sendWebhook(page, received[0]?.reference ?? "", 400_000)).toBe(200);
+  expect(await sendWebhook(page, received[1]?.reference ?? "", expected.total)).toBe(200);
+}
+
+test("saldo a favor: no se aplica solo; el admin lo aplica y el residente ve la cuota rebajada, y registra una devolución", async ({ page }) => {
+  const project = await loginResident(page, { fees: [...FEES, FUTURE_FEE], ...SETTINGS });
+  const expected = expectedBalance();
+  await payWithCredit(page, expected);
+
+  // El residente: al día, con el saldo a favor pendiente de decidir; la próxima cuota, completa.
+  await page.goto("/portal/pagar");
+  await expect(page.getByTestId("credit")).toContainText("$400.000");
+  await expect(page.getByTestId("credit")).toContainText("La administración decidirá si lo aplica a tu próxima cuota o te lo devuelve.");
+  await expect(page.getByTestId("advance-amount")).toHaveText(formatCOP(300_000));
+
+  // La alerta lleva al lote para decidir.
+  await loginStaff(page, project, "admin");
+  await page.goto("/admin/alertas");
+  const alert = page.getByRole("list", { name: "Alertas de pagos" }).getByRole("listitem");
+  await expect(alert).toContainText("No se aplica solo");
+  await alert.getByRole("link", { name: "Decidir en el lote" }).click();
+  await expect(page).toHaveURL(/\/admin\/lotes\/[0-9a-f-]{36}$/);
+
+  const section = page.getByRole("region", { name: "Saldo del lote" });
+  await expect(section).toContainText(`Total a pagar hoy${formatCOP(0)}`);
+  await expect(section).toContainText(`Saldo a favor${formatCOP(400_000)}`);
+  await expect(section).toContainText("Pendiente de decidir");
+  await expect(page.getByTestId("pending-fee")).toHaveCount(0);
+  await expect(page.getByTestId("upcoming-fee")).toHaveCount(1);
+  await expect(page.getByTestId("upcoming-fee")).toContainText(formatCOP(300_000));
+
+  // Aplica 100.000: la vista previa muestra cuánto baja la cuota.
+  const credit = page.getByTestId("lot-credit");
+  await credit.getByRole("button", { name: "Aplicar a cuotas" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Valor a aplicar (pesos)").fill("100.000");
+  await dialog.getByRole("button", { name: "Ver cómo quedan las cuotas" }).click();
+  await expect(dialog.getByTestId("credit-application-preview")).toContainText(`${formatCOP(300_000)} → ${formatCOP(200_000)}`);
+  await dialog.getByRole("button", { name: "Confirmar aplicación" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(credit.getByTestId("credit-available")).toHaveText(formatCOP(300_000));
+  await expect(page.getByTestId("upcoming-fee")).toContainText(formatCOP(200_000));
+  await expect(credit.getByTestId("credit-movement")).toContainText(`Aplicado a cuotas: ${formatCOP(100_000)}`);
+
+  // Registra una devolución de 50.000: lo disponible baja.
+  await credit.getByRole("button", { name: "Registrar devolución" }).click();
+  await dialog.getByLabel("Valor devuelto (pesos)").fill("50.000");
+  await dialog.getByLabel("Medio").selectOption("bank_transfer");
+  await dialog.getByLabel("Referencia").fill("TRF-0001");
+  await dialog.getByRole("button", { name: "Registrar devolución" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(credit.getByTestId("credit-available")).toHaveText(formatCOP(250_000));
+  await expect(section).toContainText(`Saldo a favor${formatCOP(250_000)}`);
+  await expect(credit.getByTestId("credit-movement").nth(1)).toContainText("Ref. TRF-0001");
+
+  // El consejo solo ve.
+  const lotUrl = page.url();
+  await loginStaff(page, project, "consejo");
+  await page.goto(lotUrl);
+  await expect(page.getByTestId("credit-available")).toHaveText(formatCOP(250_000));
+  await expect(page.getByRole("button", { name: "Aplicar a cuotas" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Registrar devolución" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Anular" })).toHaveCount(0);
+
+  // El residente ve la próxima cuota rebajada y su saldo a favor restante.
+  await enterPortal(page, project);
+  await expect(page.getByTestId("home-credit")).toHaveText(`Saldo a favor: ${formatCOP(250_000)}`);
+  await page.goto("/portal/pagar");
+  await expect(page.getByTestId("advance-amount")).toHaveText(formatCOP(200_000));
+});
+
+test("con el mes al día, el panel y el portal muestran $0 a pagar hoy", async ({ page }) => {
+  const project = await loginResident(page, { fees: [...FEES, FUTURE_FEE], ...SETTINGS });
+  const expected = expectedBalance();
+  const received = await fakeCheckout(page, "APPROVED");
+  await page.goto("/portal/pagar");
+  await page.getByRole("button", { name: "Pagar con Wompi" }).click();
+  await expect(page.getByRole("heading", { name: "Pago aprobado" })).toBeVisible();
+  expect(await sendWebhook(page, received[0]?.reference ?? "", expected.total)).toBe(200);
+
+  await page.goto("/portal");
+  await expect(page.getByTestId("home-balance")).toHaveText(formatCOP(0));
+
+  await loginStaff(page, project, "admin");
+  await page.goto("/admin/lotes");
+  await page.getByRole("link", { name: "Saldos de la manzana 4, lote 12" }).click();
+  const section = page.getByRole("region", { name: "Saldo del lote" });
+  await expect(section).toContainText(`Total a pagar hoy${formatCOP(0)}`);
+  await expect(section).toContainText(`Capital pendiente${formatCOP(0)}`);
+  await expect(page.getByTestId("pending-fee")).toHaveCount(0);
+  // La cuota futura va aparte y no suma.
+  await expect(page.getByTestId("upcoming-fee")).toContainText(formatCOP(300_000));
+});
+
+test("con cuotas por pagar y saldo a favor, el portal avisa del saldo y el total no lo descuenta", async ({ page }) => {
+  await loginResident(page, { fees: FEES, ...SETTINGS });
+  const expected = expectedBalance();
+  const received = await fakeCheckout(page, "APPROVED");
+  // Abona 400.000 y paga el total: el segundo pago deja 400.000 a favor.
+  await page.goto("/portal/pagar");
+  await page.getByLabel(/Abonar otro valor/).check();
+  await page.getByLabel("Valor del abono").fill("400.000");
+  await page.getByRole("button", { name: "Pagar con Wompi" }).click();
+  await expect(page.getByRole("heading", { name: "Pago aprobado" })).toBeVisible();
+  await page.goto("/portal/pagar");
+  await page.getByRole("button", { name: "Pagar con Wompi" }).click();
+  await expect(page.getByRole("heading", { name: "Pago aprobado" })).toBeVisible();
+  const [partial, total] = [received[0]?.reference ?? "", received[1]?.reference ?? ""];
+  expect(await sendWebhook(page, partial, 400_000)).toBe(200);
+  expect(await sendWebhook(page, total, expected.total)).toBe(200);
+
+  // Wompi anula el abono: las cuotas vuelven a deber lo que cubría y el saldo a favor sigue sin decidir.
+  const partialTx = transactionIds.get(partial) ?? "";
+  await page.request.post(`${BACKEND_URL}/wompi/transactions`, {
+    data: { id: partialTx, reference: partial, amount_in_cents: 40_000_000, status: "VOIDED" },
+  });
+  const voided = webhookBody({ id: partialTx, status: "VOIDED", amountInCents: 40_000_000, reference: partial });
+  expect((await page.request.post("/api/webhooks/wompi", { data: voided, headers: { "content-type": "application/json" } })).status()).toBe(200);
+
+  await page.goto("/portal/pagar");
+  await expect(page.getByTestId("fee-card").first()).toBeVisible();
+  const notice = page.getByTestId("credit");
+  await expect(notice).toContainText("Tienes un saldo a favor de $400.000");
+  await expect(notice).toContainText("El total a pagar no lo descuenta");
+  await expect(notice).toContainText("La administración decidirá si lo aplica a tu próxima cuota o te lo devuelve.");
+  // Se debe todo lo que cubría el abono anulado, sin restar el saldo a favor.
+  await expect(page.getByTestId("balance-total")).toHaveText(formatCOP(400_000));
 });

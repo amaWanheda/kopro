@@ -7,6 +7,8 @@ import {
   fees,
   feeDayCorrections,
   ibcRates,
+  lotCreditApplications,
+  lotCreditMovements,
   lotCredits,
   paymentAlerts,
   paymentAllocations,
@@ -27,6 +29,7 @@ import { inTransaction } from "../transaction";
 import {
   BALANCE_UNAVAILABLE,
   balanceTotal,
+  type CreditBalance,
   type FeeBalance,
   type FeeLedger,
   type LotCredit,
@@ -61,11 +64,28 @@ const notReversed = notExists(
     and ${adjustments.paymentId} = ${payments.id} and ${adjustments.kind} = 'payment_reversal')`,
 );
 
+/** El movimiento de saldo a favor no tiene una anulación registrada. */
+export const movementNotCancelled = notExists(
+  sql`(select 1 from ${lotCreditMovements} as cancellation
+    where cancellation.project_id = ${lotCreditMovements.projectId}
+      and cancellation.cancelled_movement_id = ${lotCreditMovements.id})`,
+);
+
 /**
- * Cuotas de un lote con sus ajustes y la imputación REAL de los pagos
- * registrados (`payment_allocations`), nunca intentos. Siempre filtra por el proyecto.
- * Un pago revertido (anulado por la pasarela) no cuenta: el saldo queda como
- * si no se hubiera hecho, mora incluida.
+ * El saldo a favor sigue vigente: no viene de un pago que la pasarela anuló.
+ * Requiere `lot_credits` y un `left join` de `payments` por `lot_credits.payment_id`.
+ */
+export const creditNotReversed = or(isNull(lotCredits.paymentId), notReversed);
+
+const creditPayment = and(eq(payments.projectId, lotCredits.projectId), eq(payments.id, lotCredits.paymentId));
+
+/**
+ * Cuotas de un lote con sus ajustes, la imputación REAL de los pagos
+ * registrados (`payment_allocations`, nunca intentos) y las aplicaciones
+ * vigentes de saldo a favor, como pagos desde el día en que se aplicaron.
+ * Siempre filtra por el proyecto. Un pago revertido (anulado por la pasarela)
+ * no cuenta: el saldo queda como si no se hubiera hecho, mora incluida; tampoco
+ * las aplicaciones del saldo a favor que dejó.
  */
 export async function loadLotLedger(db: Db, scope: Scope): Promise<FeeLedger[]> {
   const adjusted = db
@@ -73,7 +93,7 @@ export async function loadLotLedger(db: Db, scope: Scope): Promise<FeeLedger[]> 
     .from(adjustments)
     .where(and(eq(adjustments.projectId, fees.projectId), eq(adjustments.feeId, fees.id)));
 
-  const [rows, allocations] = await Promise.all([
+  const [rows, allocations, applications] = await Promise.all([
     db
       .select({
         id: fees.id,
@@ -84,7 +104,6 @@ export async function loadLotLedger(db: Db, scope: Scope): Promise<FeeLedger[]> 
         assignedOn: fees.assignedOn,
         // `sum` de bigint llega como decimal (texto): entero exacto, sin pasar por float.
         adjustments: sql`(${adjusted})`.mapWith(toSafeInteger),
-        createdAt: fees.createdAt,
       })
       .from(fees)
       .where(and(eq(fees.projectId, scope.projectId), eq(fees.lotId, scope.lotId)))
@@ -104,53 +123,101 @@ export async function loadLotLedger(db: Db, scope: Scope): Promise<FeeLedger[]> 
       .where(
         and(eq(paymentAllocations.projectId, scope.projectId), eq(paymentAllocations.lotId, scope.lotId), notReversed),
       ),
+    db
+      .select({
+        feeId: lotCreditApplications.feeId,
+        interest: lotCreditApplications.interest,
+        capital: lotCreditApplications.capital,
+        appliedAt: lotCreditMovements.createdAt,
+        creditId: lotCreditMovements.lotCreditId,
+      })
+      .from(lotCreditApplications)
+      .innerJoin(
+        lotCreditMovements,
+        and(
+          eq(lotCreditMovements.projectId, lotCreditApplications.projectId),
+          eq(lotCreditMovements.id, lotCreditApplications.movementId),
+        ),
+      )
+      .innerJoin(
+        lotCredits,
+        and(eq(lotCredits.projectId, lotCreditMovements.projectId), eq(lotCredits.id, lotCreditMovements.lotCreditId)),
+      )
+      .leftJoin(payments, creditPayment)
+      .where(
+        and(
+          eq(lotCreditApplications.projectId, scope.projectId),
+          eq(lotCreditApplications.lotId, scope.lotId),
+          movementNotCancelled,
+          creditNotReversed,
+        ),
+      ),
   ]);
 
-  return rows.map(({ createdAt, ...fee }) => ({
+  return rows.map((fee) => ({
     ...fee,
-    createdDay: toBogotaDay(createdAt),
-    payments: allocations
-      .filter((a) => a.feeId === fee.id)
-      .map((a) => ({ date: toBogotaDay(a.paidAt), interest: a.interest, capital: a.capital })),
+    payments: [
+      ...allocations
+        .filter((a) => a.feeId === fee.id)
+        .map((a) => ({ date: toBogotaDay(a.paidAt), interest: a.interest, capital: a.capital })),
+      ...applications
+        .filter((a) => a.feeId === fee.id)
+        .map((a) => ({ date: toBogotaDay(a.appliedAt), interest: a.interest, capital: a.capital, creditId: a.creditId })),
+    ],
   }));
 }
 
 /**
- * Saldos a favor del lote, con el día en que quedaron disponibles: excedentes de
- * pagos no revertidos, y capital y mora pagados de más tras un ajuste (con la
- * cuota de origen y el desglose que devuelve).
+ * Saldos a favor vigentes del lote, con el día en que quedaron disponibles:
+ * excedentes de pagos no revertidos, y capital y mora pagados de más tras un
+ * ajuste (con la cuota de origen y el desglose que devuelve). Cada uno con sus
+ * devoluciones no anuladas; lo aplicado llega en `loadLotLedger`.
  */
 export async function loadLotCredits(db: Db, scope: Scope): Promise<LotCredit[]> {
-  const rows = await db
-    .select({
-      amount: lotCredits.amount,
-      creditedAt: lotCredits.creditedAt,
-      feeId: adjustments.feeId,
-      refundedCapital: lotCredits.refundedCapital,
-      refundedInterest: lotCredits.refundedInterest,
-    })
-    .from(lotCredits)
-    .leftJoin(payments, and(eq(payments.projectId, lotCredits.projectId), eq(payments.id, lotCredits.paymentId)))
-    .leftJoin(
-      adjustments,
-      and(eq(adjustments.projectId, lotCredits.projectId), eq(adjustments.id, lotCredits.adjustmentId)),
-    )
-    .where(
-      and(
-        eq(lotCredits.projectId, scope.projectId),
-        eq(lotCredits.lotId, scope.lotId),
-        // Los de pagos, solo si el pago no se revirtió.
-        or(isNull(lotCredits.paymentId), notReversed),
+  const [rows, refunds] = await Promise.all([
+    db
+      .select({
+        id: lotCredits.id,
+        amount: lotCredits.amount,
+        creditedAt: lotCredits.creditedAt,
+        feeId: adjustments.feeId,
+        refundedCapital: lotCredits.refundedCapital,
+        refundedInterest: lotCredits.refundedInterest,
+      })
+      .from(lotCredits)
+      .leftJoin(payments, creditPayment)
+      .leftJoin(
+        adjustments,
+        and(eq(adjustments.projectId, lotCredits.projectId), eq(adjustments.id, lotCredits.adjustmentId)),
+      )
+      .where(and(eq(lotCredits.projectId, scope.projectId), eq(lotCredits.lotId, scope.lotId), creditNotReversed))
+      .orderBy(asc(lotCredits.creditedAt), asc(lotCredits.id)),
+    db
+      .select({ creditId: lotCreditMovements.lotCreditId, amount: lotCreditMovements.amount, createdAt: lotCreditMovements.createdAt })
+      .from(lotCreditMovements)
+      .where(
+        and(
+          eq(lotCreditMovements.projectId, scope.projectId),
+          eq(lotCreditMovements.lotId, scope.lotId),
+          eq(lotCreditMovements.kind, "refund"),
+          movementNotCancelled,
+        ),
       ),
-    )
-    .orderBy(asc(lotCredits.creditedAt), asc(lotCredits.id));
-  return rows.map((r) => ({
-    date: toBogotaDay(r.creditedAt),
-    amount: r.amount,
-    ...(r.feeId && r.refundedCapital !== null && r.refundedInterest !== null
-      ? { refund: { feeId: r.feeId, capital: r.refundedCapital, interest: r.refundedInterest } }
-      : {}),
-  }));
+  ]);
+  return rows.map((r) => {
+    const paidOut = refunds
+      .filter((m) => m.creditId === r.id)
+      .map((m) => ({ date: toBogotaDay(m.createdAt), amount: m.amount }));
+    return {
+      id: r.id,
+      date: toBogotaDay(r.creditedAt),
+      amount: r.amount,
+      ...(r.feeId && r.refundedCapital !== null && r.refundedInterest !== null
+        ? { refund: { feeId: r.feeId, capital: r.refundedCapital, interest: r.refundedInterest } }
+        : {}),
+      ...(paidOut.length > 0 ? { paidOut } : {}),
+    };
+  });
 }
 
 /**
@@ -224,8 +291,10 @@ export type LotBalance = {
   capital: number;
   interest: number;
   total: number;
-  /** Saldo a favor que queda después de aplicarlo a las cuotas. */
+  /** Saldo a favor disponible: el que la administración aún no aplica ni devuelve. */
   credit: number;
+  /** Cada saldo a favor vigente con lo aplicado, lo devuelto y lo disponible. */
+  credits: CreditBalance[];
   minPartialPayment: number | null;
   /** Días antes del vencimiento en que el residente ve la cuota (parámetro del proyecto). */
   visibilityDays: number;
@@ -249,6 +318,7 @@ export async function computeLotBalance(db: Db, scope: Scope, asOf: string): Pro
       fees: statement.fees,
       ...balanceTotal(statement.fees),
       credit: statement.credit,
+      credits: statement.credits,
       minPartialPayment,
       visibilityDays,
     };
@@ -296,7 +366,8 @@ export async function alertMissingParameter(db: Db, scope: Scope, reason: string
 /**
  * Lo que ve y paga el residente: solo las cuotas visibles a `asOf` (ver
  * `fee-visibility.ts`) y, si no debe nada visible, la siguiente cuota que puede
- * adelantar. El saldo a favor y el abono mínimo son los del lote.
+ * adelantar. El saldo a favor (sin decidir: no rebaja nada) y el abono mínimo
+ * son los del lote. Es la única definición de lo que se paga hoy: el panel la usa igual.
  */
 export type ResidentBalance = ResidentView & Pick<LotBalance, "asOf" | "credit" | "minPartialPayment">;
 

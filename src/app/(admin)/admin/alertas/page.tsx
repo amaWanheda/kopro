@@ -1,7 +1,9 @@
 import { BellRing } from "lucide-react";
+import Link from "next/link";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { hasRole, WRITE_ROLES } from "@/config/roles";
 import { getDb } from "@/db/client";
@@ -33,8 +35,8 @@ function detail(alert: PaymentAlertRow): string {
   switch (alert.kind) {
     case "credit":
       return alert.adjustmentReason !== null
-        ? `Saldo a favor por ajuste de ${formatCOP(alert.amount ?? 0)}: el capital o la mora ya pagados quedaron por encima de lo recalculado. Motivo del ajuste: ${alert.adjustmentReason}. Se aplicará solo a la próxima cuota.`
-        : `Excedente de ${formatCOP(alert.amount ?? 0)}. Se aplicará solo a la próxima cuota.`;
+        ? `Saldo a favor por ajuste de ${formatCOP(alert.amount ?? 0)}: el capital o la mora ya pagados quedaron por encima de lo recalculado. Motivo del ajuste: ${alert.adjustmentReason}. No se aplica solo: decide en el lote si lo aplicas a sus cuotas o lo devuelves.`
+        : `Excedente de ${formatCOP(alert.amount ?? 0)}. No se aplica solo: decide en el lote si lo aplicas a sus cuotas o lo devuelves.`;
     case "mismatch":
       return `Wompi informó ${amount}; se esperaba ${formatCOP(alert.expectedAmount ?? 0)}. No se aplicó nada.`;
     case "intent_closed":
@@ -46,7 +48,7 @@ function detail(alert: PaymentAlertRow): string {
         ? `Pago de ${amount} aprobado y ya aplicado al reprocesarlo.`
         : `Pago de ${amount} aprobado en Wompi que aún no se aplica al saldo. Motivo: ${alert.reason ?? "falta información de mora"} Complétalo y pulsa «Reprocesar».`;
     case "reversal":
-      return `Wompi anuló un pago de ${amount} que ya estaba aplicado. Se revirtió con un ajuste: el lote vuelve a deber lo que cubría.`;
+      return `Wompi anuló un pago de ${amount} que ya estaba aplicado. Se revirtió con un ajuste: el lote vuelve a deber lo que cubría.${alert.reason ? ` ${alert.reason}` : ""}`;
     case "missing_parameter":
       return `Un residente no pudo ver su saldo ni pagar. Motivo: ${alert.reason ?? "falta información de mora"} Regístralo en Mora.`;
   }
@@ -84,6 +86,11 @@ export default async function PaymentAlertsPage() {
                     </div>
                     <p className="font-medium">{alert.lotLabel}</p>
                     <p className="text-sm text-muted-foreground">{detail(alert)}</p>
+                    {alert.kind === "credit" ? (
+                      <Button asChild size="sm" variant="outline" className="mt-1">
+                        <Link href={`/admin/lotes/${alert.lotId}`}>Decidir en el lote</Link>
+                      </Button>
+                    ) : null}
                     <p className="text-xs text-muted-foreground">
                       {formatDateTime(alert.createdAt)}
                       {alert.transactionId

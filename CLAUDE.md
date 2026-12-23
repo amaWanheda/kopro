@@ -96,7 +96,7 @@ POR DEFINIR (no elijas sin preguntar): tareas en segundo plano (Trigger.dev o In
 - Las cuotas se cargan como parámetro, nunca fijas en el código.
 - Toda acción sobre dinero o datos personales se registra en `audit_log` (actor, acción, entidad, antes/después, fecha).
 - Todo cálculo de dinero lleva pruebas unitarias, incluidos los casos límite.
-- Si un pago supera el saldo, el excedente queda como saldo a favor del lote y se aplica automáticamente a la próxima cuota. Cada saldo a favor se registra en audit_log y genera una alerta para la administración.
+- Si un pago supera el saldo o un ajuste deja algo pagado de más, queda como saldo a favor del lote. No se aplica solo: la administración decide si lo aplica a las cuotas o lo devuelve. Cada saldo a favor y cada decisión se registran en audit_log, y cada saldo nuevo genera una alerta.
 
 ## Mora (cuotas de administración del condominio)
 

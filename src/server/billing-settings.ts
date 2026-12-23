@@ -4,7 +4,7 @@ import { and, asc, desc, eq, isNull, max } from "drizzle-orm";
 import Decimal from "decimal.js";
 
 import { WRITE_ROLES } from "@/config/roles";
-import { feeDayCorrections, ibcRates, projects, rateCorrections, rateUsages } from "@/db/schema";
+import { feeDayCorrections, ibcRates, lotCreditRateUsages, projects, rateCorrections, rateUsages } from "@/db/schema";
 import { formatPeriodDay, todayInBogota } from "@/lib/dates";
 import {
   capExceededMessage,
@@ -54,20 +54,36 @@ export type FeeDayCorrectionRow = { effectiveFrom: string; dueDay: number; grace
 
 export type CorrectionRow = { effectiveFrom: string; ratePct: string; reason: string };
 
-/** Último día liquidado por un pago aplicado con ese parámetro, o null si nadie lo ha usado. */
+const latest = (a: string | null | undefined, b: string | null | undefined) =>
+  a && b ? (a > b ? a : b) : (a ?? b ?? null);
+
+/**
+ * Último día liquidado con ese parámetro por un pago aplicado o por una
+ * aplicación de saldo a favor, o null si nadie lo ha usado.
+ */
 async function usedUntil(
   db: Db,
   where: { kind: "ibc"; month: string } | { kind: "late_rate" | "fee_days"; projectId: string },
 ) {
-  const [row] = await db
-    .select({ until: max(rateUsages.usedUntil) })
-    .from(rateUsages)
-    .where(
-      where.kind === "ibc"
-        ? and(eq(rateUsages.kind, "ibc"), eq(rateUsages.month, where.month))
-        : and(eq(rateUsages.kind, where.kind), eq(rateUsages.projectId, where.projectId)),
-    );
-  return row?.until ?? null;
+  const [[payment], [credit]] = await Promise.all([
+    db
+      .select({ until: max(rateUsages.usedUntil) })
+      .from(rateUsages)
+      .where(
+        where.kind === "ibc"
+          ? and(eq(rateUsages.kind, "ibc"), eq(rateUsages.month, where.month))
+          : and(eq(rateUsages.kind, where.kind), eq(rateUsages.projectId, where.projectId)),
+      ),
+    db
+      .select({ until: max(lotCreditRateUsages.usedUntil) })
+      .from(lotCreditRateUsages)
+      .where(
+        where.kind === "ibc"
+          ? and(eq(lotCreditRateUsages.kind, "ibc"), eq(lotCreditRateUsages.month, where.month))
+          : and(eq(lotCreditRateUsages.kind, where.kind), eq(lotCreditRateUsages.projectId, where.projectId)),
+      ),
+  ]);
+  return latest(payment?.until, credit?.until);
 }
 
 async function listFeeDayCorrections(db: Db, projectId: string): Promise<FeeDayCorrectionRow[]> {
@@ -271,17 +287,23 @@ function nextMonth(day: string): string {
  * más los meses anteriores ya registrados. Lo ve todo el panel.
  */
 export async function listIbcMonths(db: Db, today: string = todayInBogota(), recent = 12): Promise<IbcMonth[]> {
-  const [rows, usages, corrections] = await Promise.all([
+  const [rows, usages, creditUsages, corrections] = await Promise.all([
     db.select({ month: ibcRates.month, ratePct: ibcRates.ratePct }).from(ibcRates).orderBy(desc(ibcRates.month)),
     db
       .select({ month: rateUsages.month, until: max(rateUsages.usedUntil) })
       .from(rateUsages)
       .where(eq(rateUsages.kind, "ibc"))
       .groupBy(rateUsages.month),
+    db
+      .select({ month: lotCreditRateUsages.month, until: max(lotCreditRateUsages.usedUntil) })
+      .from(lotCreditRateUsages)
+      .where(eq(lotCreditRateUsages.kind, "ibc"))
+      .groupBy(lotCreditRateUsages.month),
     listCorrections(db, { kind: "ibc" }),
   ]);
   const known = new Map(rows.map((r) => [r.month, r.ratePct]));
-  const used = new Map(usages.map((u) => [u.month, u.until]));
+  const used = new Map<string, string | null>(usages.map((u) => [u.month, u.until]));
+  for (const u of creditUsages) used.set(u.month, latest(used.get(u.month), u.until));
   const months = new Set<string>();
   let cursor = nextMonth(today);
   for (let i = 0; i <= recent; i++) {

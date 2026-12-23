@@ -52,7 +52,7 @@ export default async function PortalPayPage() {
               <p className="text-sm text-muted-foreground">No tienes cuotas pendientes por pagar.</p>
               {balance.credit > 0 ? (
                 <p className="rounded-xl bg-mint px-4 py-2 text-sm text-mint-ink" data-testid="credit">
-                  Tienes un saldo a favor de <strong>{formatCOP(balance.credit)}</strong>. Se aplicará solo a tu próxima cuota.
+                  Tienes un saldo a favor de <strong>{formatCOP(balance.credit)}</strong>. La administración decidirá si lo aplica a tu próxima cuota o te lo devuelve.
                 </p>
               ) : null}
             </CardContent>
@@ -61,6 +61,12 @@ export default async function PortalPayPage() {
         </>
       ) : (
         <>
+          {balance.credit > 0 ? (
+            <p className="mb-4 rounded-xl bg-mint px-4 py-3 text-sm text-mint-ink" data-testid="credit">
+              Tienes un saldo a favor de <strong>{formatCOP(balance.credit)}</strong>. El total a pagar no lo descuenta.
+              La administración decidirá si lo aplica a tu próxima cuota o te lo devuelve.
+            </p>
+          ) : null}
           <BalanceList balance={balance} />
           <PayForm
             total={balance.total}

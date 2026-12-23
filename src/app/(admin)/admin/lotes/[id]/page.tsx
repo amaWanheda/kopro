@@ -10,12 +10,17 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatCard } from "@/components/ui/stat-card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { LOT_STATUS_LABELS } from "@/config/lots";
+import { hasRole, WRITE_ROLES } from "@/config/roles";
 import { getDb } from "@/db/client";
 import { formatDateTime, formatDay } from "@/lib/dates";
 import { feeLabel } from "@/lib/fee-label";
 import { formatCOP } from "@/lib/money";
 import { requireProjectSession } from "@/server/auth/staff-session";
 import { getLotAccount } from "@/server/lot-account";
+import type { CreditMovement, LotCreditDetail } from "@/server/lot-credits";
+import type { FeeBalance } from "@/server/payments/balance";
+
+import { ApplyCreditDialog, CancelMovementDialog, RefundCreditDialog } from "./credit-forms";
 
 // La sesión se lee en cada petición (cookies): no hay shell estático útil.
 export const instant = false;
@@ -24,11 +29,15 @@ export const metadata = { title: "Saldos del lote" };
 
 const signed = (amount: number) => (amount > 0 ? `+${formatCOP(amount)}` : formatCOP(amount));
 
+const REFUND_METHOD_LABELS = { bank_transfer: "Transferencia bancaria", other: "Otro" } as const;
+
 export default async function LotAccountPage({ params }: PageProps<"/admin/lotes/[id]">) {
   const session = await requireProjectSession();
   const account = await getLotAccount(getDb(), session, (await params).id);
   if (!account) notFound();
-  const { lot, balance, payments, adjustments } = account;
+  const { lot, balance, payments, adjustments, credits } = account;
+  const canWrite = hasRole(session.role, WRITE_ROLES);
+  const creditAvailable = credits.reduce((total, c) => total + c.available, 0);
 
   return (
     <>
@@ -47,13 +56,19 @@ export default async function LotAccountPage({ params }: PageProps<"/admin/lotes
       {balance.ok ? (
         <>
           <section aria-label="Saldo del lote" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <StatCard label="Capital pendiente" value={formatCOP(balance.data.capital)} icon={Receipt} tone="sky" />
-            <StatCard label="Mora" value={formatCOP(balance.data.interest)} icon={AlertTriangle} tone="rose" />
-            <StatCard label="Total a pagar hoy" value={formatCOP(balance.data.total)} icon={Wallet} tone="lavender" />
+            <StatCard label="Capital pendiente" value={formatCOP(balance.data.due.capital)} icon={Receipt} tone="sky" />
+            <StatCard label="Mora" value={formatCOP(balance.data.due.interest)} icon={AlertTriangle} tone="rose" />
+            <StatCard
+              label="Total a pagar hoy"
+              value={formatCOP(balance.data.due.total)}
+              hint="Lo mismo que ve el residente"
+              icon={Wallet}
+              tone="lavender"
+            />
             <StatCard
               label="Saldo a favor"
-              value={formatCOP(balance.data.credit)}
-              hint="Se aplica solo a la próxima cuota"
+              value={formatCOP(creditAvailable)}
+              {...(creditAvailable > 0 ? { hint: "Pendiente de decidir" } : {})}
               icon={PiggyBank}
               tone="mint"
             />
@@ -61,46 +76,28 @@ export default async function LotAccountPage({ params }: PageProps<"/admin/lotes
 
           <Card className="mt-6">
             <CardHeader>
-              <CardTitle>Cuotas pendientes</CardTitle>
+              <CardTitle>Por pagar hoy</CardTitle>
             </CardHeader>
             <CardContent>
-              {balance.data.fees.length === 0 ? (
-                <p className="text-sm text-muted-foreground">El lote está al día.</p>
+              {balance.data.due.fees.length === 0 ? (
+                <p className="text-sm text-muted-foreground">El lote no debe nada hoy.</p>
               ) : (
-                <Table aria-label="Cuotas pendientes">
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Concepto</TableHead>
-                      <TableHead>Vence</TableHead>
-                      <TableHead>Sin mora hasta</TableHead>
-                      <TableHead className="text-right">Capital</TableHead>
-                      <TableHead className="text-right">Mora</TableHead>
-                      <TableHead className="text-right">Total</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {balance.data.fees.map((fee) => (
-                      <TableRow key={fee.feeId} data-testid="pending-fee">
-                        <TableCell>
-                          <Link href={`/admin/cuotas/${fee.feeId}`} className="font-medium underline-offset-4 hover:underline">
-                            {feeLabel(fee)}
-                          </Link>
-                          {fee.reason ? <p className="text-xs text-muted-foreground">Motivo: {fee.reason}</p> : null}
-                        </TableCell>
-                        <TableCell>{formatDay(fee.dueDate)}</TableCell>
-                        <TableCell>{formatDay(fee.graceUntil)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{formatCOP(fee.capital)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{formatCOP(fee.interest)}</TableCell>
-                        <TableCell className="text-right font-semibold tabular-nums">
-                          {formatCOP(fee.capital + fee.interest)}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                <FeeTable label="Por pagar hoy" fees={balance.data.due.fees} testId="pending-fee" />
               )}
             </CardContent>
           </Card>
+
+          {balance.data.upcoming.length > 0 ? (
+            <Card className="mt-6">
+              <CardHeader>
+                <CardTitle>Próximas cuotas</CardTitle>
+                <p className="text-sm text-muted-foreground">Ya generadas, aún no se cobran: no suman al total de hoy.</p>
+              </CardHeader>
+              <CardContent>
+                <FeeTable label="Próximas cuotas" fees={balance.data.upcoming} testId="upcoming-fee" />
+              </CardContent>
+            </Card>
+          ) : null}
         </>
       ) : (
         <div
@@ -117,6 +114,31 @@ export default async function LotAccountPage({ params }: PageProps<"/admin/lotes
           </Button>
         </div>
       )}
+
+      {credits.length > 0 ? (
+        <Card className="mt-6">
+          <CardHeader>
+            <CardTitle>Saldos a favor</CardTitle>
+            <p className="text-sm text-muted-foreground">
+              No se aplican solos: la administración decide si los aplica a las cuotas o los devuelve.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <ul className="divide-y" aria-label="Saldos a favor">
+              {credits.map((credit) => (
+                <CreditItem
+                  key={credit.id}
+                  credit={credit}
+                  canWrite={canWrite}
+                  projectId={session.projectId}
+                  lotId={lot.id}
+                  today={account.asOf}
+                />
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      ) : null}
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <Card className="self-start">
@@ -209,5 +231,164 @@ export default async function LotAccountPage({ params }: PageProps<"/admin/lotes
         </Card>
       </div>
     </>
+  );
+}
+
+function FeeTable({ label, fees, testId }: { label: string; fees: readonly FeeBalance[]; testId: string }) {
+  return (
+    <Table aria-label={label}>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Concepto</TableHead>
+          <TableHead>Vence</TableHead>
+          <TableHead>Sin mora hasta</TableHead>
+          <TableHead className="text-right">Capital</TableHead>
+          <TableHead className="text-right">Mora</TableHead>
+          <TableHead className="text-right">Total</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {fees.map((fee) => (
+          <TableRow key={fee.feeId} data-testid={testId}>
+            <TableCell>
+              <Link href={`/admin/cuotas/${fee.feeId}`} className="font-medium underline-offset-4 hover:underline">
+                {feeLabel(fee)}
+              </Link>
+              {fee.reason ? <p className="text-xs text-muted-foreground">Motivo: {fee.reason}</p> : null}
+              {fee.creditApplied > 0 ? (
+                <p className="text-xs text-mint-ink">Saldo a favor aplicado: {formatCOP(fee.creditApplied)}</p>
+              ) : null}
+            </TableCell>
+            <TableCell>{formatDay(fee.dueDate)}</TableCell>
+            <TableCell>{formatDay(fee.graceUntil)}</TableCell>
+            <TableCell className="text-right tabular-nums">{formatCOP(fee.capital)}</TableCell>
+            <TableCell className="text-right tabular-nums">{formatCOP(fee.interest)}</TableCell>
+            <TableCell className="text-right font-semibold tabular-nums">{formatCOP(fee.capital + fee.interest)}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+function originLabel(credit: LotCreditDetail) {
+  const { origin } = credit;
+  if (origin.kind === "payment") {
+    return (
+      <>
+        Excedente del pago{" "}
+        <Link href={`/admin/pagos/${origin.paymentId}`} className="underline-offset-4 hover:underline">
+          {origin.reference ?? "sin referencia"}
+        </Link>
+      </>
+    );
+  }
+  return (
+    <>
+      Ajuste a{" "}
+      {origin.fee ? (
+        <Link href={`/admin/cuotas/${origin.fee.id}`} className="underline-offset-4 hover:underline">
+          {feeLabel(origin.fee)}
+        </Link>
+      ) : (
+        "una cuota"
+      )}
+      {origin.reason ? `: ${origin.reason}` : null}
+    </>
+  );
+}
+
+function movementTitle(m: CreditMovement): string {
+  switch (m.kind) {
+    case "application":
+      return `Aplicado a cuotas: ${formatCOP(m.amount)}`;
+    case "refund":
+      return `Devuelto: ${formatCOP(m.amount)}`;
+    case "cancellation":
+      return `Anulación: ${formatCOP(m.amount)} vuelve a estar disponible`;
+  }
+}
+
+function CreditItem({
+  credit,
+  canWrite,
+  projectId,
+  lotId,
+  today,
+}: {
+  credit: LotCreditDetail;
+  canWrite: boolean;
+  projectId: string;
+  lotId: string;
+  today: string;
+}) {
+  const decidable = canWrite && !credit.reversed;
+  return (
+    <li className="py-4 first:pt-0 last:pb-0" data-testid="lot-credit">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 text-sm">
+          <p className="font-medium">{originLabel(credit)}</p>
+          <p className="text-xs text-muted-foreground">
+            {formatDateTime(credit.creditedAt)} · Valor {formatCOP(credit.amount)}
+          </p>
+          {credit.reversed ? (
+            <p className="mt-1 text-xs text-destructive">Wompi anuló el pago que lo originó: ya no cuenta.</p>
+          ) : null}
+        </div>
+        <div className="shrink-0 text-left sm:text-right">
+          <p className="text-xs text-muted-foreground">Disponible</p>
+          <p className="text-lg font-semibold tabular-nums" data-testid="credit-available">
+            {formatCOP(credit.available)}
+          </p>
+          {credit.available > 0 ? <Badge variant="butter">Pendiente de decidir</Badge> : null}
+        </div>
+      </div>
+      {decidable && credit.available > 0 ? (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <ApplyCreditDialog projectId={projectId} lotId={lotId} creditId={credit.id} available={credit.available} />
+          <RefundCreditDialog projectId={projectId} lotId={lotId} creditId={credit.id} available={credit.available} today={today} />
+        </div>
+      ) : null}
+      {credit.movements.length > 0 ? (
+        <ol className="mt-3 space-y-2 border-l pl-4 text-sm" aria-label="Historial del saldo a favor">
+          {credit.movements.map((m) => (
+            <li key={m.id} data-testid="credit-movement" className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
+              <div className="min-w-0">
+                <p className={m.cancelledBy ? "font-medium line-through" : "font-medium"}>{movementTitle(m)}</p>
+                {m.kind === "application" ? (
+                  <ul className="text-xs text-muted-foreground">
+                    {m.applications.map((a) => (
+                      <li key={a.feeId}>
+                        {feeLabel(a)}: mora {formatCOP(a.interest)} · capital {formatCOP(a.capital)}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {m.kind === "refund" && m.refundedOn && m.refundMethod ? (
+                  <p className="text-xs text-muted-foreground">
+                    {formatDay(m.refundedOn)} · {REFUND_METHOD_LABELS[m.refundMethod]} · Ref. {m.refundReference}
+                  </p>
+                ) : null}
+                {m.note ? <p className="text-xs break-words text-muted-foreground">{m.kind === "cancellation" ? "Motivo" : "Nota"}: {m.note}</p> : null}
+                <p className="text-xs text-muted-foreground">
+                  {formatDateTime(m.createdAt)} · {m.createdBy}
+                </p>
+                {m.cancelledBy ? (
+                  <p className="text-xs text-muted-foreground">Anulado el {formatDateTime(m.cancelledBy.createdAt)}</p>
+                ) : null}
+              </div>
+              {decidable && m.kind !== "cancellation" && !m.cancelledBy ? (
+                <CancelMovementDialog
+                  projectId={projectId}
+                  lotId={lotId}
+                  movementId={m.id}
+                  description={`${movementTitle(m)}.`}
+                />
+              ) : null}
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </li>
   );
 }

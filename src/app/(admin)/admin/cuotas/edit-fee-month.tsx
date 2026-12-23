@@ -129,7 +129,7 @@ export function EditFeeMonth({ projectId, group }: { projectId: string; group: F
                 {plural(step.preview.paidLots, "lote ya pagó", "lotes ya pagaron")} esta cuota.{" "}
                 {step.preview.newAmount > step.preview.previousAmount
                   ? "El ajuste les deja saldo pendiente por la diferencia."
-                  : "El ajuste les deja saldo a favor, que se aplica a sus próximas cuotas."}
+                  : "El ajuste les deja saldo a favor: no se aplica solo; decide en cada lote si lo aplicas a sus cuotas o lo devuelves."}
               </p>
             ) : null}
             {errorMessage}
