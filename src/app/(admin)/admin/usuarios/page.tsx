@@ -2,6 +2,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { SUPERADMIN_ONLY } from "@/config/roles";
 import { getDb } from "@/db/client";
 import { requireProjectSession } from "@/server/auth/staff-session";
+import { listAllProjects } from "@/server/projects";
 import { listStaff } from "@/server/staff";
 
 import { InviteStaffForm } from "./staff-forms";
@@ -15,16 +16,25 @@ export const metadata = { title: "Usuarios" };
 /** Solo el superadmin gestiona usuarios; cada acción lo vuelve a comprobar en el servidor. */
 export default async function StaffPage() {
   const session = await requireProjectSession(SUPERADMIN_ONLY);
-  const users = await listStaff(getDb(), session);
+  const db = getDb();
+  const [users, projects] = await Promise.all([listStaff(db, session), listAllProjects(db, session)]);
+  const activeProjects = projects
+    .filter((p) => p.status === "active")
+    .map((p) => ({ id: p.id, name: p.name, active: true }));
 
   return (
     <>
       <PageHeader
         title="Usuarios"
-        description={`Quiénes entran al panel de ${session.projectName}. Los superadmin ven todos los proyectos.`}
-        actions={<InviteStaffForm projectId={session.projectId} />}
+        description="Quiénes entran al panel y a qué proyectos. Los superadmin entran a todos."
+        actions={<InviteStaffForm projectId={session.projectId} activeProjects={activeProjects} />}
       />
-      <StaffTable users={users} projectId={session.projectId} currentUserId={session.authUserId} />
+      <StaffTable
+        users={users}
+        projectId={session.projectId}
+        currentUserId={session.authUserId}
+        activeProjects={activeProjects}
+      />
     </>
   );
 }

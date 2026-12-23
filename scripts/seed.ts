@@ -16,6 +16,7 @@ import {
   projects,
   residents,
   staffMembers,
+  staffProjectAccess,
   users,
 } from "@/db/schema";
 import { todayInBogota } from "@/lib/dates";
@@ -41,6 +42,12 @@ import { confirmPreview } from "./lib/preview";
  */
 
 const PROJECT_ID = "5eed0000-0000-4000-8000-000000000001";
+/** Segundo proyecto, sin lotes: para probar a quien entra a varios proyectos. */
+const SECOND_PROJECT_ID = "5eed0000-0000-4000-8000-000000000002";
+const SECOND_PROJECT_NAME = "Altos del Bosque (demo)";
+/** Contador de prueba con acceso a los dos proyectos (solo en local). */
+const SEED_ACCOUNTANT = "5eed0000-0000-4000-8000-0000000000ac";
+const SEED_ACCOUNTANT_EMAIL = "contador@kopro.local";
 /** Superadmin de prueba: autor de los registros sembrados y usuario para entrar al panel. */
 const SEED_ACTOR = "5eed0000-0000-4000-8000-0000000000ad";
 const SEED_ADMIN_EMAIL = "superadmin@kopro.local";
@@ -143,10 +150,18 @@ async function main(): Promise<void> {
     lateInterestRatePct: LATE_RATE_PCT,
     minPartialPayment: 50_000,
   });
+  await db.insert(projects).values({
+    id: SECOND_PROJECT_ID,
+    name: SECOND_PROJECT_NAME,
+    nit: "900999002",
+    status: "active",
+    lateInterestRatePct: LATE_RATE_PCT,
+  });
 
   // Local: superadmin de prueba con una contraseña nueva en cada siembra (se muestra al final).
   // Preview: solo un usuario autor, sin contraseña ni rol (el superadmin se crea con admin:create:preview).
   let adminPassword: string | null = null;
+  let accountantPassword: string | null = null;
   if (mode === "local") {
     adminPassword = `${randomBytes(9).toString("base64url")}7a`;
     await db.insert(users).values({ id: SEED_ACTOR, name: "Superadmin de prueba", email: SEED_ADMIN_EMAIL, emailVerified: true });
@@ -159,6 +174,23 @@ async function main(): Promise<void> {
     await db
       .insert(staffMembers)
       .values({ userId: SEED_ACTOR, role: "superadmin", status: "active", activeProjectId: PROJECT_ID });
+
+    // Contador con los dos proyectos: al entrar elige uno y cambia con el selector.
+    accountantPassword = `${randomBytes(9).toString("base64url")}7a`;
+    await db
+      .insert(users)
+      .values({ id: SEED_ACCOUNTANT, name: "Contador de prueba", email: SEED_ACCOUNTANT_EMAIL, emailVerified: true });
+    await db.insert(accounts).values({
+      accountId: SEED_ACCOUNTANT,
+      providerId: "credential",
+      userId: SEED_ACCOUNTANT,
+      password: await hashPassword(accountantPassword),
+    });
+    await db.insert(staffMembers).values({ userId: SEED_ACCOUNTANT, role: "contador", status: "active" });
+    await db.insert(staffProjectAccess).values([
+      { userId: SEED_ACCOUNTANT, projectId: PROJECT_ID },
+      { userId: SEED_ACCOUNTANT, projectId: SECOND_PROJECT_ID },
+    ]);
   } else {
     await db.insert(users).values({ id: SEED_ACTOR, name: "Siembra de prueba (sin acceso)", email: SEED_SYSTEM_EMAIL, emailVerified: false });
   }
@@ -259,6 +291,7 @@ async function main(): Promise<void> {
   const lotsSummary =
     mode === "local"
       ? `Panel (/admin/ingresar): ${SEED_ADMIN_EMAIL}  contraseña ${adminPassword ?? ""}
+Contador con los dos proyectos: ${SEED_ACCOUNTANT_EMAIL}  contraseña ${accountantPassword ?? ""}
 
 Ingreso de residentes (cédulas ficticias):
 ${sold.map((l) => `  Manzana ${l.block} · Lote ${l.lot}: ${l.resident.cedula}  ${l.resident.name}`).join("\n")}`
@@ -266,6 +299,7 @@ ${sold.map((l) => `  Manzana ${l.block} · Lote ${l.lot}: ${l.resident.cedula}  
 Residentes ficticios en los lotes ${sold.map((l) => `${l.block}-${l.lot}`).join(", ")} (cédulas en scripts/seed.ts).`;
   console.log(`Base ${mode === "local" ? "local" : "de pruebas (preview)"} sembrada (${today}).
 Proyecto: Monteluz (demo)  id ${PROJECT_ID}
+Proyecto: ${SECOND_PROJECT_NAME}  id ${SECOND_PROJECT_ID} (sin lotes)
 Cuotas ordinarias de ${cop.format(ORDINARY_FEE)}: ${periods.join(", ")} (mes actual ${current}).
 IBC ${IBC_PCT} % en esos meses; mora del proyecto ${LATE_RATE_PCT} % EA.
 Pago de Laura (1-1): ${cop.format(intent.amount)}, resultado ${outcome}.

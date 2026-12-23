@@ -4,7 +4,7 @@ import { hashPassword } from "better-auth/crypto";
 import { z } from "zod";
 
 import { STAFF_ROLES } from "@/config/roles";
-import { staffMembers, users } from "@/db/schema";
+import { staffMembers, staffProjectAccess, users } from "@/db/schema";
 import { staffEmailSchema } from "@/lib/validation/login";
 import { passwordDiffersFromEmail, passwordSchema } from "@/lib/validation/password";
 import { recordAudit, recordSystemAudit } from "@/server/audit";
@@ -19,12 +19,14 @@ export const createStaffSchema = z
     email: staffEmailSchema,
     name: z.string("Falta el nombre.").trim().min(1, "Falta el nombre.").max(80),
     role: z.enum(STAFF_ROLES, `El rol debe ser uno de: ${STAFF_ROLES.join(", ")}.`),
-    projectId: z.uuid("El proyecto debe ser un id (uuid).").nullable(),
+    projectIds: z
+      .array(z.uuid("Cada proyecto debe ser un id (uuid)."))
+      .transform((ids) => [...new Set(ids)]),
     password: passwordSchema,
   })
-  .refine((v) => (v.role === "superadmin") === (v.projectId === null), {
-    message: "El superadmin va sin proyecto; los demás roles lo necesitan.",
-    path: ["projectId"],
+  .refine((v) => (v.role === "superadmin") === (v.projectIds.length === 0), {
+    message: "El superadmin va sin proyecto; los demás roles necesitan al menos uno.",
+    path: ["projectIds"],
   })
   .refine((v) => passwordDiffersFromEmail(v.password, v.email), {
     message: "La contraseña no puede ser el correo.",
@@ -42,8 +44,10 @@ export async function createStaffUser(
   input: z.infer<typeof createStaffSchema>,
   actorUserId: string | null = null,
 ): Promise<string> {
-  if (input.projectId !== null && !(await findActiveProject(deps.db, input.projectId))) {
-    throw new UserError("El proyecto no existe o está inactivo.");
+  for (const projectId of input.projectIds) {
+    if (!(await findActiveProject(deps.db, projectId))) {
+      throw new UserError("Uno de los proyectos no existe o está inactivo.");
+    }
   }
   const now = deps.now ?? new Date();
   const userId = crypto.randomUUID();
@@ -54,16 +58,33 @@ export async function createStaffUser(
         .insert(users)
         .values({ id: userId, name: input.name, email: input.email, emailVerified: true, createdAt: now, updatedAt: now });
       await upsertPasswordHash(tx, userId, hash, now);
-      await tx.insert(staffMembers).values({ userId, role: input.role, projectId: input.projectId, status: "active", createdAt: now });
-      const entry = {
-        projectId: input.projectId,
-        action: "staff.created",
-        entityType: "staff",
-        entityId: userId,
-        after: { role: input.role },
-      } as const;
-      if (actorUserId) await recordAudit(tx, { authUserId: actorUserId }, entry);
-      else await recordSystemAudit(tx, entry);
+      await tx.insert(staffMembers).values({ userId, role: input.role, status: "active", createdAt: now });
+      if (input.projectIds.length > 0) {
+        await tx
+          .insert(staffProjectAccess)
+          .values(input.projectIds.map((projectId) => ({ userId, projectId, createdAt: now })));
+      }
+      const entries = [
+        {
+          projectId: input.projectIds[0] ?? null,
+          action: "staff.created",
+          entityType: "staff",
+          entityId: userId,
+          after: { role: input.role },
+        } as const,
+        ...input.projectIds.map(
+          (projectId) =>
+            ({
+              projectId,
+              action: "staff.project_access_added",
+              entityType: "staff",
+              entityId: userId,
+              after: { projectId },
+            }) as const,
+        ),
+      ];
+      if (actorUserId) await recordAudit(tx, { authUserId: actorUserId }, ...entries);
+      else await recordSystemAudit(tx, ...entries);
     });
   } catch (error) {
     if (uniqueViolation(error) === "users_email_unique") {

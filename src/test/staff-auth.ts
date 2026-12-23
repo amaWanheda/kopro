@@ -1,7 +1,7 @@
 import { hashPassword } from "better-auth/crypto";
 
 import type { StaffRole } from "@/config/roles";
-import { accounts, staffMembers, users } from "@/db/schema";
+import { accounts, staffMembers, staffProjectAccess, users } from "@/db/schema";
 import { createAuth } from "@/server/auth/better-auth";
 import type { LinkSettings } from "@/server/auth/password-links";
 import { isActiveStaffUser, type StaffStatus } from "@/server/auth/staff-members";
@@ -49,7 +49,9 @@ export async function seedStaffUser(
     email: string;
     name?: string;
     role: StaffRole;
-    projectId: string | null;
+    /** Un proyecto (o null para el superadmin); `projectIds` para varios. */
+    projectId?: string | null;
+    projectIds?: string[];
     status?: StaffStatus;
     password?: string;
   },
@@ -66,9 +68,12 @@ export async function seedStaffUser(
   await db.insert(staffMembers).values({
     userId: id,
     role: user.role,
-    projectId: user.projectId,
     status: user.status ?? (user.password ? "active" : "invited"),
   });
+  const projectIds = user.projectIds ?? (user.projectId ? [user.projectId] : []);
+  if (projectIds.length > 0) {
+    await db.insert(staffProjectAccess).values(projectIds.map((projectId) => ({ userId: id, projectId })));
+  }
   return id;
 }
 

@@ -2,7 +2,7 @@ import { afterAll, beforeAll } from "vitest";
 
 import { createTestDb, type TestDb } from "./mariadb-db";
 
-export { createTestDb, type TestDb, type TestSql } from "./mariadb-db";
+export { createTestDb, MIGRATIONS_FOLDER, type TestDb, type TestSql } from "./mariadb-db";
 
 /** Crear la base aplica todas las migraciones: con varios archivos en paralelo tarda. */
 const CREATE_TIMEOUT_MS = 120_000;

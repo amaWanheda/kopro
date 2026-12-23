@@ -6,28 +6,33 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { ADMIN_LOGIN_PATH } from "@/config/auth";
-import { STAFF_ROLES, type ProjectRole, type StaffRole } from "@/config/roles";
+import { STAFF_ROLES, type StaffRole } from "@/config/roles";
 import { getDb } from "@/db/client";
-import { findActiveProject, findProject } from "@/server/projects";
+import { findProject } from "@/server/projects";
 import { assertRole, type Session } from "@/server/session";
 
 import { getAuth } from "./staff-auth";
-import { findStaffMember } from "./staff-members";
+import { findStaffMember, listActiveProjectAccess } from "./staff-members";
 import type { Db } from "./types";
 
-export type StaffSession = Session & { authUserId: string } & (
-    /** El superadmin puede no haber elegido aún un proyecto activo. */
-    | { role: "superadmin"; projectId: string | null }
-    | { role: ProjectRole; projectId: string }
-  );
+/**
+ * Sesión del panel. `projectId` es null mientras no haya proyecto elegido: el
+ * superadmin sin proyecto activo, o quien tiene varios y aún no eligió.
+ */
+export type StaffSession = Session & { authUserId: string; role: StaffRole; projectId: string | null };
 
 /** Sesión con un proyecto: la que necesita todo lo que no sea gestionar proyectos. */
 export type ProjectSession = StaffSession & { projectId: string };
 
+/** Para la pantalla de elegir proyecto. */
+export const NO_ACTIVE_PROJECT = "Sin proyecto activo";
+
 /**
  * Arma la sesión del panel para el usuario de una sesión de Better Auth válida.
- * El rol, el proyecto y el estado se leen en `staff_members` en cada petición:
- * desactivar a alguien o cambiarle el rol rige de inmediato.
+ * El rol, los accesos y el estado se leen en la base en cada petición:
+ * desactivar a alguien, cambiarle el rol o quitarle un proyecto rige de
+ * inmediato. El proyecto activo guardado es solo una preferencia: se usa si el
+ * usuario aún tiene acceso y el proyecto está activo.
  */
 export async function loadStaffSession(db: Db, userId: string): Promise<StaffSession | null> {
   const member = await findStaffMember(db, userId);
@@ -41,14 +46,21 @@ export async function loadStaffSession(db: Db, userId: string): Promise<StaffSes
       ...base,
       role: member.role,
       projectId: project?.id ?? null,
-      projectName: project?.name ?? "Sin proyecto activo",
+      projectName: project?.name ?? NO_ACTIVE_PROJECT,
     };
   }
 
-  if (!member.projectId) return null;
-  const project = await findActiveProject(db, member.projectId);
-  if (!project) return null;
-  return { ...base, role: member.role, projectId: project.id, projectName: project.name };
+  const available = await listActiveProjectAccess(db, member.userId);
+  if (available.length === 0) return null;
+  // Con uno solo entra directo; con varios, al último que eligió o a elegir.
+  const project =
+    available.length === 1 ? available[0] : available.find((p) => p.id === member.activeProjectId);
+  return {
+    ...base,
+    role: member.role,
+    projectId: project?.id ?? null,
+    projectName: project?.name ?? NO_ACTIVE_PROJECT,
+  };
 }
 
 /**
@@ -82,11 +94,19 @@ export async function requireStaffSession(
   return session;
 }
 
+/**
+ * A dónde va quien aún no tiene proyecto activo: el superadmin, a la lista de
+ * proyectos; los demás, al inicio, donde eligen entre los suyos.
+ */
+export function chooseProjectPath(session: StaffSession): "/admin/proyectos" | "/admin" {
+  return session.role === "superadmin" ? "/admin/proyectos" : "/admin";
+}
+
 /** Para las páginas de un proyecto: sin proyecto activo, a elegir uno. */
 export async function requireProjectSession(
   allowed: readonly StaffRole[] = STAFF_ROLES,
 ): Promise<ProjectSession> {
   const session = await requireStaffSession(allowed);
-  if (session.projectId === null) redirect("/admin/proyectos");
+  if (session.projectId === null) redirect(chooseProjectPath(session));
   return { ...session, projectId: session.projectId };
 }

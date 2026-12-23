@@ -46,7 +46,8 @@ export async function requestPasswordReset(deps: ResetRequestDeps, email: string
         const purpose = user.status === "invited" ? "invitation" : "reset";
         await deps.db.transaction(async (tx) => {
           await recordSystemAudit(tx, {
-            projectId: user.projectId,
+            // El usuario puede tener varios proyectos (o todos, el superadmin).
+            projectId: null,
             action: "staff.password_reset_requested",
             entityType: "staff",
             entityId: user.userId,
@@ -117,7 +118,7 @@ export async function setNewPassword(
     // Abrir el enlace del correo demuestra que el correo es suyo.
     await tx.update(users).set({ emailVerified: true, updatedAt: now }).where(eq(users.id, user.userId));
     await recordAudit(tx, { authUserId: user.userId }, {
-      projectId: user.projectId,
+      projectId: null,
       action: invited ? "staff.invitation_accepted" : "staff.password_changed",
       entityType: "staff",
       entityId: user.userId,

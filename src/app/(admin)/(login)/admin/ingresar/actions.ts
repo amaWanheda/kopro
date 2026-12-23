@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { ADMIN_LOGIN_PATH, LOGIN_ERROR } from "@/config/auth";
 import { staffLoginSchema } from "@/lib/validation/login";
 import { getClientIp } from "@/server/auth/client-ip";
+import { logStaffLoginReason, reasonForError } from "@/server/auth/login-reason-log";
 import { getLoginDeps, logLoginFailure } from "@/server/auth/login-service";
 import { getAuth } from "@/server/auth/staff-auth";
 import { loginStaff } from "@/server/auth/staff-login";
@@ -19,14 +20,18 @@ export async function staffLoginAction(input: unknown): Promise<{ error: string 
   if (!parsed.success) return { error: LOGIN_ERROR };
 
   try {
-    const ok = await loginStaff(
+    const result = await loginStaff(
       { ...getLoginDeps(), auth: getAuth(), headers: await headers() },
       parsed.data,
       await getClientIp(),
     );
-    if (!ok) return { error: LOGIN_ERROR };
+    if (!result.ok) {
+      logStaffLoginReason(result.reason);
+      return { error: LOGIN_ERROR };
+    }
   } catch (error) {
     logLoginFailure("staffLogin", error);
+    logStaffLoginReason(reasonForError(error));
     return { error: LOGIN_ERROR };
   }
   redirect("/admin");

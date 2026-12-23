@@ -11,10 +11,12 @@ import { confirmPreview } from "./lib/preview";
 
 const USAGE = `Uso:
   pnpm admin:create --email correo@dominio.co --name "Nombre" --role admin --project <id del proyecto>
+  pnpm admin:create --email correo@dominio.co --name "Nombre" --role contador --project <id 1> --project <id 2>
   pnpm admin:create --email correo@dominio.co --name "Nombre" --role superadmin
   pnpm admin:create:preview ...   (mismos argumentos, en la base de pruebas: lee .env.preview.local)
 
-Roles: superadmin (sin --project), admin, consejo, contador. La contraseña se pide aparte
+Roles: superadmin (sin --project: entra a todos), admin, consejo, contador (al menos un
+--project; repítelo para darle varios proyectos, con el mismo rol en todos). La contraseña se pide aparte
 (${PASSWORD_RULE_HINT}). Es para quien la escribe: a los demás invítalos desde el panel.`;
 
 /** Pide la contraseña sin mostrarla: nunca va como argumento, quedaría en el historial. */
@@ -44,7 +46,7 @@ async function main(): Promise<void> {
       email: { type: "string" },
       name: { type: "string" },
       role: { type: "string" },
-      project: { type: "string" },
+      project: { type: "string", multiple: true },
       help: { type: "boolean" },
       preview: { type: "boolean", default: false },
     },
@@ -64,7 +66,7 @@ async function main(): Promise<void> {
     email: values.email,
     name: values.name,
     role: values.role,
-    projectId: values.project ?? null,
+    projectIds: values.project ?? [],
     password,
   });
   if (!parsed.success) throw new Error(parsed.error.issues.map((i) => i.message).join("\n"));

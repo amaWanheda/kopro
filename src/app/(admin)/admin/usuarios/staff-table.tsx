@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { STAFF_ROLE_LABELS } from "@/config/roles";
 import type { StaffRow, StaffStatus } from "@/server/staff";
 
-import { EditStaffForm, SendResetLinkButton } from "./staff-forms";
+import { EditStaffForm, SendResetLinkButton, type ProjectChoice } from "./staff-forms";
 
 const helper = serverColumns<StaffRow>();
 
@@ -18,6 +18,13 @@ const STATUS_LABELS: Record<StaffStatus, string> = {
 };
 const STATUS_VARIANTS = { active: "mint", invited: "sky", disabled: "outline" } as const;
 
+/** Proyectos del usuario; el superadmin entra a todos. */
+function projectsLabel(user: StaffRow): string {
+  if (user.role === "superadmin") return "Todos";
+  if (user.projects.length === 0) return "Ninguno";
+  return user.projects.map((p) => (p.active ? p.name : `${p.name} (inactivo)`)).join(", ");
+}
+
 function StatusBadge({ status }: { status: StaffStatus }) {
   return <Badge variant={STATUS_VARIANTS[status]}>{STATUS_LABELS[status]}</Badge>;
 }
@@ -26,17 +33,19 @@ export function StaffTable({
   users,
   projectId,
   currentUserId,
+  activeProjects,
 }: {
   users: StaffRow[];
   projectId: string;
   currentUserId: string;
+  activeProjects: ProjectChoice[];
 }) {
   const columns = useMemo(() => {
     const actions = (user: StaffRow) =>
       user.id === currentUserId ? null : (
         <div className="flex items-center justify-end gap-1">
           <SendResetLinkButton projectId={projectId} user={user} />
-          <EditStaffForm projectId={projectId} user={user} />
+          <EditStaffForm projectId={projectId} user={user} activeProjects={activeProjects} />
         </div>
       );
     return helper.columns([
@@ -53,6 +62,7 @@ export function StaffTable({
       }),
       helper.accessor("email", { header: "Correo" }),
       helper.accessor("role", { header: "Rol", cell: (i) => STAFF_ROLE_LABELS[i.getValue()] }),
+      helper.display({ id: "projects", header: "Proyectos", cell: (i) => projectsLabel(i.row.original) }),
       helper.accessor("status", { header: "Estado", cell: (i) => <StatusBadge status={i.getValue()} /> }),
       helper.display({
         id: "actions",
@@ -60,7 +70,7 @@ export function StaffTable({
         cell: (i) => actions(i.row.original),
       }),
     ]);
-  }, [currentUserId, projectId]);
+  }, [currentUserId, projectId, activeProjects]);
 
   return (
     <ServerTable
@@ -70,12 +80,13 @@ export function StaffTable({
       page={1}
       onPageChange={() => {}}
       pending={false}
-      emptyMessage="Este proyecto aún no tiene usuarios."
+      emptyMessage="Aún no hay usuarios."
       renderCard={(user) => (
         <div className="flex items-center gap-3">
           <div className="min-w-0 flex-1">
             <p className="truncate font-semibold">{user.name}</p>
             <p className="truncate text-sm text-muted-foreground">{user.email}</p>
+            <p className="truncate text-sm text-muted-foreground">Proyectos: {projectsLabel(user)}</p>
             <div className="mt-1 flex gap-2">
               <Badge variant="outline">{STAFF_ROLE_LABELS[user.role]}</Badge>
               <StatusBadge status={user.status} />
@@ -84,7 +95,7 @@ export function StaffTable({
           {user.id === currentUserId ? null : (
             <div className="flex items-center gap-1">
               <SendResetLinkButton projectId={projectId} user={user} />
-              <EditStaffForm projectId={projectId} user={user} />
+              <EditStaffForm projectId={projectId} user={user} activeProjects={activeProjects} />
             </div>
           )}
         </div>

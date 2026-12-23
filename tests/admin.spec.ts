@@ -212,6 +212,7 @@ test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven 
 });
 
 test("el superadmin invita un usuario y lo desactiva", async ({ page }) => {
+  const noraName = `Nora ${randomUUID().slice(0, 8)}`;
   // El proyecto se siembra con otro usuario: el superadmin no pertenece a uno.
   const project = `Proyecto ${randomUUID()}`;
   const seeded = await page.request.post(`${BACKEND_URL}/seed`, {
@@ -226,16 +227,17 @@ test("el superadmin invita un usuario y lo desactiva", async ({ page }) => {
   await page.goto("/admin/usuarios");
   await page.getByRole("button", { name: "Invitar usuario" }).click();
   const invite = page.getByRole("dialog");
-  await invite.getByLabel("Nombre").fill("Nora");
+  await invite.getByLabel("Nombre").fill(noraName);
   await invite.getByLabel("Correo").fill(`${randomUUID()}@demo.test`);
   await invite.getByLabel("Rol").selectOption("contador");
+  await invite.getByRole("checkbox", { name: project }).check();
   await invite.getByRole("button", { name: "Enviar invitación" }).click();
   await expect(invite).toBeHidden();
   // Tabla en escritorio, tarjetas en móvil.
-  const nora = page.locator("tr, li").filter({ hasText: "Nora" }).filter({ visible: true });
+  const nora = page.locator("tr, li").filter({ hasText: noraName }).filter({ visible: true });
   await expect(nora).toContainText("Contaduría");
 
-  await nora.getByRole("button", { name: "Editar a Nora" }).click();
+  await nora.getByRole("button", { name: `Editar a ${noraName}` }).click();
   const edit = page.getByRole("dialog");
   await edit.getByLabel("Estado").selectOption("false");
   await edit.getByRole("button", { name: "Guardar" }).click();
@@ -314,6 +316,7 @@ test("el invitado crea su contraseña con el enlace (una sola vez) y queda fuera
   page,
   browser,
 }) => {
+  const olgaName = `Olga ${randomUUID().slice(0, 8)}`;
   const project = `Proyecto ${randomUUID()}`;
   await page.request.post(`${BACKEND_URL}/seed`, {
     data: { role: "admin", project, email: `${randomUUID()}@demo.test`, password: PASSWORD },
@@ -326,12 +329,13 @@ test("el invitado crea su contraseña con el enlace (una sola vez) y queda fuera
   await page.goto("/admin/usuarios");
   await page.getByRole("button", { name: "Invitar usuario" }).click();
   const invite = page.getByRole("dialog");
-  await invite.getByLabel("Nombre").fill("Olga");
+  await invite.getByLabel("Nombre").fill(olgaName);
   await invite.getByLabel("Correo").fill(email);
   await invite.getByLabel("Rol").selectOption("contador");
+  await invite.getByRole("checkbox", { name: project }).check();
   await invite.getByRole("button", { name: "Enviar invitación" }).click();
   await expect(invite).toBeHidden();
-  const olga = page.locator("tr, li").filter({ hasText: "Olga" }).filter({ visible: true });
+  const olga = page.locator("tr, li").filter({ hasText: olgaName }).filter({ visible: true });
   await expect(olga).toContainText("Invitado");
 
   // Olga, en su propio navegador, abre el enlace del correo.
@@ -352,7 +356,7 @@ test("el invitado crea su contraseña con el enlace (una sola vez) y queda fuera
 
   await page.reload();
   await expect(olga).toContainText("Activo");
-  await olga.getByRole("button", { name: "Editar a Olga" }).click();
+  await olga.getByRole("button", { name: `Editar a ${olgaName}` }).click();
   const edit = page.getByRole("dialog");
   await edit.getByLabel("Estado").selectOption("false");
   await edit.getByRole("button", { name: "Guardar" }).click();
@@ -366,6 +370,69 @@ test("el invitado crea su contraseña con el enlace (una sola vez) y queda fuera
   await olgaPage.getByRole("button", { name: "Ingresar" }).click();
   await expect(olgaPage.getByRole("main").getByRole("alert")).toContainText("No pudimos completar el ingreso");
   await olgaContext.close();
+});
+
+test("el superadmin invita a un contador con dos proyectos y el contador cambia entre ellos", async ({
+  page,
+  browser,
+}) => {
+  const piaName = `Pía ${randomUUID().slice(0, 8)}`;
+  const projectA = `Proyecto A ${randomUUID()}`;
+  const projectB = `Proyecto B ${randomUUID()}`;
+  for (const project of [projectA, projectB]) {
+    const seeded = await page.request.post(`${BACKEND_URL}/seed`, {
+      data: { role: "admin", project, email: `${randomUUID()}@demo.test`, password: PASSWORD },
+    });
+    expect(seeded.ok()).toBe(true);
+  }
+  await signIn(page, "superadmin", null);
+  await page.getByLabel("Proyecto activo").selectOption({ label: projectA });
+  await expect(page.getByText(`Así va ${projectA}.`)).toBeVisible();
+
+  const email = `${randomUUID()}@demo.test`;
+  await page.goto("/admin/usuarios");
+  await page.getByRole("button", { name: "Invitar usuario" }).click();
+  const invite = page.getByRole("dialog");
+  await invite.getByLabel("Nombre").fill(piaName);
+  await invite.getByLabel("Correo").fill(email);
+  await invite.getByLabel("Rol").selectOption("contador");
+  // Sin proyecto no se puede invitar a un contador.
+  await invite.getByRole("button", { name: "Enviar invitación" }).click();
+  await expect(invite.getByRole("alert")).toContainText("Elige al menos un proyecto.");
+  await invite.getByRole("checkbox", { name: projectA }).check();
+  await invite.getByRole("checkbox", { name: projectB }).check();
+  await invite.getByRole("button", { name: "Enviar invitación" }).click();
+  await expect(invite).toBeHidden();
+  const pia = page.locator("tr, li").filter({ hasText: piaName }).filter({ visible: true });
+  await expect(pia).toContainText(projectA);
+  await expect(pia).toContainText(projectB);
+
+  // Pía crea su contraseña y, con dos proyectos, elige en cuál entrar.
+  const piaContext = await browser.newContext();
+  const piaPage = await piaContext.newPage();
+  await piaPage.goto(await linkFromLastMail(email, /Subject: Te invitaron/));
+  await piaPage.getByLabel("Nueva contraseña").fill("pia-clave-2027");
+  await piaPage.getByLabel("Repite la contraseña").fill("pia-clave-2027");
+  await piaPage.getByRole("button", { name: "Guardar contraseña" }).click();
+  await expect(piaPage).toHaveURL(/\/admin$/);
+  await expect(piaPage.getByRole("heading", { name: "Elige un proyecto" })).toBeVisible();
+  await piaPage.getByRole("button", { name: `Entrar a ${projectA}` }).click();
+  await expect(piaPage.getByText(`Así va ${projectA}.`)).toBeVisible();
+
+  // El selector lista solo sus dos proyectos.
+  const switcher = piaPage.getByLabel("Proyecto activo");
+  await expect(switcher.locator("option:not([disabled])")).toHaveText([projectA, projectB]);
+  await switcher.selectOption({ label: projectB });
+  await expect(piaPage.getByText(`Así va ${projectB}.`)).toBeVisible();
+
+  // Al volver a entrar, queda en el último que eligió.
+  await piaPage.getByRole("button", { name: "Cerrar sesión" }).click();
+  await piaPage.getByLabel("Correo").fill(email);
+  // La página de crear contraseña sigue oculta en el DOM (Activity): solo el campo exacto.
+  await piaPage.getByLabel("Contraseña", { exact: true }).fill("pia-clave-2027");
+  await piaPage.getByRole("button", { name: "Ingresar" }).click();
+  await expect(piaPage.getByText(`Así va ${projectB}.`)).toBeVisible();
+  await piaContext.close();
 });
 
 test("olvidé mi contraseña: el enlace del correo la cambia y cierra la sesión abierta en otro navegador", async ({

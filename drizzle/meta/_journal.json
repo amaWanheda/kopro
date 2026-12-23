@@ -29,6 +29,13 @@
       "when": 1797906078356,
       "tag": "0003_resident_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "5",
+      "when": 1797981132780,
+      "tag": "0004_staff_project_access",
+      "breakpoints": true
     }
   ]
 }

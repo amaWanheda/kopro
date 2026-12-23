@@ -100,11 +100,10 @@ async function seedStaff(email: string, password: string, role: string, projectI
     `insert into accounts (id, account_id, provider_id, user_id, password) values (?, ?, 'credential', ?, ?)`,
     [randomUUID(), id, id, await hashPassword(password)],
   );
-  await sql(`insert into staff_members (user_id, role, project_id, status) values (?, ?, ?, 'active')`, [
-    id,
-    role,
-    role === "superadmin" ? null : projectId,
-  ]);
+  await sql(`insert into staff_members (user_id, role, status) values (?, ?, 'active')`, [id, role]);
+  if (role !== "superadmin" && projectId) {
+    await sql(`insert into staff_project_access (user_id, project_id) values (?, ?)`, [id, projectId]);
+  }
 }
 
 async function seed(body: Body): Promise<void> {

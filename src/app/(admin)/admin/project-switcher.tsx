@@ -6,7 +6,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 
 import { setActiveProjectAction } from "./actions";
 
-/** Selector del proyecto activo. Solo lo ve el superadmin. */
+/** Selector del proyecto activo: el superadmin y quien tiene varios proyectos. */
 export function ProjectSwitcher({
   projects,
   activeId,

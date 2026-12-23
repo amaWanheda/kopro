@@ -11,11 +11,12 @@ import type {
 } from "@/lib/validation/project";
 
 import { recordAudit } from "./audit";
+import { listActiveProjectAccess } from "./auth/staff-members";
 import type { StaffSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
 import { uniqueViolation, UserError } from "./errors";
 import { inTransaction } from "./transaction";
-import { assertRole } from "./session";
+import { assertRole, ForbiddenError } from "./session";
 
 /** Lo único del proyecto que se publica en el ingreso. */
 export type ProjectOption = { id: string; name: string };
@@ -116,15 +117,37 @@ export async function updateProject(
   });
 }
 
-/** Guarda el proyecto activo del superadmin (solo lo escribe el servidor). */
+/**
+ * Proyectos del selector «Proyecto activo»: todos para el superadmin (también
+ * los inactivos); para los demás, solo los suyos activos.
+ */
+export async function listSwitchableProjects(
+  db: Db,
+  session: StaffSession,
+): Promise<{ id: string; name: string; active: boolean }[]> {
+  if (session.role !== "superadmin") return listActiveProjectAccess(db, session.authUserId);
+  const rows = await listAllProjects(db, session);
+  return rows.map((p) => ({ id: p.id, name: p.name, active: p.status === "active" }));
+}
+
+/**
+ * Guarda el proyecto activo (solo lo escribe el servidor). El superadmin puede
+ * elegir cualquiera; los demás, solo uno activo al que tengan acceso: un id
+ * ajeno, aunque exista, se rechaza.
+ */
 export async function setActiveProject(
   deps: { db: Db; session: StaffSession },
   projectId: string,
 ): Promise<void> {
-  assertRole(deps.session, SUPERADMIN_ONLY);
-  if (!(await findProject(deps.db, projectId))) throw new UserError("El proyecto no existe.");
-  await deps.db
+  const { db, session } = deps;
+  if (session.role === "superadmin") {
+    if (!(await findProject(db, projectId))) throw new UserError("El proyecto no existe.");
+  } else {
+    const allowed = await listActiveProjectAccess(db, session.authUserId);
+    if (!allowed.some((p) => p.id === projectId)) throw new ForbiddenError();
+  }
+  await db
     .update(staffMembers)
     .set({ activeProjectId: projectId })
-    .where(eq(staffMembers.userId, deps.session.authUserId));
+    .where(eq(staffMembers.userId, session.authUserId));
 }

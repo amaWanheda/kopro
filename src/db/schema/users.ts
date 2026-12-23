@@ -6,6 +6,7 @@ import {
   index,
   mysqlEnum,
   mysqlTable,
+  primaryKey,
   text,
   unique,
   varchar,
@@ -101,30 +102,39 @@ export const verifications = mysqlTable(
 export const STAFF_STATUSES = ["invited", "active", "disabled"] as const;
 
 /**
- * Rol, proyecto y estado de cada usuario de la administración. El superadmin no
- * tiene proyecto fijo, solo el activo que elige en el panel; los demás roles
- * siempre tienen uno.
+ * Rol y estado de cada usuario de la administración. Los proyectos a los que
+ * entra están en `staff_project_access`; el rol es el mismo en todos ellos. El
+ * superadmin no tiene filas allí: entra a todos.
  */
-export const staffMembers = mysqlTable(
-  "staff_members",
+export const staffMembers = mysqlTable("staff_members", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id),
+  role: mysqlEnum("role", STAFF_ROLES).notNull(),
+  /**
+   * Último proyecto elegido en el selector del panel. Es solo una preferencia:
+   * en cada petición se vuelve a comprobar que el usuario tenga acceso.
+   */
+  activeProjectId: uuid("active_project_id").references(() => projects.id),
+  status: mysqlEnum("status", STAFF_STATUSES).notNull().default("invited"),
+  createdAt: utcDatetime("created_at").notNull().default(utcNow),
+});
+
+/** Proyectos a los que entra cada usuario que no es superadmin. */
+export const staffProjectAccess = mysqlTable(
+  "staff_project_access",
   {
     userId: uuid("user_id")
-      .primaryKey()
-      .references(() => users.id),
-    role: mysqlEnum("role", STAFF_ROLES).notNull(),
-    projectId: uuid("project_id").references(() => projects.id),
-    /** Proyecto elegido en el selector del panel (solo superadmin). */
-    activeProjectId: uuid("active_project_id").references(() => projects.id),
-    status: mysqlEnum("status", STAFF_STATUSES).notNull().default("invited"),
+      .notNull()
+      .references(() => staffMembers.userId),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id),
     createdAt: utcDatetime("created_at").notNull().default(utcNow),
   },
   (t) => [
-    check("staff_members_project_by_role", sql`(${t.role} = 'superadmin') = (${t.projectId} is null)`),
-    check(
-      "staff_members_active_project_superadmin",
-      sql`${t.activeProjectId} is null or ${t.role} = 'superadmin'`,
-    ),
-    index("staff_members_project_idx").on(t.projectId),
+    primaryKey({ name: "staff_project_access_pk", columns: [t.userId, t.projectId] }),
+    index("staff_project_access_project_idx").on(t.projectId),
   ],
 );
 

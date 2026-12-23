@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { CircleCheck, KeyRound, Ruler, Upload, Users } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
@@ -7,8 +8,11 @@ import { StatCard } from "@/components/ui/stat-card";
 import { hasRole, WRITE_ROLES } from "@/config/roles";
 import { getDb } from "@/db/client";
 import { formatArea } from "@/lib/area";
-import { requireProjectSession } from "@/server/auth/staff-session";
+import { requireStaffSession } from "@/server/auth/staff-session";
 import { getProjectTotals } from "@/server/lots";
+import { listSwitchableProjects } from "@/server/projects";
+
+import { ProjectChoices } from "./project-choices";
 
 // La sesión se lee en cada petición (cookies): no hay shell estático útil.
 export const instant = false;
@@ -16,8 +20,23 @@ export const instant = false;
 export const metadata = { title: "Inicio" };
 
 export default async function AdminHomePage() {
-  const session = await requireProjectSession();
-  const totals = await getProjectTotals(getDb(), session);
+  const session = await requireStaffSession();
+  const db = getDb();
+  const { projectId } = session;
+  if (projectId === null) {
+    if (session.role === "superadmin") redirect("/admin/proyectos");
+    // Varios proyectos y ninguno elegido: se elige aquí, sin redirigir (las demás páginas traen aquí).
+    return (
+      <>
+        <PageHeader
+          title="Elige un proyecto"
+          description="Tienes acceso a varios proyectos. Podrás cambiar de proyecto cuando quieras con el selector de arriba."
+        />
+        <ProjectChoices projects={await listSwitchableProjects(db, session)} />
+      </>
+    );
+  }
+  const totals = await getProjectTotals(db, { ...session, projectId });
   const lots = totals.available + totals.sold;
   const ofTotal = `de ${lots.toLocaleString("es-CO")} en total`;
 

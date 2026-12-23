@@ -6,7 +6,7 @@ import { createTestDb, sharedTestDb, type TestDb } from "./mariadb";
 export const P1 = "10000000-0000-4000-8000-000000000001";
 export const P2 = "10000000-0000-4000-8000-000000000002";
 export const ACTOR = "90000000-0000-4000-8000-000000000001";
-/** Superadmin sin proyecto fijo. */
+/** Superadmin: sin filas de acceso, entra a todos los proyectos. */
 export const SUPERADMIN = "90000000-0000-4000-8000-000000000002";
 export const ACTOR_EMAIL = "ana@demo.test";
 
@@ -18,8 +18,9 @@ async function seedPanel(testDb: TestDb) {
     insert into projects (id, name, nit) values ('${P1}', 'Uno', '900000001'), ('${P2}', 'Dos', '900000002');
     insert into users (id, name, email) values
       ('${ACTOR}', 'Ana', '${ACTOR_EMAIL}'), ('${SUPERADMIN}', 'Sara', 'sara@demo.test');
-    insert into staff_members (user_id, role, project_id, status) values
-      ('${ACTOR}', 'admin', '${P1}', 'active'), ('${SUPERADMIN}', 'superadmin', null, 'active');
+    insert into staff_members (user_id, role, status) values
+      ('${ACTOR}', 'admin', 'active'), ('${SUPERADMIN}', 'superadmin', 'active');
+    insert into staff_project_access (user_id, project_id) values ('${ACTOR}', '${P1}');
     insert into lots (id, project_id, block_number, lot_number, area_m2, location, status) values
       ('20000000-0000-4000-8000-000000000001', '${P1}', '4', '12', 120.50, 'corner', 'sold'),
       ('20000000-0000-4000-8000-000000000002', '${P1}', '10', '2', 80, 'middle', 'available'),

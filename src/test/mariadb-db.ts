@@ -12,7 +12,8 @@ import type { Pool } from "mysql2/promise";
 import { createMariaDbPool } from "@/db/connection";
 import * as schema from "@/db/schema";
 
-const migrationsFolder = fileURLToPath(new URL("../../drizzle", import.meta.url));
+/** Las migraciones reales del repositorio. */
+export const MIGRATIONS_FOLDER = fileURLToPath(new URL("../../drizzle", import.meta.url));
 
 /**
  * Base de pruebas (`docker compose up -d`). Su usuario puede crear y borrar las
@@ -93,7 +94,14 @@ function testSql(pool: Pool): TestSql {
  * Con `suffix` el nombre es fijo (`kopro_test_<suffix>`) y una base anterior con ese
  * nombre se borra antes: así otro proceso (la app de e2e) sabe a cuál conectarse.
  */
-export async function createTestDb({ suffix }: { suffix?: string } = {}) {
+export async function createTestDb({
+  suffix,
+  migrationsFolder = MIGRATIONS_FOLDER,
+}: {
+  suffix?: string;
+  /** Otra carpeta de migraciones, p. ej. solo las primeras, para probar una migración de datos. */
+  migrationsFolder?: string;
+} = {}) {
   const adminUrl = testDatabaseUrl();
   const name = `${adminUrl.pathname.slice(1)}_${suffix ?? randomBytes(4).toString("hex")}`;
 

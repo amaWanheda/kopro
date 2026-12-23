@@ -3,16 +3,20 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 
-import { SUPERADMIN_ONLY } from "@/config/roles";
+import { STAFF_ROLES } from "@/config/roles";
 import type { ActionResult } from "@/lib/action-result";
 import { runStaffAction } from "@/server/admin-action";
 import { setActiveProject } from "@/server/projects";
 
-/** Cambia el proyecto activo del superadmin y vuelve al inicio de ese proyecto. */
+/**
+ * Cambia el proyecto activo y vuelve al inicio de ese proyecto. El servidor
+ * comprueba que el usuario tenga acceso: el id del cliente solo se compara.
+ */
 export async function setActiveProjectAction(projectId: unknown): Promise<ActionResult> {
-  return runStaffAction("setActiveProject", SUPERADMIN_ONLY, async ({ db, session }) => {
+  return runStaffAction("setActiveProject", STAFF_ROLES, async ({ db, session }) => {
     const id = z.uuid("Elige un proyecto.").parse(projectId);
     await setActiveProject({ db, session }, id);
     redirect("/admin");
   });
 }
+

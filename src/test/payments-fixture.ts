@@ -59,7 +59,8 @@ export async function seedPaymentsFixture(sql: TestSql): Promise<void> {
       ('${P1}', 'Proyecto A', '900123456', 25, 50000), ('${P2}', 'Proyecto B', '900654321', 25, null);
     -- ADMIN: usuario de la administración (sin contraseña), autor de los registros.
     insert into users (id, name, email) values ('${ADMIN}', 'Admin', 'admin@demo.test');
-    insert into staff_members (user_id, role, project_id, status) values ('${ADMIN}', 'admin', '${P1}', 'active');
+    insert into staff_members (user_id, role, status) values ('${ADMIN}', 'admin', 'active');
+    insert into staff_project_access (user_id, project_id) values ('${ADMIN}', '${P1}');
     insert into ibc_rates (month, rate_pct, recorded_by) values
       ('2026-10-01', 17.5, '${ADMIN}'), ('2026-11-01', 17.5, '${ADMIN}'), ('2026-12-01', 17.5, '${ADMIN}');
     insert into lots (id, project_id, block_number, lot_number, area_m2, location) values

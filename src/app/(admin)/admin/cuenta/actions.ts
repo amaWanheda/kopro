@@ -26,7 +26,7 @@ export async function changeOwnPasswordAction(input: unknown): Promise<ActionRes
           ...getLoginDeps(),
           changePassword: (current, next) => changePasswordWithAuth(getAuth(), requestHeaders, current, next),
         },
-        { authUserId: user.userId, email: user.email, projectId: user.projectId },
+        { authUserId: user.userId, email: user.email, projectId: session.projectId },
         input,
         await getClientIp(),
       );

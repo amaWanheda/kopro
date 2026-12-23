@@ -1,9 +1,17 @@
 import "server-only";
 
-import { and, eq, isNotNull, ne } from "drizzle-orm";
+import { and, asc, eq, isNotNull, ne } from "drizzle-orm";
 
 import type { StaffRole } from "@/config/roles";
-import { accounts, projects, sessions, staffMembers, users, type STAFF_STATUSES } from "@/db/schema";
+import {
+  accounts,
+  projects,
+  sessions,
+  staffMembers,
+  staffProjectAccess,
+  users,
+  type STAFF_STATUSES,
+} from "@/db/schema";
 
 import type { Db } from "./types";
 
@@ -16,9 +24,7 @@ export type StaffMember = {
   email: string;
   role: StaffRole;
   status: StaffStatus;
-  /** Proyecto fijo; null para el superadmin. */
-  projectId: string | null;
-  /** Proyecto elegido por el superadmin en el selector. */
+  /** Último proyecto elegido en el selector (sin garantía de acceso: compruébalo). */
   activeProjectId: string | null;
 };
 
@@ -28,7 +34,6 @@ const columns = {
   email: users.email,
   role: staffMembers.role,
   status: staffMembers.status,
-  projectId: staffMembers.projectId,
   activeProjectId: staffMembers.activeProjectId,
 };
 
@@ -56,18 +61,53 @@ export async function findStaffMemberByEmail(db: Db, email: string): Promise<Sta
   return row ?? null;
 }
 
+/** Proyecto al que un usuario tiene acceso, con su estado. */
+export type AccessibleProject = { id: string; name: string; active: boolean };
+
 /**
- * Puede abrir sesión: activo y, salvo el superadmin, con su proyecto activo. Lo
- * comprueba Better Auth antes de crear cada sesión.
+ * Proyectos de `staff_project_access` del usuario (también los inactivos),
+ * ordenados por nombre. El superadmin no tiene filas: entra a todos.
+ */
+export async function listProjectAccess(db: Db, userId: string): Promise<AccessibleProject[]> {
+  const rows = await db
+    .select({ id: projects.id, name: projects.name, status: projects.status })
+    .from(staffProjectAccess)
+    .innerJoin(projects, eq(projects.id, staffProjectAccess.projectId))
+    .where(eq(staffProjectAccess.userId, userId))
+    .orderBy(asc(projects.name), asc(projects.id));
+  return rows.map((r) => ({ id: r.id, name: r.name, active: r.status === "active" }));
+}
+
+/** Los proyectos activos a los que el usuario puede entrar (sin contar el rol superadmin). */
+export async function listActiveProjectAccess(db: Db, userId: string): Promise<AccessibleProject[]> {
+  return (await listProjectAccess(db, userId)).filter((p) => p.active);
+}
+
+/** Accesos de todos los usuarios (pocos), por id de usuario. */
+export async function listAllProjectAccess(db: Db): Promise<Map<string, AccessibleProject[]>> {
+  const rows = await db
+    .select({ userId: staffProjectAccess.userId, id: projects.id, name: projects.name, status: projects.status })
+    .from(staffProjectAccess)
+    .innerJoin(projects, eq(projects.id, staffProjectAccess.projectId))
+    .orderBy(asc(projects.name), asc(projects.id));
+  const byUser = new Map<string, AccessibleProject[]>();
+  for (const r of rows) {
+    const list = byUser.get(r.userId) ?? [];
+    list.push({ id: r.id, name: r.name, active: r.status === "active" });
+    byUser.set(r.userId, list);
+  }
+  return byUser;
+}
+
+/**
+ * Puede abrir sesión: activo y, salvo el superadmin, con acceso a algún proyecto
+ * activo. Lo comprueba Better Auth antes de crear cada sesión.
  */
 export async function isActiveStaffUser(db: Db, userId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ projectId: staffMembers.projectId, projectStatus: projects.status })
-    .from(staffMembers)
-    .leftJoin(projects, eq(projects.id, staffMembers.projectId))
-    .where(and(eq(staffMembers.userId, userId), eq(staffMembers.status, "active")));
-  if (!row) return false;
-  return row.projectId === null || row.projectStatus === "active";
+  const member = await findStaffMember(db, userId);
+  if (!member || member.status !== "active") return false;
+  if (member.role === "superadmin") return true;
+  return (await listActiveProjectAccess(db, userId)).length > 0;
 }
 
 /** Ya creó su contraseña (tiene credencial de correo y contraseña). */

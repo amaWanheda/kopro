@@ -8,7 +8,7 @@ import { STAFF_ROLE_LABELS } from "@/config/roles";
 import { getDb } from "@/db/client";
 import { requireStaffSession } from "@/server/auth/staff-session";
 import { countOpenPaymentAlerts } from "@/server/payments/alerts";
-import { listAllProjects } from "@/server/projects";
+import { listSwitchableProjects } from "@/server/projects";
 
 import { ProjectSwitcher } from "./project-switcher";
 
@@ -21,9 +21,11 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
   const db = getDb();
   const projectId = session.projectId;
   const [projects, openAlerts] = await Promise.all([
-    isSuperadmin ? listAllProjects(db, session) : [],
+    listSwitchableProjects(db, session),
     projectId ? countOpenPaymentAlerts(db, { ...session, projectId }) : 0,
   ]);
+  // El superadmin siempre ve el selector; los demás, solo si tienen varios proyectos.
+  const showSwitcher = isSuperadmin || projects.length > 1;
 
   return (
     <AppShell
@@ -32,15 +34,8 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
       badges={{ "/admin/alertas": openAlerts }}
       header={
         <>
-          {isSuperadmin ? (
-            <ProjectSwitcher
-              projects={projects.map((p) => ({
-                id: p.id,
-                name: p.name,
-                active: p.status === "active",
-              }))}
-              activeId={session.projectId}
-            />
+          {showSwitcher ? (
+            <ProjectSwitcher projects={projects} activeId={session.projectId} />
           ) : (
             <div className="flex min-w-0 items-center gap-2 rounded-full border bg-card px-3 py-1.5 text-sm">
               <Building2 className="size-4 shrink-0 text-primary" />

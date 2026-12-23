@@ -8,7 +8,7 @@ export type Role = StaffRole | "residente";
 export type Session = {
   userName: string;
   role: Role;
-  /** Siempre viene de la sesión, nunca del cliente. Null solo para superadmin. */
+  /** Siempre viene de la sesión, nunca del cliente. Null mientras no haya proyecto elegido. */
   projectId: string | null;
   projectName: string;
 };

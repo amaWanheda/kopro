@@ -155,16 +155,22 @@ export function SelectField({
   options,
   placeholder,
   defaultValue,
+  onValueChange,
 }: FieldProps & {
   options: readonly { value: string; label: string }[];
   /** Obliga a elegir: no hay opción marcada por defecto. */
   placeholder?: string;
   defaultValue?: string;
+  onValueChange?: (value: string) => void;
 }) {
   const { id, hintId, control } = useField(name, hint);
   return (
     <FieldFrame id={id} hintId={hintId} label={label} hint={hint} className={className}>
-      <NativeSelect {...control} defaultValue={defaultValue ?? ""}>
+      <NativeSelect
+        {...control}
+        defaultValue={defaultValue ?? ""}
+        onChange={onValueChange ? (e) => onValueChange(e.target.value) : undefined}
+      >
         {placeholder ? (
           <option value="" disabled>
             {placeholder}
@@ -177,6 +183,77 @@ export function SelectField({
         ))}
       </NativeSelect>
     </FieldFrame>
+  );
+}
+
+/** Con más opciones que esto, la lista de casillas muestra un buscador. */
+const SEARCH_THRESHOLD = 6;
+
+/**
+ * Casillas de selección múltiple: cada marcada se envía como `name` (úsalo con
+ * `FormData.getAll`). Con muchas opciones aparece un buscador; las que no
+ * coinciden solo se ocultan, así que las marcadas se envían igual. `hidden`
+ * oculta el campo y conserva lo marcado.
+ */
+export function CheckboxListField({
+  label,
+  name,
+  hint,
+  className,
+  options,
+  defaultValues = [],
+  hidden = false,
+}: FieldProps & {
+  options: readonly { value: string; label: string }[];
+  defaultValues?: readonly string[];
+  hidden?: boolean;
+}) {
+  const id = useId();
+  const invalid = name in use(FieldErrors);
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLocaleLowerCase("es");
+  const hintId = `${id}-hint`;
+  return (
+    <fieldset
+      className={className}
+      hidden={hidden}
+      aria-invalid={invalid || undefined}
+      aria-describedby={hint ? hintId : undefined}
+    >
+      <legend className="mb-2 text-sm leading-none font-medium">{label}</legend>
+      {options.length > SEARCH_THRESHOLD ? (
+        <Input
+          type="search"
+          aria-label={`Buscar en ${label.toLocaleLowerCase("es")}`}
+          placeholder="Buscar…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          className="mb-2"
+        />
+      ) : null}
+      <ul className="max-h-56 overflow-y-auto rounded-md border p-2">
+        {options.map((o) => (
+          <li key={o.value} hidden={needle !== "" && !o.label.toLocaleLowerCase("es").includes(needle)}>
+            <label className="flex cursor-pointer items-center gap-2 rounded px-1 py-1.5 text-sm hover:bg-muted">
+              <input
+                type="checkbox"
+                name={name}
+                value={o.value}
+                defaultChecked={defaultValues.includes(o.value)}
+                className="size-4 accent-primary"
+              />
+              {o.label}
+            </label>
+          </li>
+        ))}
+        {options.length === 0 ? <li className="px-1 py-1.5 text-sm text-muted-foreground">No hay opciones.</li> : null}
+      </ul>
+      {hint ? (
+        <p id={hintId} className="mt-2 text-xs text-muted-foreground">
+          {hint}
+        </p>
+      ) : null}
+    </fieldset>
   );
 }
 
