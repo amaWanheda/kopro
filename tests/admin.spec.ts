@@ -4,6 +4,7 @@ import { readSheet } from "read-excel-file/node";
 
 import { todayInBogota } from "../src/lib/dates";
 import { BACKEND_URL } from "./support/env";
+import { holdNextServerAction } from "./support/hold-action";
 import { linkFromLastMail } from "./support/mail";
 
 const PASSWORD = "clave-de-prueba";
@@ -32,12 +33,36 @@ const CSV = `Manzana;Lote;Área m²;Ubicación;Estado
 
 async function importLots(page: Page) {
   await page.goto("/admin/lotes/importar");
-  await page
-    .getByLabel("Archivo de Excel (.xlsx) o CSV")
-    .setInputFiles({ name: "lotes.csv", mimeType: "text/csv", buffer: Buffer.from(CSV) });
-  await page.getByRole("button", { name: "Revisar archivo" }).click();
+  // El contenido llega tras el límite de carga (loading.tsx) y puede no estar hidratado
+  // aún: se repite la elección del archivo hasta que el formulario la registra.
+  const review = page.getByRole("button", { name: "Revisar archivo" });
+  await expect(async () => {
+    await page
+      .getByLabel("Archivo de Excel (.xlsx) o CSV")
+      .setInputFiles({ name: "lotes.csv", mimeType: "text/csv", buffer: Buffer.from(CSV) });
+    await expect(review).toBeEnabled({ timeout: 1000 });
+  }).toPass();
+  await review.click();
   await expect(page.getByText("3 filas válidas de 6")).toBeVisible();
 }
+
+test("el ingreso de administración desactiva el botón al enviar y lo recupera tras un error", async ({ page }) => {
+  const email = `${randomUUID()}@demo.test`;
+  await page.goto("/admin/ingresar");
+  await page.getByLabel("Correo").fill(email);
+  await page.getByLabel("Contraseña").fill("clave-equivocada");
+
+  const release = await holdNextServerAction(page);
+  await page.getByRole("button", { name: "Ingresar" }).click();
+  await expect(page.getByRole("button", { name: "Ingresando…" })).toBeDisabled();
+  release();
+
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ingresar" })).toBeEnabled();
+  // Se conserva lo escrito, salvo la contraseña.
+  await expect(page.getByLabel("Correo")).toHaveValue(email);
+  await expect(page.getByLabel("Contraseña")).toHaveValue("");
+});
 
 test("el admin entra, importa lotes y ve los totales en Inicio", async ({ page }) => {
   await signIn(page, "admin", "Proyecto de prueba");

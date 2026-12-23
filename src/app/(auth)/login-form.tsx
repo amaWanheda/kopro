@@ -2,7 +2,7 @@
 
 import { useState, useTransition, type FormEvent } from "react";
 
-import { Button } from "@/components/ui/button";
+import { SubmitButton } from "@/components/feedback/submit-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { residentLoginSchema } from "@/lib/validation/login";
@@ -96,9 +96,7 @@ export function LoginForm({
 
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
 
-      <Button type="submit" size="lg" disabled={pending}>
-        {pending ? "Ingresando…" : "Ingresar"}
-      </Button>
+      <SubmitButton pending={pending} />
       <p className="text-center text-xs text-muted-foreground">
         Al continuar aceptas el tratamiento de tus datos personales según la Ley 1581 de 2012.
       </p>

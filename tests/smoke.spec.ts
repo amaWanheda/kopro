@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { brand } from "../src/config/brand";
 import { bogotaYear } from "../src/lib/dates";
 import { BACKEND_URL } from "./support/env";
+import { holdNextServerAction } from "./support/hold-action";
 
 const RIGHTS = `© ${bogotaYear(new Date())} ${brand.copyrightHolder} Todos los derechos reservados.`;
 
@@ -80,6 +81,33 @@ test("el residente ingresa desde la portada y, con sesión, vuelve a su portal",
   await page.context().addCookies([sessionCookie]);
   await page.goto("/portal");
   await expect(page).toHaveURL(/:\d+\/$/);
+});
+
+test("el ingreso del residente desactiva el botón al enviar y lo recupera tras un error", async ({ page }) => {
+  const project = `Proyecto ${randomUUID()}`;
+  const seeded = await page.request.post(`${BACKEND_URL}/seed`, { data: { project, cedula: "1020304050" } });
+  expect(seeded.ok()).toBe(true);
+
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Proyecto" }).click();
+  await page.getByPlaceholder("Buscar proyecto…").fill(project);
+  await page.getByRole("option", { name: project }).click();
+  await page.getByLabel("Manzana").fill("4");
+  await page.getByLabel("Lote").fill("12");
+  await page.getByLabel("Número de cédula").fill("9999999999");
+
+  const release = await holdNextServerAction(page);
+  await page.getByRole("button", { name: "Ingresar" }).click();
+  const sending = page.getByRole("button", { name: "Ingresando…" });
+  await expect(sending).toBeDisabled();
+  release();
+
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ingresar" })).toBeEnabled();
+  await expect(page.getByLabel("Manzana")).toHaveValue("4");
+  await expect(page.getByLabel("Lote")).toHaveValue("12");
+  await expect(page.getByLabel("Número de cédula")).toHaveValue("9999999999");
+  await expect(page.getByRole("combobox", { name: "Proyecto" })).toContainText(project);
 });
 
 test("/ingresar redirige a la portada", async ({ page }) => {

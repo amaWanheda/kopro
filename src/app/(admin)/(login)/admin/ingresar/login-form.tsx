@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useTransition, type FormEvent } from "react";
+import { useRef, useState, useTransition, type FormEvent } from "react";
 
-import { Button } from "@/components/ui/button";
+import { SubmitButton } from "@/components/feedback/submit-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { staffLoginSchema } from "@/lib/validation/login";
@@ -12,6 +12,7 @@ import { staffLoginAction } from "./actions";
 export function StaffLoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const passwordRef = useRef<HTMLInputElement>(null);
   const invalid = error ? true : undefined;
 
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
@@ -26,6 +27,8 @@ export function StaffLoginForm() {
     startTransition(async () => {
       // Si las credenciales son válidas, la acción redirige al panel.
       const result = await staffLoginAction(data);
+      // Si falla, se conserva lo escrito salvo la contraseña.
+      if (passwordRef.current) passwordRef.current.value = "";
       setError(result.error);
     });
   }
@@ -43,13 +46,12 @@ export function StaffLoginForm() {
           name="password"
           type="password"
           autoComplete="current-password"
+          ref={passwordRef}
           aria-invalid={invalid}
         />
       </div>
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-      <Button type="submit" size="lg" disabled={pending}>
-        {pending ? "Ingresando…" : "Ingresar"}
-      </Button>
+      <SubmitButton pending={pending} />
     </form>
   );
 }
