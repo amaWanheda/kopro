@@ -18,10 +18,10 @@ export function ProjectSwitcher({
   const [error, setError] = useState<string | null>(null);
 
   return (
-    <div className="min-w-0">
+    <div className="min-w-0 flex-1 sm:flex-none">
       <NativeSelect
         aria-label="Proyecto activo"
-        className="max-w-64"
+        className="sm:max-w-64"
         value={activeId ?? ""}
         disabled={pending}
         onChange={(e) => {

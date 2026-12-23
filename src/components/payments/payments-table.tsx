@@ -42,7 +42,7 @@ export function PaymentsTable({
         helper.accessor("reference", {
           header: "Referencia",
           cell: (i) => (
-            <Link href={`/admin/pagos/${i.row.original.id}`} className="font-mono text-xs underline-offset-2 hover:underline">
+            <Link href={`/admin/pagos/${i.row.original.id}`} className="inline-flex min-h-11 items-center font-mono text-xs underline-offset-2 hover:underline lg:min-h-0">
               {i.getValue()}
             </Link>
           ),
@@ -83,7 +83,7 @@ export function PaymentsTable({
             onChange={(e) => set("from", e.target.value)}
           />
           <Input type="date" aria-label="Hasta" value={params.get("to") ?? ""} onChange={(e) => set("to", e.target.value)} />
-          <NativeSelect aria-label="Filtrar por estado" value={params.get("status") ?? ""} onChange={(e) => set("status", e.target.value)}>
+          <NativeSelect className="max-sm:col-span-2" aria-label="Filtrar por estado" value={params.get("status") ?? ""} onChange={(e) => set("status", e.target.value)}>
             <option value="">Todo estado</option>
             {PAYMENT_RECORD_STATUSES.map((s) => (
               <option key={s} value={s}>
@@ -91,7 +91,7 @@ export function PaymentsTable({
               </option>
             ))}
           </NativeSelect>
-          <NativeSelect aria-label="Filtrar por manzana" value={params.get("block") ?? ""} onChange={(e) => set("block", e.target.value)}>
+          <NativeSelect className="max-sm:col-span-2" aria-label="Filtrar por manzana" value={params.get("block") ?? ""} onChange={(e) => set("block", e.target.value)}>
             <option value="">Todas las manzanas</option>
             {blocks.map((b) => (
               <option key={b} value={b}>

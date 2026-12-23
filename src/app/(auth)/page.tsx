@@ -65,7 +65,7 @@ export default async function HomePage() {
 
         <Link
           href={ADMIN_LOGIN_PATH}
-          className="mx-auto mt-5 rounded-lg px-3 py-2 text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
+          className="mx-auto mt-5 inline-flex min-h-11 items-center rounded-lg px-3 py-2 text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
         >
           Ingreso administración
         </Link>

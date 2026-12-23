@@ -72,7 +72,7 @@ export default async function LateInterestPage() {
         </div>
       ) : null}
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card className="self-start">
           <CardHeader>
             <CardTitle>Parámetros de cobro</CardTitle>
@@ -175,46 +175,48 @@ export default async function LateInterestPage() {
                 Sin el IBC de un mes no se puede liquidar la mora de ese mes, y el portal no deja pagar a quien la deba.
               </p>
             ) : null}
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-xs text-muted-foreground">
-                  <th className="pb-2 font-medium">Mes</th>
-                  <th className="pb-2 text-right font-medium">IBC</th>
-                  <th className="pb-2 text-right font-medium">Tope (1,5 × IBC)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {months.map((m) => {
-                  const earliest = m.usedUntil === null ? null : earliestCorrectionDay(today, m.usedUntil);
-                  return (
-                    <tr key={m.month} data-testid={`ibc-${m.month.slice(0, 7)}`}>
-                      <td className="py-2.5 align-top">
-                        {formatPeriodDay(m.month)}
-                        {m.usedUntil !== null ? (
-                          <div className="mt-1 flex flex-wrap items-center gap-2">
-                            {IN_USE}
-                            {canEdit && earliest !== null && earliest.slice(0, 7) === m.month.slice(0, 7) ? (
-                              <CorrectionForm
-                                target={{ kind: "ibc", month: m.month }}
-                                earliest={earliest}
-                                label={`el IBC de ${formatPeriodDay(m.month)}`}
-                              />
-                            ) : null}
-                          </div>
-                        ) : null}
-                        <Corrections items={m.corrections} testId={`ibc-corrections-${m.month.slice(0, 7)}`} />
-                      </td>
-                      <td className="py-2.5 text-right align-top font-semibold">
-                        {m.ratePct === null ? <Badge variant="butter">Falta</Badge> : pct(m.ratePct)}
-                      </td>
-                      <td className="py-2.5 text-right align-top text-muted-foreground">
-                        {m.capPct === null ? "—" : pct(m.capPct)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-muted-foreground">
+                    <th className="pb-2 font-medium">Mes</th>
+                    <th className="pb-2 text-right font-medium">IBC</th>
+                    <th className="pb-2 text-right font-medium">Tope (1,5 × IBC)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {months.map((m) => {
+                    const earliest = m.usedUntil === null ? null : earliestCorrectionDay(today, m.usedUntil);
+                    return (
+                      <tr key={m.month} data-testid={`ibc-${m.month.slice(0, 7)}`}>
+                        <td className="py-2.5 align-top">
+                          {formatPeriodDay(m.month)}
+                          {m.usedUntil !== null ? (
+                            <div className="mt-1 flex flex-wrap items-center gap-2">
+                              {IN_USE}
+                              {canEdit && earliest !== null && earliest.slice(0, 7) === m.month.slice(0, 7) ? (
+                                <CorrectionForm
+                                  target={{ kind: "ibc", month: m.month }}
+                                  earliest={earliest}
+                                  label={`el IBC de ${formatPeriodDay(m.month)}`}
+                                />
+                              ) : null}
+                            </div>
+                          ) : null}
+                          <Corrections items={m.corrections} testId={`ibc-corrections-${m.month.slice(0, 7)}`} />
+                        </td>
+                        <td className="py-2.5 text-right align-top font-semibold">
+                          {m.ratePct === null ? <Badge variant="butter">Falta</Badge> : pct(m.ratePct)}
+                        </td>
+                        <td className="py-2.5 text-right align-top text-muted-foreground">
+                          {m.capPct === null ? "—" : pct(m.capPct)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </CardContent>
         </Card>
       </div>

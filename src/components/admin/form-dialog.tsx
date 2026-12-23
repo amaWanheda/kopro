@@ -129,7 +129,8 @@ export function FormDialog<T>({
               {error.message}
             </p>
           ) : null}
-          <div className="mt-2 flex justify-end gap-2">
+          {/* Botones siempre a la vista: fijos al pie del diálogo cuando el contenido se desplaza. */}
+          <div className="mt-2 flex justify-end gap-2 max-sm:sticky max-sm:bottom-0 max-sm:z-10 max-sm:-mx-5 max-sm:-mb-5 max-sm:border-t max-sm:bg-background max-sm:px-5 max-sm:py-3">
             {notices ? (
               <Button type="button" variant="ghost" onClick={() => setNotices(null)}>
                 Volver
@@ -293,7 +294,7 @@ export function CheckboxListField({
       <ul className="max-h-56 overflow-y-auto rounded-md border p-2">
         {options.map((o) => (
           <li key={o.value} hidden={needle !== "" && !o.label.toLocaleLowerCase("es").includes(needle)}>
-            <label className="flex cursor-pointer items-center gap-2 rounded px-1 py-1.5 text-sm hover:bg-muted">
+            <label className="flex cursor-pointer items-center gap-2 rounded px-1 py-1.5 text-sm hover:bg-muted max-lg:min-h-11">
               <input
                 type="checkbox"
                 name={name}

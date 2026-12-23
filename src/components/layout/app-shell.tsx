@@ -50,7 +50,7 @@ export function AppShell({
           {children}
         </main>
         {/* En el celular deja libre el espacio de la barra inferior. */}
-        <SiteFooter className="pb-24 lg:pb-5 print:hidden" />
+        <SiteFooter className="pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-5 print:hidden" />
       </div>
 
       <BottomNav section={section} showProjects={showProjects} />

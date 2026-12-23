@@ -37,7 +37,7 @@ export function PaymentHistory({ rows, compact = false }: { rows: LotPaymentHist
             <p className={cn("truncate font-semibold", compact && "text-sm", h.status === "reversed" && "line-through")}>
               {h.receiptNumber === null ? "Pago en Wompi" : `Comprobante n.º ${h.receiptNumber}`}
             </p>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs break-all text-muted-foreground">
               {formatDate(h.date)} · Ref. {h.reference}
             </p>
             {h.status === "reversed" ? (
@@ -51,7 +51,7 @@ export function PaymentHistory({ rows, compact = false }: { rows: LotPaymentHist
             {h.receiptNumber !== null && !compact ? (
               <Link
                 href={`/portal/pagos/${h.id}/comprobante`}
-                className="text-xs font-semibold text-primary underline-offset-2 hover:underline"
+                className="inline-flex min-h-11 items-center text-xs font-semibold text-primary underline-offset-2 hover:underline lg:min-h-0"
               >
                 Ver comprobante n.º {h.receiptNumber}
               </Link>

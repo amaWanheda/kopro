@@ -180,7 +180,7 @@ export function FeesTable({
       expanded={expanded}
       renderExpanded={(group) => <GroupLots projectId={projectId} group={group} />}
       toolbar={
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <PeriodFilter
             periods={periods}
             from={from}

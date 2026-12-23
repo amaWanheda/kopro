@@ -164,7 +164,7 @@ export function PayForm({
         checked={mode === value}
         disabled={busy}
         onChange={() => setMode(value)}
-        className="mt-1 size-4 accent-primary"
+        className="mt-1 size-4 shrink-0 accent-primary"
       />
       <span>
         <span className="block font-semibold">{title}</span>

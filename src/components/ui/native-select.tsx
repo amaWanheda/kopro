@@ -9,7 +9,7 @@ function NativeSelect({ className, children, ...props }: React.ComponentProps<"s
     <div className={cn("relative min-w-0", className)}>
       <select
         data-slot="native-select"
-        className="h-11 w-full min-w-0 cursor-pointer appearance-none truncate rounded-xl border border-input bg-card pr-9 pl-4 text-base shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive md:text-sm"
+        className="h-11 w-full min-w-0 cursor-pointer appearance-none truncate rounded-xl border border-input bg-card pr-9 pl-4 text-base shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive lg:text-sm"
         {...props}
       >
         {children}

@@ -50,3 +50,6 @@ next-env.d.ts
 
 # correos de desarrollo (pueden llevar enlaces de acceso)
 /.mail-outbox/
+
+# capturas de la revisión móvil (antes/después)
+/.capturas-movil/

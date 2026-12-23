@@ -51,7 +51,7 @@ export default async function AdminPaymentsPage({ searchParams }: PageProps<"/ad
           </>
         }
       />
-      <section aria-label="Totales del periodo" className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-5" data-testid="payment-totals">
+      <section aria-label="Totales del periodo" className="mb-6 grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 lg:grid-cols-5" data-testid="payment-totals">
         <StatCard label="Recaudado" value={formatCOP(totals.collected)} hint="Pagos aplicados" icon={Wallet} tone="mint" />
         <StatCard label="Capital" value={formatCOP(totals.capital)} icon={Landmark} tone="sky" />
         <StatCard label="Intereses" value={formatCOP(totals.interest)} icon={Coins} tone="butter" />

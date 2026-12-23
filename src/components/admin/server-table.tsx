@@ -127,7 +127,7 @@ export function ServerTable<T extends { id: string }>({
                             {header.column.getCanSort() ? (
                               <button
                                 type="button"
-                                className="-ml-1 inline-flex items-center gap-1 rounded px-1 font-semibold hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+                                className="-ml-1 inline-flex items-center gap-1 rounded px-1 font-semibold max-lg:min-h-11 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
                                 disabled={!canSort}
                                 onClick={header.column.getToggleSortingHandler()}
                               >

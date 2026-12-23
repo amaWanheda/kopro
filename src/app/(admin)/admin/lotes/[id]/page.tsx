@@ -55,7 +55,7 @@ export default async function LotAccountPage({ params }: PageProps<"/admin/lotes
 
       {balance.ok ? (
         <>
-          <section aria-label="Saldo del lote" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <section aria-label="Saldo del lote" className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 lg:grid-cols-4">
             <StatCard label="Capital pendiente" value={formatCOP(balance.data.due.capital)} icon={Receipt} tone="sky" />
             <StatCard label="Mora" value={formatCOP(balance.data.due.interest)} icon={AlertTriangle} tone="rose" />
             <StatCard
@@ -140,7 +140,7 @@ export default async function LotAccountPage({ params }: PageProps<"/admin/lotes
         </Card>
       ) : null}
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card className="self-start">
           <CardHeader>
             <CardTitle>Pagos</CardTitle>
@@ -154,7 +154,7 @@ export default async function LotAccountPage({ params }: PageProps<"/admin/lotes
                   <li key={p.id} className="py-3 first:pt-0 last:pb-0" data-testid="lot-payment">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <Link href={`/admin/pagos/${p.id}`} className="font-medium underline-offset-4 hover:underline">
+                        <Link href={`/admin/pagos/${p.id}`} className="inline-flex min-h-11 items-center font-medium break-all underline-offset-4 hover:underline lg:min-h-0">
                           {p.reference}
                         </Link>
                         <p className="text-xs text-muted-foreground">{formatDateTime(p.date)}</p>

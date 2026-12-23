@@ -73,7 +73,7 @@ export default async function PaymentDetailPage({ params }: PageProps<"/admin/pa
           </>
         }
       />
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card className="self-start">
           <CardHeader>
             <CardTitle>Resumen</CardTitle>
@@ -124,26 +124,28 @@ export default async function PaymentDetailPage({ params }: PageProps<"/admin/pa
                 {record.paymentId ? "El pago no imputó a cuotas: todo quedó como saldo a favor." : "Sin imputación: el pago no se aplicó."}
               </p>
             ) : (
-              <table className="w-full text-sm" aria-label="Imputación por cuota">
-                <thead>
-                  <tr className="text-left text-xs text-muted-foreground">
-                    <th className="pb-2 font-medium">Cuota</th>
-                    <th className="pb-2 text-right font-medium">Intereses</th>
-                    <th className="pb-2 text-right font-medium">Capital</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {allocations.map((a) => (
-                    <tr key={a.feeId}>
-                      <td className="py-2">
-                        {FEE_CONCEPT_LABELS[a.kind]} · {formatPeriodDay(a.period)}
-                      </td>
-                      <td className="py-2 text-right tabular-nums">{formatCOP(a.interest)}</td>
-                      <td className="py-2 text-right tabular-nums">{formatCOP(a.capital)}</td>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm" aria-label="Imputación por cuota">
+                  <thead>
+                    <tr className="text-left text-xs text-muted-foreground">
+                      <th className="pb-2 font-medium">Cuota</th>
+                      <th className="pb-2 text-right font-medium">Intereses</th>
+                      <th className="pb-2 text-right font-medium">Capital</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y">
+                    {allocations.map((a) => (
+                      <tr key={a.feeId}>
+                        <td className="py-2">
+                          {FEE_CONCEPT_LABELS[a.kind]} · {formatPeriodDay(a.period)}
+                        </td>
+                        <td className="py-2 pl-3 text-right whitespace-nowrap tabular-nums">{formatCOP(a.interest)}</td>
+                        <td className="py-2 pl-3 text-right whitespace-nowrap tabular-nums">{formatCOP(a.capital)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </CardContent>
         </Card>

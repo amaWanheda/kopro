@@ -55,7 +55,7 @@ export function CurrentFeeChoice({ info }: { info: CurrentMonthFeeInfo }) {
       </p>
       <div role="radiogroup" aria-label="Cuota del mes en curso" className="flex flex-col gap-2">
         {CURRENT_FEE_OPTIONS.map((value) => (
-          <label key={value} className="flex items-start gap-2 text-sm">
+          <label key={value} className="flex items-start gap-2 text-sm max-lg:min-h-11 max-lg:py-1">
             <input
               type="radio"
               name="currentFeeOption"

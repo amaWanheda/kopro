@@ -29,7 +29,9 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border bg-background p-6 shadow-lg outline-hidden",
+          "fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-2xl border bg-background p-6 shadow-lg outline-hidden",
+          // En el celular, arriba: el teclado tapa la parte de abajo de la pantalla, no el diálogo.
+          "max-sm:top-[max(1rem,env(safe-area-inset-top))] max-sm:translate-y-0 max-sm:p-5",
           className,
         )}
         {...props}
@@ -37,7 +39,7 @@ function DialogContent({
         {children}
         <DialogPrimitive.Close
           aria-label="Cerrar"
-          className="absolute top-4 right-4 grid size-8 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="absolute top-4 right-4 grid size-8 max-lg:top-2 max-lg:right-2 max-lg:size-11 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
           <X className="size-4" />
         </DialogPrimitive.Close>

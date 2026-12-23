@@ -40,12 +40,16 @@ export default async function PortalHomePage() {
           <h1 className="text-3xl md:text-4xl">{session.lotLabel}</h1>
         </div>
 
-        <section className="relative overflow-hidden rounded-[1.75rem] bg-gradient-to-br from-lavender via-sky to-mint p-6 md:p-8">
+        <section className="@container relative overflow-hidden rounded-[1.75rem] bg-gradient-to-br from-lavender via-sky to-mint p-6 md:p-8">
           <div aria-hidden="true" className="absolute -top-10 -right-10 size-40 rounded-full bg-white/40 blur-2xl" />
           <p className="relative text-sm font-semibold text-lavender-ink">Saldo a pagar</p>
           {balance ? (
             <>
-              <p className="relative mt-1 text-5xl font-semibold tracking-tight md:text-6xl" data-testid="home-balance">
+              {/* El saldo se ajusta al ancho de la tarjeta para que un importe largo no se corte. */}
+              <p
+                className="relative mt-1 text-[clamp(1.75rem,12.5cqi,3rem)] font-semibold tracking-tight whitespace-nowrap md:text-6xl"
+                data-testid="home-balance"
+              >
                 {formatCOP(balance.total)}
               </p>
               <p className="relative mt-2 text-sm text-foreground/70">
@@ -63,7 +67,7 @@ export default async function PortalHomePage() {
                   {balance.fees.map((fee) => (
                     <li key={fee.feeId} className="rounded-2xl bg-white/60 p-4" data-testid="home-fee">
                       <p className="text-sm font-semibold">{feeLabel(fee)}</p>
-                      <dl className="mt-2 grid grid-cols-2 gap-y-0.5 text-sm">
+                      <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 text-sm [&_dd]:whitespace-nowrap [&_dd]:tabular-nums">
                         <dt className="text-foreground/70">Capital</dt>
                         <dd className="text-right">{formatCOP(fee.capital)}</dd>
                         <dt className="text-foreground/70">Mora al día de hoy</dt>

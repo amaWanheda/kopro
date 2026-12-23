@@ -87,11 +87,11 @@ export default async function PaymentResultPage({ searchParams }: PageProps<"/po
       </Card>
       <div className="mt-6 flex flex-col gap-3 sm:flex-row">
         {view.retry ? (
-          <Button asChild size="lg" className="flex-1">
+          <Button asChild size="lg" className="sm:flex-1">
             <Link href="/portal/pagar">Intentar de nuevo</Link>
           </Button>
         ) : null}
-        <Button asChild size="lg" variant={view.retry ? "outline" : "default"} className="flex-1">
+        <Button asChild size="lg" variant={view.retry ? "outline" : "default"} className="sm:flex-1">
           <Link href="/portal/pagos">Ver mis pagos</Link>
         </Button>
       </div>

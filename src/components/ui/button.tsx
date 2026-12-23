@@ -20,10 +20,11 @@ const buttonVariants = cva(
           "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/30",
       },
       size: {
-        default: "h-10 px-5",
-        sm: "h-8 px-3.5 text-xs",
+        // Por debajo de `lg` (celular y tableta), zona táctil de 44 px como mínimo.
+        default: "h-10 px-5 max-lg:h-11",
+        sm: "h-8 px-3.5 text-xs max-lg:h-11 max-lg:px-4 max-lg:text-sm",
         lg: "h-12 px-7 text-base",
-        icon: "size-10",
+        icon: "size-10 max-lg:size-11",
       },
     },
     defaultVariants: {

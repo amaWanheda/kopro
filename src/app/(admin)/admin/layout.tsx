@@ -37,14 +37,15 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
           {showSwitcher ? (
             <ProjectSwitcher projects={projects} activeId={session.projectId} />
           ) : (
-            <div className="flex min-w-0 items-center gap-2 rounded-full border bg-card px-3 py-1.5 text-sm">
+            <div className="flex min-w-0 items-center gap-2 rounded-full border bg-card px-3 py-1.5 text-sm" title={session.projectName}>
               <Building2 className="size-4 shrink-0 text-primary" />
               <span className="truncate font-medium">{session.projectName}</span>
             </div>
           )}
           <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
-            <div className="text-right text-sm leading-tight">
-              <p className="hidden font-semibold sm:block">{session.userName}</p>
+            {/* En el celular el rol se ve en Mi cuenta: el espacio es para el proyecto. */}
+            <div className="hidden text-right text-sm leading-tight sm:block">
+              <p className="font-semibold">{session.userName}</p>
               <p className="text-xs text-muted-foreground">
                 {STAFF_ROLE_LABELS[session.role]}
               </p>

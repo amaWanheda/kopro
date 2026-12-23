@@ -48,6 +48,8 @@ export type SectionInfo = {
   tone: Tone;
   /** Solo para el superadmin. */
   superadminOnly?: boolean;
+  /** Etiqueta corta para la barra inferior del celular, si `name` no cabe en una línea. */
+  shortName?: string;
 };
 
 export const COMING_SOON_LABEL = "Próximamente";
@@ -62,7 +64,7 @@ export const ADMIN_SECTIONS: readonly SectionInfo[] = [
   { slug: "residentes", name: "Residentes", description: "Residentes y su autorización de datos.", href: "/admin/residentes", status: "available", tone: "sky" },
   { slug: "usuarios", name: "Usuarios", description: "Usuarios de la administración.", href: "/admin/usuarios", status: "available", tone: "lavender", superadminOnly: true },
   { slug: "proyectos", name: "Proyectos", description: "Proyectos del sistema.", href: "/admin/proyectos", status: "available", tone: "butter", superadminOnly: true },
-  { slug: "pagos", name: "Pagos en línea", description: "Pagos PSE, comprobantes y exportación contable.", href: "/admin/pagos", status: "available", tone: "mint" },
+  { slug: "pagos", name: "Pagos en línea", shortName: "Pagos", description: "Pagos PSE, comprobantes y exportación contable.", href: "/admin/pagos", status: "available", tone: "mint" },
   { slug: "cuotas", name: "Cuotas", description: "Cuotas ordinarias, extraordinarias y multas.", href: "/admin/cuotas", status: "available", tone: "peach" },
   { slug: "mora", name: "Mora", description: "Tasa de mora e IBC certificado de cada mes.", href: "/admin/mora", status: "available", tone: "rose" },
   { slug: "alertas", name: "Alertas de pagos", description: "Pagos que requieren revisión.", href: "/admin/alertas", status: "available", tone: "butter" },

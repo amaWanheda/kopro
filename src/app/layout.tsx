@@ -28,6 +28,8 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  // Con el teclado abierto, Android encoge la ventana (dvh) y los diálogos siguen enteros a la vista.
+  interactiveWidget: "resizes-content",
 };
 
 /** Conecta los colores de la marca con el tema (`globals.css`). */

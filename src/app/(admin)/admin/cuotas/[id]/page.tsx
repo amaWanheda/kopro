@@ -58,7 +58,7 @@ export default async function FeeDetailPage({ params }: PageProps<"/admin/cuotas
           </>
         }
       />
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card className="self-start">
           <CardHeader>
             <CardTitle>Resumen</CardTitle>

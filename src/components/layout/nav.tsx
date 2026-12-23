@@ -13,6 +13,8 @@ export type Section = Area;
 type NavItem = {
   href: string;
   label: string;
+  /** Etiqueta de la barra inferior (más corta si hace falta). */
+  shortLabel: string;
   icon: LucideIcon;
   /** Sección «coming_soon»: se muestra con candado y sin enlace. */
   locked: boolean;
@@ -34,12 +36,13 @@ function buildNav(area: Area, showProjects: boolean) {
         slug: s.slug,
         href: s.href,
         label: s.name,
+        shortLabel: s.shortName ?? s.name,
         icon: sectionIcon(area, s.slug),
         locked: s.status === "coming_soon",
         exact: s.href === `/${area}`,
       }),
     );
-  const more: NavItem = { href: `/${area}/secciones`, label: "Más", icon: LayoutGrid, locked: false, exact: true };
+  const more: NavItem = { href: `/${area}/secciones`, label: "Más", shortLabel: "Más", icon: LayoutGrid, locked: false, exact: true };
   return {
     sidebar: items,
     mobile: [...MOBILE[area].flatMap((slug) => items.filter((i) => i.slug === slug)), more],
@@ -135,7 +138,7 @@ export function BottomNav({ section, showProjects }: NavProps) {
                 href={item.href}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "flex flex-col items-center gap-1 py-2.5 text-[11px] font-medium text-muted-foreground",
+                  "flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 px-1 py-2 text-center text-[11px] leading-tight font-medium text-muted-foreground",
                   active && "text-primary",
                 )}
               >
@@ -147,7 +150,9 @@ export function BottomNav({ section, showProjects }: NavProps) {
                 >
                   <item.icon className="size-[18px]" />
                 </span>
-                {item.label}
+                <span data-slot="bottom-nav-label" className="block max-w-full truncate whitespace-nowrap">
+                  {item.shortLabel}
+                </span>
               </Link>
             </li>
           );

@@ -12,9 +12,9 @@ export function BalanceList({ balance }: { balance: ResidentBalance }) {
   return (
     <div className="flex flex-col gap-4">
       <Card>
-        <CardContent className="flex flex-col gap-1 py-5">
+        <CardContent className="@container flex flex-col gap-1 py-5">
           <p className="text-sm font-semibold text-muted-foreground">Total a pagar</p>
-          <p className="text-4xl font-semibold tracking-tight" data-testid="balance-total">
+          <p className="text-[clamp(1.75rem,12.5cqi,2.25rem)] font-semibold tracking-tight whitespace-nowrap" data-testid="balance-total">
             {formatCOP(balance.total)}
           </p>
           <p className="text-sm text-muted-foreground">
@@ -44,7 +44,7 @@ export function BalanceList({ balance }: { balance: ResidentBalance }) {
                 {fee.creditApplied > 0 ? (
                   <p className="text-xs text-mint-ink">Tu saldo a favor ya cubrió {formatCOP(fee.creditApplied)}.</p>
                 ) : null}
-                <dl className="grid grid-cols-2 gap-y-1 rounded-xl bg-lavender px-4 py-3 text-sm">
+                <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 rounded-xl bg-lavender px-4 py-3 text-sm [&_dd]:whitespace-nowrap [&_dd]:tabular-nums">
                   <dt className="text-lavender-ink">Capital</dt>
                   <dd className="text-right">{formatCOP(fee.capital)}</dd>
                   <dt className="text-lavender-ink">Mora al día de hoy</dt>
