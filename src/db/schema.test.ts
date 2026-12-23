@@ -311,11 +311,22 @@ describe("pagos", () => {
   });
 
   it("numera los comprobantes sin repetir dentro del proyecto", async () => {
-    await exec(`insert into receipts (id, project_id, payment_id, number) values (uuid(), ${P}, ${PAYMENT}, 1)`);
+    await exec(
+      `insert into receipts (id, project_id, payment_id, number, block_number, lot_number) values (uuid(), ${P}, ${PAYMENT}, 1, '4', '12')`,
+    );
     await rejects(
-      `insert into receipts (id, project_id, payment_id, number) values (uuid(), ${P}, ${PAYMENT}, 2)`,
+      `insert into receipts (id, project_id, payment_id, number, block_number, lot_number) values (uuid(), ${P}, ${PAYMENT}, 2, '4', '12')`,
       /receipts_payment_id_unique/,
     );
+  });
+
+  it("el comprobante guarda manzana y lote con el formato de los lotes", async () => {
+    const receipt = (block: string, lot: string) =>
+      `insert into receipts (id, project_id, payment_id, number, block_number, lot_number) values (uuid(), ${P}, uuid(), 9, ${block}, ${lot})`;
+    await rejects(receipt("null", "'12'"), /block_number/);
+    await rejects(receipt("'4'", "null"), /lot_number/);
+    await rejects(receipt("'04'", "'12'"), /receipts_block_number_format/);
+    await rejects(receipt("'4'", "'a1'"), /receipts_lot_number_format/);
   });
 });
 

@@ -718,7 +718,7 @@ test("comprobante: el residente lo abre desde su historial y lo imprime; otro lo
   await expect(page.getByTestId("receipt-amount")).toHaveText(formatCOP(expected.total));
 });
 
-test("estado de cuenta del lote: desde /admin/lotes, con las mismas cifras que el portal", async ({ page }) => {
+test("saldos del lote: desde /admin/lotes, con las mismas cifras que el portal", async ({ page }) => {
   const project = await loginResident(page, { fees: FEES, ...SETTINGS });
   const expected = expectedBalance();
   await expect(page.getByTestId("home-balance")).toHaveText(formatCOP(expected.total));
@@ -726,7 +726,7 @@ test("estado de cuenta del lote: desde /admin/lotes, con las mismas cifras que e
   // El consejo (solo lectura) también lo ve.
   await loginStaff(page, project, "consejo");
   await page.goto("/admin/lotes");
-  await page.getByRole("link", { name: "Estado de cuenta de la manzana 4, lote 12" }).click();
+  await page.getByRole("link", { name: "Saldos de la manzana 4, lote 12" }).click();
   await expect(page).toHaveURL(/\/admin\/lotes\/[0-9a-f-]{36}$/);
   await expect(page.getByRole("heading", { name: "Manzana 4 · Lote 12" })).toBeVisible();
 
@@ -742,22 +742,22 @@ test("estado de cuenta del lote: desde /admin/lotes, con las mismas cifras que e
   }
 });
 
-test("estado de cuenta del lote: si falta el IBC, dice cuál a la administración y enlaza a Mora", async ({ page }) => {
+test("saldos del lote: si falta el IBC, dice cuál a la administración y enlaza a Mora", async ({ page }) => {
   const project = await loginResident(page, { fees: [{ period: "2020-01-01", amount: 300_000 }], lateRatePct: "25" });
   await loginStaff(page, project, "admin");
   await page.goto("/admin/lotes");
-  await page.getByRole("link", { name: "Estado de cuenta de la manzana 4, lote 12" }).click();
+  await page.getByRole("link", { name: "Saldos de la manzana 4, lote 12" }).click();
   const alert = page.getByTestId("missing-parameter");
   await expect(alert).toContainText("Falta registrar el IBC certificado de 2020-01.");
   await expect(alert).not.toContainText(BALANCE_UNAVAILABLE);
   await expect(alert.getByRole("link", { name: "Registrar en Mora" })).toHaveAttribute("href", "/admin/mora");
 });
 
-test("estado de cuenta del lote: otro proyecto no lo abre por URL", async ({ page }) => {
+test("saldos del lote: otro proyecto no lo abre por URL", async ({ page }) => {
   const project = await loginResident(page, { fees: FEES, ...SETTINGS });
   await loginStaff(page, project, "admin");
   await page.goto("/admin/lotes");
-  const lotUrl = await page.getByRole("link", { name: "Estado de cuenta de la manzana 4, lote 12" }).getAttribute("href");
+  const lotUrl = await page.getByRole("link", { name: "Saldos de la manzana 4, lote 12" }).getAttribute("href");
   expect(lotUrl).toMatch(/^\/admin\/lotes\/[0-9a-f-]{36}$/);
 
   // Otro proyecto: el lote no existe para él.

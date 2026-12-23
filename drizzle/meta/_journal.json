@@ -36,6 +36,13 @@
       "when": 1797981132780,
       "tag": "0004_staff_project_access",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1797987455142,
+      "tag": "0005_receipts_lot_snapshot",
+      "breakpoints": true
     }
   ]
 }

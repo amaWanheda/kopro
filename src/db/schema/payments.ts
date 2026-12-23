@@ -212,7 +212,11 @@ export const paymentAllocations = mysqlTable(
   ],
 );
 
-/** Comprobante de pago. Uno por pago, con consecutivo por proyecto. Inmutable. */
+/**
+ * Comprobante de pago. Uno por pago, con consecutivo por proyecto. Inmutable.
+ * Guarda la manzana y el lote que tenía el lote al emitirlo: si después se
+ * renumera, el comprobante sigue diciendo lo mismo.
+ */
 export const receipts = mysqlTable(
   "receipts",
   {
@@ -220,6 +224,8 @@ export const receipts = mysqlTable(
     projectId: uuid("project_id").notNull(),
     paymentId: uuid("payment_id").notNull().unique(),
     number: int("number").notNull(),
+    blockNumber: varchar("block_number", { length: 5 }).notNull(),
+    lotNumber: varchar("lot_number", { length: 5 }).notNull(),
     issuedAt: utcDatetime("issued_at").notNull().default(utcNow),
   },
   (t) => [
@@ -230,6 +236,9 @@ export const receipts = mysqlTable(
       foreignColumns: [payments.projectId, payments.id],
     }),
     check("receipts_number_positive", sql`${t.number} > 0`),
+    // Mismo formato que `lots`.
+    check("receipts_block_number_format", sql`${t.blockNumber} regexp '(?-i)^[1-9A-Z][0-9A-Z]{0,4}$'`),
+    check("receipts_lot_number_format", sql`${t.lotNumber} regexp '(?-i)^[1-9A-Z][0-9A-Z]{0,4}$'`),
   ],
 );
 

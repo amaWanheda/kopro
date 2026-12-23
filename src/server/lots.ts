@@ -4,7 +4,9 @@ import { and, count, eq, inArray, isNull, or, sql, type AnyColumn, type SQL } fr
 
 import { PAGE_SIZE } from "@/config/lots";
 import { EXPORT_ROLES, WRITE_ROLES } from "@/config/roles";
-import { lotResidents, lots, residents } from "@/db/schema";
+import { adjustments, fees, lotResidents, lots, payments, residents } from "@/db/schema";
+import { toBogotaDay } from "@/lib/dates";
+import { formatCOP } from "@/lib/money";
 import type { LotFilters, LotInput } from "@/lib/validation/lot";
 
 import { recordAudit } from "./audit";
@@ -12,6 +14,7 @@ import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
 import { toSafeInteger } from "./db-values";
 import { uniqueViolation, UserError } from "./errors";
+import { balanceSnapshot, type LotBalanceSnapshot } from "./lot-balance";
 import { assertRole } from "./session";
 import { inTransaction } from "./transaction";
 
@@ -225,18 +228,139 @@ export async function createLot(db: Db, session: ProjectSession, input: LotInput
   );
 }
 
+/** Avisos que la administración confirma antes de guardar la edición de un lote. */
+export const LOT_UPDATE_WARNING_KINDS = ["identity", "balance"] as const;
+export type LotUpdateWarningKind = (typeof LOT_UPDATE_WARNING_KINDS)[number];
+
+export type LotUpdateWarning =
+  /** Cambia la manzana o el número de un lote con residente o con movimientos. */
+  | { kind: "identity"; message: string }
+  /** Pasa de vendido a disponible (sin residente) con deuda, saldo a favor o saldo sin calcular. */
+  | { kind: "balance"; message: string; balance: LotBalanceSnapshot };
+
+const WITH_RESIDENT =
+  "Este lote tiene un residente asignado. Quítalo en Residentes antes de pasarlo a disponible.";
+const KEPT = "Las cuotas y los pagos se conservan.";
+const UNCONFIRMED = "Revisa los avisos de este cambio y confírmalos antes de guardar.";
+
+/** ¿Hay al menos una fila del lote en la tabla? Siempre dentro del proyecto. */
+async function hasRows(
+  db: Db,
+  table: typeof fees | typeof payments | typeof adjustments,
+  projectId: string,
+  lotId: string,
+): Promise<boolean> {
+  const rows = await db
+    .select({ one: sql`1` })
+    .from(table)
+    .where(and(eq(table.projectId, projectId), eq(table.lotId, lotId)))
+    .limit(1);
+  return rows.length > 0;
+}
+
+function balanceMessage(balance: LotBalanceSnapshot): string | null {
+  if (!balance.ok) {
+    return "No se pudo calcular el saldo del lote porque falta un parámetro de mora. El próximo residente asignado recibirá el saldo que tenga.";
+  }
+  const owed = balance.capital + balance.interest;
+  const debt = `una deuda de ${formatCOP(owed)} (capital ${formatCOP(balance.capital)}, mora ${formatCOP(balance.interest)})`;
+  const credit = `un saldo a favor de ${formatCOP(balance.credit)}`;
+  if (owed > 0 && balance.credit > 0) {
+    return `El lote queda disponible con ${debt} y ${credit}. El próximo residente asignado los recibirá.`;
+  }
+  if (owed > 0) return `El lote queda disponible con ${debt}. El próximo residente asignado la recibirá.`;
+  if (balance.credit > 0) return `El lote queda disponible con ${credit}. El próximo residente asignado lo recibirá.`;
+  return null;
+}
+
+/**
+ * Revisa una edición sobre el lote tal como está (`current`) y devuelve sus
+ * avisos. Lanza `UserError` (campo `status`) si un lote vendido con residente
+ * pasaría a disponible: el residente se quita en Residentes. Única fuente de
+ * la regla: la usan la vista previa y `updateLot`, dentro de su transacción.
+ */
+async function lotUpdateWarnings(
+  db: Db,
+  projectId: string,
+  current: LotRow,
+  input: LotInput,
+  asOf: string,
+  { lockResident }: { lockResident: boolean },
+): Promise<LotUpdateWarning[]> {
+  const holderQuery = db
+    .select({ residentId: lotResidents.residentId })
+    .from(lotResidents)
+    .where(and(eq(lotResidents.projectId, projectId), eq(lotResidents.lotId, current.id)));
+  const hasResident = (await (lockResident ? holderQuery.for("update") : holderQuery)).length > 0;
+
+  const releases = current.status === "sold" && input.status === "available";
+  if (releases && hasResident) throw new UserError(WITH_RESIDENT, "status");
+
+  const warnings: LotUpdateWarning[] = [];
+  const renamed = current.blockNumber !== input.blockNumber || current.lotNumber !== input.lotNumber;
+  if (renamed) {
+    const hasMovements =
+      (await hasRows(db, fees, projectId, current.id)) ||
+      (await hasRows(db, payments, projectId, current.id)) ||
+      (await hasRows(db, adjustments, projectId, current.id));
+    if (hasResident) {
+      warnings.push({
+        kind: "identity",
+        message: `El residente tendrá que ingresar con la manzana y el lote nuevos. ${KEPT}`,
+      });
+    } else if (hasMovements) {
+      warnings.push({ kind: "identity", message: KEPT });
+    }
+  }
+  if (releases) {
+    const balance = await balanceSnapshot(db, projectId, current.id, asOf);
+    const message = balanceMessage(balance);
+    if (message) warnings.push({ kind: "balance", message, balance });
+  }
+  return warnings;
+}
+
+const NOT_IN_PROJECT = "El lote no existe en este proyecto.";
+
+/** Avisos de una edición, sin escribir nada. Lanza el mismo error que `updateLot` si está bloqueada. */
+export async function previewLotUpdate(
+  db: Db,
+  session: ProjectSession,
+  lotId: string,
+  input: LotInput,
+  now: Date = new Date(),
+): Promise<LotUpdateWarning[]> {
+  assertRole(session, WRITE_ROLES);
+  const [current] = await db
+    .select(columns)
+    .from(lots)
+    .where(and(eq(lots.id, lotId), eq(lots.projectId, session.projectId)));
+  if (!current) throw new UserError(NOT_IN_PROJECT);
+  return lotUpdateWarnings(db, session.projectId, current, input, toBogotaDay(now), { lockResident: false });
+}
+
+/**
+ * Edita un lote. Recalcula los avisos con el lote bloqueado: si alguno no
+ * viene en `accepted`, no guarda nada (la regla no depende del formulario).
+ */
 export async function updateLot(
   db: Db,
   session: ProjectSession,
   lotId: string,
   input: LotInput,
+  { accepted = [], now = new Date() }: { accepted?: readonly LotUpdateWarningKind[]; now?: Date } = {},
 ): Promise<void> {
   assertRole(session, WRITE_ROLES);
   const where = and(eq(lots.id, lotId), eq(lots.projectId, session.projectId));
   await rejectDuplicate(() =>
     inTransaction(db, async (tx) => {
       const [current] = await tx.select(columns).from(lots).where(where).for("update");
-      if (!current) throw new UserError("El lote no existe en este proyecto.");
+      if (!current) throw new UserError(NOT_IN_PROJECT);
+      // Con el lote bloqueado, una asignación simultánea espera o ya se ve aquí.
+      const warnings = await lotUpdateWarnings(tx, session.projectId, current, input, toBogotaDay(now), {
+        lockResident: true,
+      });
+      if (warnings.some((w) => !accepted.includes(w.kind))) throw new UserError(UNCONFIRMED);
       // La fila está bloqueada: se actualiza y se relee (sin cambios, MariaDB informa 0 filas afectadas).
       await tx.update(lots).set(input).where(where);
       const [updated] = await tx.select(columns).from(lots).where(where);

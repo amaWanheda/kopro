@@ -12,7 +12,7 @@ import {
 import { areaToInput } from "@/lib/area";
 import type { LotRow } from "@/server/lots";
 
-import { saveLotAction } from "./actions";
+import { previewLotUpdateAction, saveLotAction } from "./actions";
 
 export function LotForm({
   projectId,
@@ -27,7 +27,9 @@ export function LotForm({
     <FormDialog
       trigger={trigger}
       title={lot ? "Editar lote" : "Crear lote"}
-      action={(data) => saveLotAction(projectId, lot?.id ?? null, Object.fromEntries(data))}
+      action={(data, accepted) => saveLotAction(projectId, lot?.id ?? null, Object.fromEntries(data), accepted)}
+      // Al editar, el servidor revisa primero si el cambio tiene avisos que confirmar.
+      review={lot ? (data) => previewLotUpdateAction(projectId, lot.id, Object.fromEntries(data)) : undefined}
     >
       <div className="grid grid-cols-2 gap-4">
         <TextField label="Manzana" name="blockNumber" defaultValue={lot?.blockNumber} />

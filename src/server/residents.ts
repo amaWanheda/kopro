@@ -22,8 +22,8 @@ import { revokeResidentSessions } from "./auth/resident-sessions";
 import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
 import { uniqueViolation, UserError } from "./errors";
+import { balanceSnapshot, type LotBalanceSnapshot } from "./lot-balance";
 import { naturalOrder } from "./lots";
-import { BalanceUnavailableError, computeLotBalance } from "./payments/lot-fees";
 import { assertRole } from "./session";
 import { inTransaction } from "./transaction";
 
@@ -453,12 +453,6 @@ export async function updateResident(
   );
 }
 
-/** Saldo de un lote al dar de baja a su residente. El saldo es del lote, no del residente. */
-export type LotBalanceSnapshot =
-  | { ok: true; capital: number; interest: number; credit: number }
-  /** Falta un parámetro de mora (IBC o tasa): no se supone ningún valor. */
-  | { ok: false; reason: string };
-
 export type DeletionLot = {
   lotId: string;
   blockNumber: string;
@@ -466,17 +460,6 @@ export type DeletionLot = {
   balance: LotBalanceSnapshot;
 };
 export type ResidentDeletionPreview = { fullName: string; lots: DeletionLot[] };
-
-/** Mismo cálculo que el portal y el estado de cuenta (`computeLotBalance` → `lotStatement`). */
-async function balanceSnapshot(db: Db, projectId: string, lotId: string, asOf: string): Promise<LotBalanceSnapshot> {
-  try {
-    const { capital, interest, credit } = await computeLotBalance(db, { projectId, lotId }, asOf);
-    return { ok: true, capital, interest, credit };
-  } catch (error) {
-    if (error instanceof BalanceUnavailableError) return { ok: false, reason: error.reason };
-    throw error;
-  }
-}
 
 const NOT_FOUND = "El residente no existe en este proyecto.";
 

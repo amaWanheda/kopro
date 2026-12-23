@@ -617,7 +617,20 @@ export async function writeApprovedPayment(
     .from(receipts)
     .where(eq(receipts.projectId, scope.projectId));
   const receiptNumber = (last?.number ?? 0) + 1;
-  await db.insert(receipts).values({ projectId: scope.projectId, paymentId: payment.id, number: receiptNumber });
+  // La manzana y el lote de hoy quedan en el comprobante (el lote ya está bloqueado por `planApprovedPayment`).
+  const [lot] = await db
+    .select({ blockNumber: lots.blockNumber, lotNumber: lots.lotNumber })
+    .from(lots)
+    .where(and(eq(lots.projectId, scope.projectId), eq(lots.id, scope.lotId)))
+    .for("update");
+  if (!lot) throw new Error("El lote del pago no existe en su proyecto.");
+  await db.insert(receipts).values({
+    projectId: scope.projectId,
+    paymentId: payment.id,
+    number: receiptNumber,
+    blockNumber: lot.blockNumber,
+    lotNumber: lot.lotNumber,
+  });
 
   await audit(db, actor, {
     projectId: scope.projectId,

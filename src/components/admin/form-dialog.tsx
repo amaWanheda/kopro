@@ -9,6 +9,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { TriangleAlert } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -26,34 +27,66 @@ import type { ActionResult } from "@/lib/action-result";
 
 const FieldErrors = createContext<Record<string, string>>({});
 
-/** Formulario en un diálogo: valida el servidor y muestra el mensaje en cada campo. */
+/** Aviso que hay que confirmar antes de guardar. `kind` se devuelve al servidor al confirmar. */
+export type ReviewNotice = { kind: string; message: string };
+
+/**
+ * Formulario en un diálogo: valida el servidor y muestra el mensaje en cada campo.
+ *
+ * Con `review` (opcional), al guardar pide primero los avisos del cambio: sin
+ * avisos guarda directamente; con avisos los muestra en el mismo diálogo, sin
+ * perder lo escrito, con «Volver» y «Confirmar cambios». Cambiar un campo los
+ * descarta y obliga a revisar de nuevo. `action` recibe los avisos confirmados.
+ */
 export function FormDialog<T>({
   trigger,
   title,
   description,
   submitLabel = "Guardar",
   action,
+  review,
   children,
 }: {
   trigger: ReactNode;
   title: string;
   description?: ReactNode;
   submitLabel?: string;
-  action: (data: FormData) => Promise<ActionResult<T>>;
+  action: (data: FormData, accepted: string[]) => Promise<ActionResult<T>>;
+  review?: (data: FormData) => Promise<ActionResult<readonly ReviewNotice[]>>;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<{ message: string; fields: Record<string, string> } | null>(null);
+  const [notices, setNotices] = useState<readonly ReviewNotice[] | null>(null);
   const [pending, startTransition] = useTransition();
 
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
+    const accepted = notices?.map((n) => n.kind) ?? [];
+    const mustReview = review !== undefined && notices === null;
     setError(null);
     startTransition(async () => {
-      const result = await action(data);
-      if (result.ok) setOpen(false);
-      else setError({ message: result.error, fields: result.fields ?? {} });
+      if (mustReview) {
+        const reviewed = await review(data);
+        if (!reviewed.ok) {
+          setError({ message: reviewed.error, fields: reviewed.fields ?? {} });
+          return;
+        }
+        if (reviewed.data.length > 0) {
+          setNotices(reviewed.data);
+          return;
+        }
+      }
+      const result = await action(data, accepted);
+      if (result.ok) {
+        setOpen(false);
+        setNotices(null);
+      } else {
+        // El servidor rechazó lo confirmado (p. ej. el lote cambió): hay que revisar de nuevo.
+        setNotices(null);
+        setError({ message: result.error, fields: result.fields ?? {} });
+      }
     });
   }
 
@@ -63,27 +96,53 @@ export function FormDialog<T>({
       onOpenChange={(next) => {
         setOpen(next);
         setError(null);
+        setNotices(null);
       }}
     >
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent {...(description ? {} : { "aria-describedby": undefined })}>
         <DialogTitle>{title}</DialogTitle>
         {description ? <DialogDescription>{description}</DialogDescription> : null}
-        <form onSubmit={handleSubmit} className="mt-5 flex flex-col gap-4" noValidate autoComplete="off">
+        <form
+          onSubmit={handleSubmit}
+          // Cualquier cambio en un campo descarta los avisos ya mostrados.
+          onChange={notices ? () => setNotices(null) : undefined}
+          className="mt-5 flex flex-col gap-4"
+          noValidate
+          autoComplete="off"
+        >
           <FieldErrors value={error?.fields ?? {}}>{children}</FieldErrors>
+          {notices ? (
+            <div role="note" aria-label="Revisa antes de guardar" className="rounded-xl bg-butter p-3 text-sm text-butter-ink">
+              <p className="flex items-center gap-2 font-semibold">
+                <TriangleAlert className="size-4 shrink-0" aria-hidden /> Revisa antes de guardar
+              </p>
+              <ul className="mt-1 flex flex-col gap-1">
+                {notices.map((n) => (
+                  <li key={n.kind}>{n.message}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {error ? (
             <p role="alert" className="text-sm text-destructive">
               {error.message}
             </p>
           ) : null}
           <div className="mt-2 flex justify-end gap-2">
-            <DialogClose asChild>
-              <Button type="button" variant="ghost">
-                Cancelar
+            {notices ? (
+              <Button type="button" variant="ghost" onClick={() => setNotices(null)}>
+                Volver
               </Button>
-            </DialogClose>
+            ) : (
+              <DialogClose asChild>
+                <Button type="button" variant="ghost">
+                  Cancelar
+                </Button>
+              </DialogClose>
+            )}
             <Button type="submit" disabled={pending}>
-              {pending ? "Guardando…" : submitLabel}
+              {pending ? "Guardando…" : notices ? "Confirmar cambios" : submitLabel}
             </Button>
           </div>
         </form>

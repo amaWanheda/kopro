@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 
 import { lotFiltersSchema } from "@/lib/validation/lot";
 import {
@@ -10,6 +11,8 @@ import {
   panelSession,
 } from "@/test/panel";
 
+import { lots } from "@/db/schema";
+
 import {
   createLot,
   exportLots,
@@ -17,9 +20,12 @@ import {
   insertImportedLots,
   listBlocks,
   listLots,
+  previewLotUpdate,
   updateLot,
 } from "./lots";
+import { syncResidentLots } from "./residents";
 import { ForbiddenError } from "./session";
+import { inTransaction } from "./transaction";
 
 const panelDb = sharedPanelDb();
 
@@ -238,5 +244,232 @@ describe("cambios", () => {
     );
     const { rows } = await sql.query(`select 1 from lots where project_id = '${P2}' and area_m2 = 999`);
     expect(rows).toHaveLength(1);
+  });
+});
+
+const LOT_10_2 = "20000000-0000-4000-8000-000000000002";
+const RESIDENT = "30000000-0000-4000-8000-000000000001";
+const RESIDENT_P2 = "30000000-0000-4000-8000-000000000009";
+/** 10 a. m. del 18/12/2026 en Bogotá. */
+const NOW = new Date("2026-12-18T15:00:00.000Z");
+/** LOT_1 (4-12, esquinero, 120,50 m², vendido) tal como lo devuelve el formulario. */
+const lot1 = { blockNumber: "4", lotNumber: "12", areaM2: "120.50", location: "corner", status: "sold" } as const;
+
+async function addResident(sql: { exec(statement: string): Promise<unknown> }, lotId = LOT_1, projectId = P1) {
+  const residentId = projectId === P1 ? RESIDENT : RESIDENT_P2;
+  await sql.exec(`
+    insert into residents (id, project_id, full_name, document_hash, document_last4) values
+      ('${residentId}', '${projectId}', 'María Gómez', '${"a".repeat(64)}', '1111');
+    insert into lot_residents (project_id, lot_id, resident_id, relation) values
+      ('${projectId}', '${lotId}', '${residentId}', 'owner');
+  `);
+}
+
+const lotState = async (sql: { query<T>(s: string): Promise<{ rows: T[] }> }, lotId: string) =>
+  (
+    await sql.query<{ block_number: string; lot_number: string; status: string; area_m2: string }>(
+      `select block_number, lot_number, status, cast(area_m2 as char) as area_m2 from lots where id = '${lotId}'`,
+    )
+  ).rows[0];
+
+describe("estado con residente", () => {
+  it("no pasa a disponible un lote vendido con residente: no guarda nada ni audita", async () => {
+    const { db, sql, audit } = await panelDb.fresh();
+    await addResident(sql);
+    const attempt = updateLot(db, panelSession("admin"), LOT_1, { ...lot1, areaM2: "200", status: "available" });
+    await expect(attempt).rejects.toThrow(
+      "Este lote tiene un residente asignado. Quítalo en Residentes antes de pasarlo a disponible.",
+    );
+    await expect(attempt).rejects.toMatchObject({ field: "status" });
+    expect(await lotState(sql, LOT_1)).toMatchObject({ status: "sold", area_m2: "120.50" });
+    expect(await audit()).toEqual([]);
+    // La vista previa devuelve el mismo error.
+    await expect(
+      previewLotUpdate(db, panelSession("admin"), LOT_1, { ...lot1, status: "available" }, NOW),
+    ).rejects.toMatchObject({ field: "status" });
+  });
+
+  it("sin residente sí pasa a disponible", async () => {
+    const { db, sql } = await panelDb.fresh();
+    await updateLot(db, panelSession("admin"), LOT_1, { ...lot1, status: "available" }, { now: NOW });
+    expect(await lotState(sql, LOT_1)).toMatchObject({ status: "available" });
+  });
+
+  it("repara un lote incoherente: disponible con residente se edita y vuelve a vendido", async () => {
+    const { db, sql, audit } = await panelDb.fresh();
+    await addResident(sql, LOT_10_2);
+    const tenTwo = { blockNumber: "10", lotNumber: "2", areaM2: "85", location: "middle", status: "available" } as const;
+    await updateLot(db, panelSession("admin"), LOT_10_2, tenTwo, { now: NOW });
+    await updateLot(db, panelSession("admin"), LOT_10_2, { ...tenTwo, status: "sold" }, { now: NOW });
+    expect(await lotState(sql, LOT_10_2)).toMatchObject({ status: "sold", area_m2: "85.00" });
+    expect((await audit()).map((a) => a.action)).toEqual(["lot.updated", "lot.updated"]);
+  });
+
+  it("aísla por proyecto: el residente de otro proyecto no bloquea, el propio sí", async () => {
+    const { db, sql } = await panelDb.fresh();
+    await sql.exec(`update lots set status = 'sold' where id = '${LOT_OTHER_PROJECT}'`);
+    await addResident(sql, LOT_OTHER_PROJECT, P2);
+    await updateLot(db, panelSession("admin"), LOT_1, { ...lot1, status: "available" }, { now: NOW });
+    expect(await lotState(sql, LOT_1)).toMatchObject({ status: "available" });
+    await expect(
+      updateLot(db, panelSession("admin", P2), LOT_OTHER_PROJECT, {
+        blockNumber: "4",
+        lotNumber: "12",
+        areaM2: "999",
+        location: "corner",
+        status: "available",
+      }),
+    ).rejects.toThrow(/residente asignado/);
+    expect(await lotState(sql, LOT_OTHER_PROJECT)).toMatchObject({ status: "sold" });
+  });
+
+  it("asignar y pasar a disponible a la vez nunca deja un lote disponible con residente", async () => {
+    for (let round = 0; round < 5; round++) {
+      const { db, sql } = await panelDb.fresh();
+      await sql.exec(`insert into residents (id, project_id, full_name, document_hash, document_last4) values
+        ('${RESIDENT}', '${P1}', 'María Gómez', '${"a".repeat(64)}', '1111')`);
+      const session = panelSession("admin");
+      // El formulario se abrió con el lote disponible; mientras tanto, alguien se lo asigna a María.
+      const assign = inTransaction(db, (tx) =>
+        syncResidentLots(tx, session, RESIDENT, [{ lotId: LOT_10_2, relation: "owner" }], [], {
+          today: "2026-12-18",
+          currentFee: () => undefined,
+        }),
+      );
+      const edit = updateLot(
+        db,
+        session,
+        LOT_10_2,
+        { blockNumber: "10", lotNumber: "2", areaM2: "81", location: "middle", status: "available" },
+        { now: NOW },
+      );
+      const results = await Promise.allSettled([assign, edit]);
+      expect(results[0].status).toBe("fulfilled");
+      const [state] = await db.select({ status: lots.status }).from(lots).where(eq(lots.id, LOT_10_2));
+      const { rows } = await sql.query(`select 1 from lot_residents where lot_id = '${LOT_10_2}'`);
+      expect(rows).toHaveLength(1);
+      expect(state?.status).toBe("sold");
+    }
+  });
+
+  it("la importación no modifica un lote existente", async () => {
+    const { db, sql, audit } = await panelDb.fresh();
+    await addResident(sql);
+    await expect(
+      insertImportedLots(db, panelSession("admin"), [{ ...lot1, areaM2: "1", status: "available" }]),
+    ).rejects.toThrow(/Vuelve a revisar/);
+    expect(await lotState(sql, LOT_1)).toMatchObject({ status: "sold", area_m2: "120.50" });
+    expect(await audit()).toEqual([]);
+  });
+});
+
+describe("avisos de la edición", () => {
+  const IDENTITY = "El residente tendrá que ingresar con la manzana y el lote nuevos. Las cuotas y los pagos se conservan.";
+  const renumbered = { ...lot1, lotNumber: "13" };
+  const preview = (db: Parameters<typeof previewLotUpdate>[0], input: Parameters<typeof previewLotUpdate>[3]) =>
+    previewLotUpdate(db, panelSession("admin"), LOT_1, input, NOW);
+
+  /** Tasa del proyecto, IBC de diciembre y la cuota de diciembre de LOT_1. */
+  async function withDecemberFee(sql: { exec(statement: string): Promise<unknown> }, { rate = true } = {}) {
+    await sql.exec(`
+      ${rate ? `update projects set late_interest_rate_pct = 25 where id = '${P1}';` : ""}
+      insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-12-01', 17.5, '90000000-0000-4000-8000-000000000001');
+      insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at) values
+        (uuid(), '${P1}', '${LOT_1}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '90000000-0000-4000-8000-000000000001', '2026-12-01 12:00:00');
+    `);
+  }
+
+  it("sin residente ni movimientos no hay avisos", async () => {
+    const { db } = await panelDb.fresh();
+    expect(await preview(db, renumbered)).toEqual([]);
+    expect(await preview(db, { ...lot1, status: "available" })).toEqual([]);
+    expect(await preview(db, lot1)).toEqual([]);
+  });
+
+  it("cambiar el número con residente avisa que ingresará con los nuevos", async () => {
+    const { db, sql } = await panelDb.fresh();
+    await addResident(sql);
+    expect(await preview(db, renumbered)).toEqual([{ kind: "identity", message: IDENTITY }]);
+    expect(await preview(db, { ...lot1, blockNumber: "5" })).toEqual([{ kind: "identity", message: IDENTITY }]);
+    // Cambiar solo el área no avisa.
+    expect(await preview(db, { ...lot1, areaM2: "121" })).toEqual([]);
+  });
+
+  it("sin residente pero con movimientos (un ajuste) solo dice que se conservan", async () => {
+    const { db, sql } = await panelDb.fresh();
+    await sql.exec(`insert into adjustments (id, project_id, lot_id, amount, reason, created_by)
+      values (uuid(), '${P1}', '${LOT_1}', 5000, 'Ajuste de prueba', '90000000-0000-4000-8000-000000000001')`);
+    expect(await preview(db, renumbered)).toEqual([
+      { kind: "identity", message: "Las cuotas y los pagos se conservan." },
+    ]);
+  });
+
+  it("pasar a disponible con deuda muestra los importes", async () => {
+    const { db, sql } = await panelDb.fresh();
+    await withDecemberFee(sql);
+    const warnings = await preview(db, { ...renumbered, status: "available" });
+    expect(warnings).toEqual([
+      { kind: "identity", message: "Las cuotas y los pagos se conservan." },
+      {
+        kind: "balance",
+        balance: { ok: true, capital: 348_000, interest: 3_618, credit: 0 },
+        message:
+          "El lote queda disponible con una deuda de $351.618 (capital $348.000, mora $3.618). El próximo residente asignado la recibirá.",
+      },
+    ]);
+  });
+
+  it("pasar a disponible con saldo a favor lo muestra", async () => {
+    const { db, sql } = await panelDb.fresh();
+    await sql.exec(`
+      update projects set late_interest_rate_pct = 25 where id = '${P1}';
+      insert into adjustments (id, project_id, lot_id, amount, reason, created_by) values
+        ('70000000-0000-4000-8000-000000000001', '${P1}', '${LOT_1}', -20000, 'Devolución', '90000000-0000-4000-8000-000000000001');
+      insert into lot_credits (id, project_id, lot_id, adjustment_id, amount, refunded_capital, refunded_interest, credited_at) values
+        (uuid(), '${P1}', '${LOT_1}', '70000000-0000-4000-8000-000000000001', 20000, 20000, 0, '2026-12-02 12:00:00');
+    `);
+    const warnings = await preview(db, { ...lot1, status: "available" });
+    expect(warnings).toEqual([
+      {
+        kind: "balance",
+        balance: { ok: true, capital: 0, interest: 0, credit: 20_000 },
+        message: "El lote queda disponible con un saldo a favor de $20.000. El próximo residente asignado lo recibirá.",
+      },
+    ]);
+  });
+
+  it("si falta un parámetro de mora avisa que no se pudo calcular, sin suponer cero", async () => {
+    const { db, sql } = await panelDb.fresh();
+    await withDecemberFee(sql, { rate: false });
+    const [warning] = await preview(db, { ...lot1, status: "available" });
+    expect(warning).toMatchObject({
+      kind: "balance",
+      balance: { ok: false },
+      message:
+        "No se pudo calcular el saldo del lote porque falta un parámetro de mora. El próximo residente asignado recibirá el saldo que tenga.",
+    });
+  });
+
+  it("guardar sin aceptar los avisos falla sin cambios; aceptándolos, guarda y audita", async () => {
+    const { db, sql, audit } = await panelDb.fresh();
+    await withDecemberFee(sql);
+    const next = { ...renumbered, status: "available" } as const;
+    const session = panelSession("admin");
+    await expect(updateLot(db, session, LOT_1, next, { now: NOW })).rejects.toThrow(/Revisa los avisos/);
+    await expect(updateLot(db, session, LOT_1, next, { now: NOW, accepted: ["identity"] })).rejects.toThrow(
+      /Revisa los avisos/,
+    );
+    expect(await lotState(sql, LOT_1)).toMatchObject({ lot_number: "12", status: "sold" });
+    expect(await audit()).toEqual([]);
+
+    await updateLot(db, session, LOT_1, next, { now: NOW, accepted: ["identity", "balance"] });
+    expect(await lotState(sql, LOT_1)).toMatchObject({ lot_number: "13", status: "available" });
+    expect(await audit()).toEqual([
+      expect.objectContaining({
+        action: "lot.updated",
+        before: expect.objectContaining({ lotNumber: "12", status: "sold" }),
+        after: expect.objectContaining({ lotNumber: "13", status: "available" }),
+      }),
+    ]);
   });
 });

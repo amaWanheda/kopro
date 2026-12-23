@@ -349,18 +349,27 @@ export async function getPaymentDetail(db: Db, session: ProjectSession, intentId
   return { record, allocations, adjustments: linked, audit };
 }
 
+/** `4-12`: manzana y lote guardados en el comprobante al emitirlo. */
+const receiptLotLabel = (r: { blockNumber: string | null; lotNumber: string | null }): string | null =>
+  r.blockNumber === null || r.lotNumber === null ? null : `${r.blockNumber}-${r.lotNumber}`;
+
 export type ExportLine = {
   record: PaymentRecord;
   /** Imputación por cuota; vacía si el pago no imputó a cuotas o no se aplicó. */
   allocations: AllocationRow[];
+  /** Manzana y lote del comprobante (`4-12`), o null si no tiene. */
+  receiptLot: string | null;
 };
 
 export type ExportAdjustment = AdjustmentRow & {
+  /** Manzana y lote actuales del lote. */
   blockNumber: string;
   lotNumber: string;
   /** Referencia y comprobante del pago revertido, si es una reversión. */
   reference: string | null;
   receiptNumber: number | null;
+  /** Manzana y lote del comprobante revertido (`4-12`), o null. */
+  receiptLot: string | null;
 };
 
 export type PaymentsExport = { lines: ExportLine[]; adjustments: ExportAdjustment[] };
@@ -399,6 +408,15 @@ export async function exportPaymentRecords(
         .where(and(eq(paymentAllocations.projectId, session.projectId), inArray(paymentAllocations.paymentId, paymentIds)))
         .orderBy(asc(fees.period), asc(fees.kind))
     : [];
+  const receiptLots = new Map(
+    (paymentIds.length
+      ? await db
+          .select({ paymentId: receipts.paymentId, blockNumber: receipts.blockNumber, lotNumber: receipts.lotNumber })
+          .from(receipts)
+          .where(and(eq(receipts.projectId, session.projectId), inArray(receipts.paymentId, paymentIds)))
+      : []
+    ).map((r) => [r.paymentId, receiptLotLabel(r)]),
+  );
 
   const adjustmentConditions: SQL[] = [eq(adjustments.projectId, session.projectId)];
   if (filters.from) adjustmentConditions.push(sql`${bogotaDay(sql`${adjustments.createdAt}`)} >= ${sqlDate(filters.from)}`);
@@ -426,6 +444,8 @@ export async function exportPaymentRecords(
       lotNumber: lots.lotNumber,
       reference: paymentIntents.reference,
       receiptNumber: receipts.number,
+      receiptBlockNumber: receipts.blockNumber,
+      receiptLotNumber: receipts.lotNumber,
     })
     .from(adjustments)
     .innerJoin(lots, and(eq(lots.projectId, adjustments.projectId), eq(lots.id, adjustments.lotId)))
@@ -449,8 +469,12 @@ export async function exportPaymentRecords(
       allocations: allocations
         .filter((a) => a.paymentId === record.paymentId)
         .map((a) => ({ feeId: a.feeId, period: a.period, kind: a.kind, interest: a.interest, capital: a.capital })),
+      receiptLot: (record.paymentId && receiptLots.get(record.paymentId)) ?? null,
     })),
-    adjustments: adjustmentRows,
+    adjustments: adjustmentRows.map(({ receiptBlockNumber, receiptLotNumber, ...a }) => ({
+      ...a,
+      receiptLot: receiptLotLabel({ blockNumber: receiptBlockNumber, lotNumber: receiptLotNumber }),
+    })),
   };
 }
 
@@ -499,6 +523,7 @@ export type ReceiptData = {
   issuedAt: Date;
   projectName: string;
   projectNit: string;
+  /** Manzana y lote guardados al emitir el comprobante. */
   blockNumber: string;
   lotNumber: string;
   amount: number;
@@ -525,7 +550,7 @@ async function loadReceipt(db: Db, projectId: string, intentId: string, lotId?: 
   }
   const [[receipt], [project], allocations] = await Promise.all([
     db
-      .select({ issuedAt: receipts.issuedAt })
+      .select({ issuedAt: receipts.issuedAt, blockNumber: receipts.blockNumber, lotNumber: receipts.lotNumber })
       .from(receipts)
       .where(and(eq(receipts.projectId, projectId), eq(receipts.paymentId, record.paymentId))),
     db.select({ name: projects.name, nit: projects.nit }).from(projects).where(eq(projects.id, projectId)),
@@ -550,8 +575,9 @@ async function loadReceipt(db: Db, projectId: string, intentId: string, lotId?: 
     issuedAt: receipt.issuedAt,
     projectName: project.name,
     projectNit: project.nit,
-    blockNumber: record.blockNumber,
-    lotNumber: record.lotNumber,
+    // Los de su emisión, no los actuales del lote.
+    blockNumber: receipt.blockNumber,
+    lotNumber: receipt.lotNumber,
     amount: record.amount,
     paymentMethod: record.paymentMethod,
     transactionId: record.transactionId,

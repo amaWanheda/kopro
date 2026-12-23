@@ -126,6 +126,64 @@ test("el admin filtra y edita lotes, y registra un residente con la cédula enma
   await expect(page.getByText("Vendido").filter({ visible: true })).toBeVisible();
 });
 
+test("el admin no deja disponible un lote con residente y confirma el cambio de número", async ({ page }) => {
+  await signIn(page, "admin", "Proyecto de prueba");
+  await expect(page).toHaveURL(/\/admin$/);
+  await importLots(page);
+  await page.getByRole("button", { name: "Importar 3 lotes" }).click();
+  await expect(page.getByText("3 lotes importados")).toBeVisible();
+
+  // Laura queda en la 2-1 (pasa a vendido).
+  await page.goto("/admin/residentes");
+  await page.getByRole("button", { name: "Crear residente" }).click();
+  await page.getByLabel("Nombre completo").fill("Laura Gómez");
+  await page.getByLabel("Cédula").fill("1020304050");
+  await page.getByRole("combobox", { name: "Lote 1", exact: true }).click();
+  await page.getByRole("listbox").getByRole("option").getByText("Manzana 2 · Lote 1").click();
+  await page.getByLabel("Fecha").fill("2026-12-01");
+  await page.getByLabel("Medio").selectOption("paper");
+  await page.getByRole("button", { name: "Guardar" }).click();
+  await expect(page.getByText("Laura Gómez").filter({ visible: true })).toBeVisible();
+
+  await page.goto("/admin/lotes?q=2-1");
+  await page.getByRole("button", { name: "Editar manzana 2, lote 1" }).filter({ visible: true }).click();
+  const dialog = page.getByRole("dialog");
+  const status = dialog.getByLabel("Estado", { exact: true });
+
+  // Con residente no pasa a disponible.
+  await status.selectOption({ label: "Disponible" });
+  await dialog.getByRole("button", { name: "Guardar" }).click();
+  await expect(dialog.locator("p[role=alert]")).toHaveText(
+    "Este lote tiene un residente asignado. Quítalo en Residentes antes de pasarlo a disponible.",
+  );
+
+  // Cambiar el número pide confirmación, sin perder lo escrito.
+  await status.selectOption({ label: "Vendido" });
+  await dialog.getByLabel("Lote", { exact: true }).fill("5");
+  await dialog.getByRole("button", { name: "Guardar" }).click();
+  const notice = dialog.getByRole("note", { name: "Revisa antes de guardar" });
+  await expect(notice).toContainText(
+    "El residente tendrá que ingresar con la manzana y el lote nuevos. Las cuotas y los pagos se conservan.",
+  );
+  await dialog.getByRole("button", { name: "Volver" }).click();
+  await expect(notice).toBeHidden();
+  await expect(dialog.getByLabel("Lote", { exact: true })).toHaveValue("5");
+
+  // Si se cambia un campo con los avisos a la vista, hay que revisar de nuevo.
+  await dialog.getByRole("button", { name: "Guardar" }).click();
+  await expect(notice).toBeVisible();
+  await dialog.getByLabel("Área en m²").fill("1300");
+  await expect(notice).toBeHidden();
+  await expect(dialog.getByRole("button", { name: "Guardar" })).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Guardar" }).click();
+  await dialog.getByRole("button", { name: "Confirmar cambios" }).click();
+  await expect(dialog).toBeHidden();
+  await page.goto("/admin/lotes?q=2-5");
+  await expect(page.getByRole("button", { name: "Editar manzana 2, lote 5" }).filter({ visible: true })).toBeVisible();
+  await expect(page.getByText("Laura Gómez").filter({ visible: true })).toBeVisible();
+});
+
 const RESIDENTS_WITH_ERRORS = `nombre;cédula;teléfono;correo;manzana;lote
 María Gómez;1020304050;3001234567;maria@correo.co;1;2
 María Gómez;1020304050;3001234567;maria@correo.co;2;1

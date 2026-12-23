@@ -20,7 +20,7 @@ import { getLotAccount } from "@/server/lot-account";
 // La sesión se lee en cada petición (cookies): no hay shell estático útil.
 export const instant = false;
 
-export const metadata = { title: "Estado de cuenta del lote" };
+export const metadata = { title: "Saldos del lote" };
 
 const signed = (amount: number) => (amount > 0 ? `+${formatCOP(amount)}` : formatCOP(amount));
 
@@ -34,7 +34,7 @@ export default async function LotAccountPage({ params }: PageProps<"/admin/lotes
     <>
       <PageHeader
         title={`Manzana ${lot.blockNumber} · Lote ${lot.lotNumber}`}
-        description={`Estado de cuenta al ${formatDay(account.asOf)} · ${LOT_STATUS_LABELS[lot.status]}`}
+        description={`Saldos del lote al ${formatDay(account.asOf)} · ${LOT_STATUS_LABELS[lot.status]}`}
         actions={
           <Button asChild variant="outline">
             <Link href="/admin/lotes">

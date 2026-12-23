@@ -26,11 +26,12 @@ const period = (day: string) => day.slice(0, 7);
 /**
  * Libro para el contador: «Pagos», una línea por cuota imputada (más una de
  * saldo a favor si lo hubo, o una sin imputación si el pago no se aplicó), y
- * «Ajustes y anulaciones». Sin cédulas ni teléfonos.
+ * «Ajustes y anulaciones». Manzana y Lote son los actuales; la última columna,
+ * los del comprobante al emitirse. Sin cédulas ni teléfonos.
  */
 export async function buildPaymentsWorkbook(data: PaymentsExport): Promise<Buffer> {
   const paymentRows: Row[] = [];
-  for (const { record, allocations } of data.lines) {
+  for (const { record, allocations, receiptLot } of data.lines) {
     const common: Cell[] = [
       bogotaDate(record.date),
       text(record.blockNumber),
@@ -41,7 +42,9 @@ export async function buildPaymentsWorkbook(data: PaymentsExport): Promise<Buffe
       record.receiptNumber === null ? null : { value: record.receiptNumber, type: Number },
       text(PAYMENT_RECORD_STATUS_LABELS[record.status]),
     ];
+    // Al final de cada fila: manzana y lote del comprobante (los de su emisión).
     const reversal = text(record.reversalId);
+    const issued = text(receiptLot);
     for (const a of allocations) {
       paymentRows.push([
         ...common,
@@ -51,13 +54,14 @@ export async function buildPaymentsWorkbook(data: PaymentsExport): Promise<Buffe
         cop(0),
         cop(a.interest + a.capital),
         reversal,
+        issued,
       ]);
     }
     if (record.credit > 0) {
-      paymentRows.push([...common, text("Saldo a favor"), cop(0), cop(0), cop(record.credit), cop(record.credit), reversal]);
+      paymentRows.push([...common, text("Saldo a favor"), cop(0), cop(0), cop(record.credit), cop(record.credit), reversal, issued]);
     }
     if (allocations.length === 0 && record.credit === 0) {
-      paymentRows.push([...common, text("Sin imputación"), cop(0), cop(0), cop(0), cop(0), reversal]);
+      paymentRows.push([...common, text("Sin imputación"), cop(0), cop(0), cop(0), cop(0), reversal, issued]);
     }
   }
 
@@ -74,6 +78,7 @@ export async function buildPaymentsWorkbook(data: PaymentsExport): Promise<Buffe
     a.reversedCredit === null ? null : cop(a.reversedCredit),
     cop(a.amount),
     text(a.id),
+    text(a.receiptLot),
   ]);
 
   const file = await writeXlsxFile([
@@ -95,10 +100,11 @@ export async function buildPaymentsWorkbook(data: PaymentsExport): Promise<Buffe
           "Saldo a favor",
           "Total",
           "Ajuste de reversión",
+          "Manzana y lote del comprobante",
         ]),
         ...paymentRows,
       ],
-      columns: [18, 10, 8, 28, 18, 24, 12, 20, 28, 14, 14, 14, 14, 38].map((width) => ({ width })),
+      columns: [18, 10, 8, 28, 18, 24, 12, 20, 28, 14, 14, 14, 14, 38, 16].map((width) => ({ width })),
       stickyRowsCount: 1,
     },
     {
@@ -117,10 +123,11 @@ export async function buildPaymentsWorkbook(data: PaymentsExport): Promise<Buffe
           "Saldo a favor revertido",
           "Monto",
           "Id del ajuste",
+          "Manzana y lote del comprobante",
         ]),
         ...adjustmentRows,
       ],
-      columns: [18, 10, 8, 18, 18, 14, 44, 16, 16, 18, 14, 38].map((width) => ({ width })),
+      columns: [18, 10, 8, 18, 18, 14, 44, 16, 16, 18, 14, 38, 16].map((width) => ({ width })),
       stickyRowsCount: 1,
     },
   ]).toBuffer();

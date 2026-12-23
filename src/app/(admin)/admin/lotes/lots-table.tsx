@@ -68,7 +68,7 @@ export function LotsTable({
         }),
         helper.display({
           id: "account",
-          header: () => <span className="sr-only">Estado de cuenta</span>,
+          header: () => <span className="sr-only">Saldos</span>,
           cell: (i) => <AccountLink lot={i.row.original} />,
         }),
         ...(canEdit
@@ -183,9 +183,9 @@ function AccountLink({ lot }: { lot: LotListRow }) {
     <Button asChild variant="ghost" size="sm">
       <Link
         href={`/admin/lotes/${lot.id}`}
-        aria-label={`Estado de cuenta de la manzana ${lot.blockNumber}, lote ${lot.lotNumber}`}
+        aria-label={`Saldos de la manzana ${lot.blockNumber}, lote ${lot.lotNumber}`}
       >
-        <Wallet /> <span className="hidden sm:inline">Estado de cuenta</span>
+        <Wallet /> <span className="hidden sm:inline">Saldos</span>
       </Link>
     </Button>
   );

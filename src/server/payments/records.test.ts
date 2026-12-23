@@ -8,6 +8,7 @@ import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-
 
 import type { ProjectSession } from "../auth/staff-session";
 import type { Db } from "../auth/types";
+import { updateLot } from "../lots";
 import { ForbiddenError } from "../session";
 
 import { buildPaymentsWorkbook } from "./export-xlsx";
@@ -234,6 +235,7 @@ describe("exportación contable", () => {
       "Saldo a favor",
       "Total",
       "Ajuste de reversión",
+      "Manzana y lote del comprobante",
     ]);
     // KP-1 (3 cuotas), KP-2 (cuotas que cubrió + saldo a favor), KP-3 y KP-4 (una línea sin imputación).
     const kp1 = lines.filter((l) => l[4] === "KP-1");
@@ -245,7 +247,8 @@ describe("exportación contable", () => {
     const kp2 = lines.filter((l) => l[4] === "KP-2");
     expect(kp2.at(-1)?.slice(8, 13)).toEqual(["Saldo a favor", 0, 0, data.lines.find((l) => l.record.reference === "KP-2")?.record.credit, data.lines.find((l) => l.record.reference === "KP-2")?.record.credit]);
     expect(kp2.reduce((s, l) => s + Number(l[12]), 0)).toBe(TOTAL);
-    expect(lines.filter((l) => l[4] === "KP-3")).toEqual([[expect.anything(), "4", "12", "Laura Gómez", "KP-3", "tx-3", null, "Rechazado", "Sin imputación", 0, 0, 0, 0, null]]);
+    expect(lines.filter((l) => l[4] === "KP-3")).toEqual([[expect.anything(), "4", "12", "Laura Gómez", "KP-3", "tx-3", null, "Rechazado", "Sin imputación", 0, 0, 0, 0, null, null]]);
+    expect(kp1.every((l) => l[14] === "4-12")).toBe(true);
     // Montos como números enteros, nunca texto con decimales.
     expect(lines.flatMap((l) => l.slice(9, 13)).every((v) => Number.isInteger(v))).toBe(true);
     // Sin cédulas.
@@ -265,10 +268,12 @@ describe("exportación contable", () => {
       "Saldo a favor revertido",
       "Monto",
       "Id del ajuste",
+      "Manzana y lote del comprobante",
     ]);
     expect(adjustments).toHaveLength(1);
     expect(adjustments[0]?.slice(1, 7)).toEqual(["4", "12", "Anulación de pago", "KP-1", 1, "Anulación en Wompi de la transacción tx-1"]);
     expect(adjustments[0]?.[10]).toBe(1_000_000);
+    expect(adjustments[0]?.[12]).toBe("4-12");
   });
 });
 
@@ -346,6 +351,48 @@ describe("comprobante", () => {
     // Ids inválidos o inexistentes.
     expect(await getStaffReceipt(db, staff(), "no-es-un-id")).toBeNull();
     expect(await getStaffReceipt(db, staff(), "00000000-0000-4000-8000-000000000000")).toBeNull();
+  });
+
+  it("guarda la manzana y el lote de su emisión: renumerar el lote no cambia los comprobantes anteriores", async () => {
+    const pay = async (reference: string, mode: { mode: "partial"; amount: number } | { mode: "total" }, tx: string) => {
+      await createPaymentIntent(db, residentSession(), mode, { today: TODAY, now: NOW, newReference: () => reference });
+      const [intent] = await rows<{ amount: number }>(`select amount from payment_intents where reference = '${reference}'`);
+      await wompiSays(wompiTransaction({ id: tx, reference, amountInCents: Number(intent?.amount) * 100 }));
+      return intentOf(reference);
+    };
+    const before = await pay("KP-A", { mode: "partial", amount: 400_000 }, "tx-a");
+    // L1 (4-12) pasa a ser la manzana 7, lote 3.
+    await updateLot(
+      db,
+      staff(),
+      L1,
+      { blockNumber: "7", lotNumber: "3", areaM2: "120.50", location: "corner", status: "available" },
+      { now: NOW, accepted: ["identity"] },
+    );
+    const after = await pay("KP-B", { mode: "total" }, "tx-b");
+
+    for (const [id, block, lot] of [
+      [before, "4", "12"],
+      [after, "7", "3"],
+    ] as const) {
+      expect(await getStaffReceipt(db, staff(), id)).toMatchObject({ blockNumber: block, lotNumber: lot });
+      expect(await getResidentReceipt(db, residentSession(), id)).toMatchObject({ blockNumber: block, lotNumber: lot });
+    }
+    // La lista y el detalle siguen con los actuales del lote.
+    const { rows: list } = await listPaymentRecords(db, staff(), filters());
+    expect(list.map((r) => [r.reference, r.blockNumber, r.lotNumber]).sort()).toEqual([
+      ["KP-A", "7", "3"],
+      ["KP-B", "7", "3"],
+    ]);
+    expect((await getPaymentDetail(db, staff(), before))?.record).toMatchObject({ blockNumber: "7", lotNumber: "3" });
+
+    // Excel: Manzana y Lote actuales; al final, los del comprobante.
+    const [sheet] = await readXlsxFile(await buildPaymentsWorkbook(await exportPaymentRecords(db, staff(), filters())));
+    const lines = (sheet?.data ?? []).slice(1);
+    const byRef = (reference: string) => lines.filter((l) => l[4] === reference).map((l) => [l[1], l[2], l[14]]);
+    expect(byRef("KP-A").length).toBeGreaterThan(0);
+    expect(new Set(byRef("KP-A").map(String))).toEqual(new Set(["7,3,4-12"]));
+    expect(new Set(byRef("KP-B").map(String))).toEqual(new Set(["7,3,7-3"]));
   });
 
 });
