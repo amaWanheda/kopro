@@ -11,6 +11,7 @@ export default defineConfig({
   test: {
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     environment: "node",
+    globalSetup: ["./src/test/global-setup.ts"],
     // Cada archivo crea su propia base MariaDB: con todos los núcleos a la vez, la base local se
     // satura y las pruebas agotan el tiempo. Se limita el paralelismo en vez de subir los tiempos.
     maxWorkers: "50%",

@@ -124,3 +124,79 @@ for (const width of WIDTHS) {
     });
   });
 }
+
+type Box = { left: number; right: number; top: number; bottom: number };
+
+/** Caja del campo y de la tarjeta que lo contiene (el ancestro más cercano con borde). */
+async function fieldAndCard(page: Page, label: string): Promise<{ field: Box; card: Box; css: Record<string, string> }> {
+  return page.getByLabel(label, { exact: true }).evaluate((input) => {
+    const box = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    };
+    let card: Element | null = input.parentElement;
+    while (card && getComputedStyle(card).borderTopWidth === "0px") card = card.parentElement;
+    const style = getComputedStyle(input);
+    const parent = input.parentElement ? getComputedStyle(input.parentElement) : null;
+    return {
+      field: box(input),
+      card: box(card ?? document.body),
+      css: {
+        appearance: style.appearance,
+        minWidth: style.minWidth,
+        width: style.width,
+        parentWidth: parent?.width ?? "",
+        parentMinWidth: parent?.minWidth ?? "",
+      },
+    };
+  });
+}
+
+// Chromium no reproduce el ancho mínimo propio de `type="date"` en Safari de iOS:
+// además de las cajas, se comprueba el CSS que lo evita allí.
+for (const width of [320, 375, 430] as const) {
+  test(`a ${width} px los filtros de fecha de Pagos no se superponen ni se salen de la tarjeta`, async ({ page }) => {
+    onlyOnce();
+    await page.setViewportSize({ width, height: 800 });
+    await signInAdmin(page);
+    await page.goto("/admin/pagos");
+    await expect(page.getByText("Desde", { exact: true })).toBeVisible();
+    await expect(page.getByText("Hasta", { exact: true })).toBeVisible();
+
+    for (const value of ["", todayInBogota()]) {
+      if (value) {
+        await page.getByLabel("Desde", { exact: true }).fill(value);
+        await expect(page).toHaveURL(/from=/);
+        await page.getByLabel("Hasta", { exact: true }).fill(value);
+        await expect(page).toHaveURL(/to=/);
+      }
+      const from = await fieldAndCard(page, "Desde");
+      const to = await fieldAndCard(page, "Hasta");
+      const side = from.field.right <= to.field.left;
+      const stacked = from.field.bottom <= to.field.top;
+      expect(side || stacked, `a ${width} px «Desde» y «Hasta» se superponen (${value || "vacíos"})`).toBe(true);
+      if (width === 320) expect(stacked, "a 320 px van uno debajo del otro").toBe(true);
+      for (const { field, card, css } of [from, to]) {
+        expect(field.left).toBeGreaterThanOrEqual(card.left);
+        expect(field.right).toBeLessThanOrEqual(card.right);
+        expect(field.right).toBeLessThanOrEqual(width);
+        expect(css).toMatchObject({ appearance: "none", minWidth: "0px", width: css.parentWidth, parentMinWidth: "0px" });
+      }
+      await expectNoHorizontalScroll(page, width, `/admin/pagos ${value || "vacío"}`);
+    }
+  });
+}
+
+async function signInAdmin(page: Page) {
+  const project = `${LONG_NAME} ${randomUUID().slice(0, 8)}`;
+  const email = `${randomUUID()}@demo.test`;
+  const seeded = await page.request.post(`${BACKEND_URL}/seed`, {
+    data: { project, role: "admin", email, password: PASSWORD },
+  });
+  expect(seeded.ok()).toBe(true);
+  await page.goto("/admin/ingresar");
+  await page.getByLabel("Correo").fill(email);
+  await page.getByLabel("Contraseña").fill(PASSWORD);
+  await page.getByRole("button", { name: "Ingresar" }).click();
+  await expect(page).toHaveURL(/\/admin$/);
+}

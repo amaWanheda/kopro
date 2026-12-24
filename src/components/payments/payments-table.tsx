@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 
 import { serverColumns, ServerTable } from "@/components/admin/server-table";
 import { useUrlFilters } from "@/components/admin/use-url-filters";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { PAYMENT_RECORD_STATUS_LABELS, PAYMENT_RECORD_STATUSES } from "@/config/payments";
 import { formatDate } from "@/lib/dates";
@@ -31,6 +32,8 @@ export function PaymentsTable({
   blocks: string[];
 }) {
   const { params, pending, set, setLater } = useUrlFilters();
+  const fromId = useId();
+  const toId = useId();
 
   const columns = useMemo(
     () =>
@@ -67,7 +70,7 @@ export function PaymentsTable({
       onPageChange={(next) => set("page", String(next))}
       emptyMessage="No hay pagos con esos filtros."
       toolbar={
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <div className="grid grid-cols-2 items-end gap-3 lg:grid-cols-5">
           <Input
             type="search"
             aria-label="Buscar por lote o referencia"
@@ -76,13 +79,18 @@ export function PaymentsTable({
             onChange={(e) => setLater("q", e.target.value)}
             className="col-span-2 lg:col-span-1"
           />
-          <Input
-            type="date"
-            aria-label="Desde"
-            value={params.get("from") ?? ""}
-            onChange={(e) => set("from", e.target.value)}
-          />
-          <Input type="date" aria-label="Hasta" value={params.get("to") ?? ""} onChange={(e) => set("to", e.target.value)} />
+          {/* Etiquetas visibles: en iOS el campo de fecha vacío no muestra nada. A 320 px
+              van uno debajo del otro; desde 360 px caben en dos columnas. */}
+          <div role="group" aria-label="Rango de fechas" className="col-span-2 grid min-w-0 grid-cols-1 gap-3 min-[360px]:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <Label htmlFor={fromId}>Desde</Label>
+              <Input id={fromId} type="date" value={params.get("from") ?? ""} onChange={(e) => set("from", e.target.value)} />
+            </div>
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <Label htmlFor={toId}>Hasta</Label>
+              <Input id={toId} type="date" value={params.get("to") ?? ""} onChange={(e) => set("to", e.target.value)} />
+            </div>
+          </div>
           <NativeSelect className="max-sm:col-span-2" aria-label="Filtrar por estado" value={params.get("status") ?? ""} onChange={(e) => set("status", e.target.value)}>
             <option value="">Todo estado</option>
             {PAYMENT_RECORD_STATUSES.map((s) => (

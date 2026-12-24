@@ -294,6 +294,48 @@ test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven 
   await expect(page).toHaveURL(/\/admin\/pagos$/);
 });
 
+test("el selector de proyecto muestra siempre el proyecto activo al cambiar de ida y vuelta", async ({ page }) => {
+  const projectA = `Ida ${randomUUID().slice(0, 8)}`;
+  const projectB = `Vuelta ${randomUUID().slice(0, 8)}`;
+  for (const project of [projectA, projectB]) {
+    expect((await page.request.post(`${BACKEND_URL}/seed`, { data: { project } })).ok()).toBe(true);
+  }
+  await signIn(page, "superadmin", null);
+  await expect(page).toHaveURL(/\/admin\/proyectos$/);
+
+  const switcher = page.getByLabel("Proyecto activo");
+  const selected = switcher.locator("option:checked");
+  // Sin recargar: el selector y el contenido coinciden en cada cambio.
+  for (const project of [projectA, projectB, projectA]) {
+    await switcher.selectOption({ label: project });
+    await expect(page.getByText(`Así va ${project}.`)).toBeVisible();
+    await expect(selected).toHaveText(project);
+    await expect(switcher).toBeEnabled();
+  }
+
+  // Mientras cambia: desactivado y cargando, ya con el proyecto elegido.
+  const release = await holdNextServerAction(page);
+  await switcher.selectOption({ label: projectB });
+  await expect(switcher).toBeDisabled();
+  await expect(page.getByText("Cambiando de proyecto…")).toBeVisible();
+  await expect(selected).toHaveText(projectB);
+  release();
+  await expect(page.getByText(`Así va ${projectB}.`)).toBeVisible();
+  await expect(selected).toHaveText(projectB);
+  await expect(switcher).toBeEnabled();
+  await page.unrouteAll({ behavior: "wait" });
+
+  // Si el cambio falla, vuelve al proyecto anterior y lo avisa.
+  await page.route("**/*", (route) =>
+    route.request().method() === "POST" && route.request().headers()["next-action"] ? route.abort() : route.continue(),
+  );
+  await switcher.selectOption({ label: projectA });
+  await expect(page.getByRole("alert").filter({ hasText: "No se pudo cambiar de proyecto" })).toBeVisible();
+  await expect(selected).toHaveText(projectB);
+  await expect(switcher).toBeEnabled();
+  await expect(page.getByText(`Así va ${projectB}.`)).toBeVisible();
+});
+
 test("el superadmin invita un usuario y lo desactiva", async ({ page }) => {
   const noraName = `Nora ${randomUUID().slice(0, 8)}`;
   // El proyecto se siembra con otro usuario: el superadmin no pertenece a uno.

@@ -1,21 +1,36 @@
-import { afterAll, beforeAll } from "vitest";
+import { afterAll, beforeAll, inject } from "vitest";
 
-import { createTestDb, type TestDb } from "./mariadb-db";
+import { createTestDb, RUN_DB_PREFIX, type TestDb } from "./mariadb-db";
 
 export { createTestDb, MIGRATIONS_FOLDER, type TestDb, type TestSql } from "./mariadb-db";
 
-/** Crear la base aplica todas las migraciones: con varios archivos en paralelo tarda. */
+/**
+ * La primera vez en cada proceso, la base se crea y se migra: con varios procesos a la
+ * vez el DDL de MariaDB va casi en serie (≈8 s por base sola, ≈50 s con 6 a la vez).
+ */
 const CREATE_TIMEOUT_MS = 120_000;
 
 /**
- * Una base por archivo de prueba: la crea en `beforeAll` y la borra en
- * `afterAll`. `fresh()` la devuelve vacía (llámalo en `beforeEach`), como si
+ * La base del proceso de Vitest en esta corrida. Los archivos de un mismo proceso corren
+ * uno tras otro, así que la comparten sin verse: cada uno la vacía con `fresh()`. Migrar
+ * una base por archivo (69) era lo que saturaba la base local y hacía agotar los tiempos.
+ */
+function workerDbSuffix(): string {
+  const poolId = process.env.VITEST_POOL_ID;
+  if (!poolId) throw new Error("sharedTestDb: falta VITEST_POOL_ID (¿se corre fuera de Vitest?).");
+  return `${RUN_DB_PREFIX}${inject("testRunId")}_w${poolId}`;
+}
+
+/**
+ * Una base para el archivo de prueba: la del proceso, ya migrada (la toma en
+ * `beforeAll` y suelta sus conexiones en `afterAll`; la borra el `globalSetup` al
+ * terminar la corrida). `fresh()` la devuelve vacía (llámalo en `beforeEach`), como si
  * fuera nueva, sin pagar las migraciones en cada prueba.
  */
 export function sharedTestDb(): { fresh(): Promise<TestDb> } {
   let testDb: TestDb | undefined;
   beforeAll(async () => {
-    testDb = await createTestDb();
+    testDb = await createTestDb({ suffix: workerDbSuffix(), keep: true });
   }, CREATE_TIMEOUT_MS);
   afterAll(async () => {
     await testDb?.dispose();

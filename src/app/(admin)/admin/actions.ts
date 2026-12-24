@@ -1,5 +1,6 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 
@@ -16,6 +17,9 @@ export async function setActiveProjectAction(projectId: unknown): Promise<Action
   return runStaffAction("setActiveProject", STAFF_ROLES, async ({ db, session }) => {
     const id = z.uuid("Elige un proyecto.").parse(projectId);
     await setActiveProject({ db, session }, id);
+    // `redirect` solo trae la página de destino: sin esto, el layout (y el
+    // selector de la cabecera) se quedaría con el proyecto anterior.
+    revalidatePath("/admin", "layout");
     redirect("/admin");
   });
 }

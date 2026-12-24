@@ -97,33 +97,47 @@ function testSql(pool: Pool): TestSql {
 export async function createTestDb({
   suffix,
   migrationsFolder = MIGRATIONS_FOLDER,
+  keep = false,
 }: {
   suffix?: string;
   /** Otra carpeta de migraciones, p. ej. solo las primeras, para probar una migración de datos. */
   migrationsFolder?: string;
+  /**
+   * Con `suffix`: si la base ya existe se reutiliza (solo se aplican las migraciones que
+   * falten) y `dispose` no la borra. Migrar una base cuesta segundos de DDL y la base local
+   * los hace casi en serie: así cada proceso de Vitest migra la suya una sola vez.
+   */
+  keep?: boolean;
 } = {}) {
   const adminUrl = testDatabaseUrl();
   const name = `${adminUrl.pathname.slice(1)}_${suffix ?? randomBytes(4).toString("hex")}`;
 
   const admin = createMariaDbPool(adminUrl.toString(), { connectionLimit: 1 }).promise();
-  if (suffix) await admin.query(`drop database if exists \`${name}\``);
-  await admin.query(`create database \`${name}\` character set utf8mb4 collate utf8mb4_unicode_ci`);
+  if (suffix && !keep) await admin.query(`drop database if exists \`${name}\``);
+  await admin.query(`create database if not exists \`${name}\` character set utf8mb4 collate utf8mb4_unicode_ci`);
 
   const url = new URL(adminUrl);
   url.pathname = `/${name}`;
   const pool = createMariaDbPool(url.toString(), { connectionLimit: 6, multipleStatements: true });
   const db = drizzle({ client: pool, schema, mode: "planetscale" });
 
-  const dispose = async () => {
+  const drop = async () => {
     await pool.promise().end();
     await admin.query(`drop database if exists \`${name}\``);
     await admin.end();
   };
+  const dispose = keep
+    ? async () => {
+        await pool.promise().end();
+        await admin.end();
+      }
+    : drop;
 
   try {
     await migrate(db, { migrationsFolder });
   } catch (error) {
-    await dispose();
+    // Una base reutilizada a medio migrar no se arregla sola: se borra.
+    await drop();
     throw error;
   }
 
@@ -134,16 +148,31 @@ export async function createTestDb({
     [name],
   );
 
+  // Tablas inmutables (con trigger que impide `delete`): solo se vacían con `truncate`.
+  const { rows: guarded } = await sql.query<{ name: string }>(
+    `select distinct event_object_table as name from information_schema.triggers
+     where trigger_schema = ? and event_manipulation = 'DELETE'`,
+    [name],
+  );
+  const immutable = new Set(guarded.map((t) => t.name));
+  const hasRows = tables.map((t) => `(select '${t.name}' as name from \`${t.name}\` limit 1)`).join(" union all ");
+
   /**
-   * Vacía todas las tablas (no las migraciones). Crear la base cuesta segundos:
+   * Vacía las tablas con filas (no las migraciones). Crear la base cuesta segundos:
    * se crea una vez por archivo (`beforeAll`) y se vacía antes de cada prueba.
-   * `truncate` no dispara los triggers de inmutabilidad, que siguen activos.
+   * Solo las que tienen filas: `truncate` rehace el archivo de la tabla en disco y,
+   * con las 33 tablas en cada prueba y varios archivos en paralelo, saturaba la base
+   * local (pruebas de ~3 s que a veces agotaban el tiempo). Las inmutables se vacían
+   * con `truncate`, que no dispara sus triggers (siguen activos); el resto, con `delete`.
    */
   const reset = async () => {
+    if (tables.length === 0) return;
+    const { rows: dirty } = await sql.query<{ name: string }>(hasRows);
+    if (dirty.length === 0) return;
     await sql.exec(
       [
         "set foreign_key_checks = 0",
-        ...tables.map((t) => `truncate table \`${t.name}\``),
+        ...dirty.map((t) => (immutable.has(t.name) ? `truncate table \`${t.name}\`` : `delete from \`${t.name}\``)),
         "set foreign_key_checks = 1",
       ].join(";\n"),
     );
@@ -153,3 +182,32 @@ export async function createTestDb({
 }
 
 export type TestDb = Awaited<ReturnType<typeof createTestDb>>;
+
+/** Prefijo de las bases que reutiliza una corrida de Vitest (una por proceso). */
+export const RUN_DB_PREFIX = "run";
+
+/**
+ * Borra las bases de las corridas de Vitest: las de `runId` o, sin él, las de corridas
+ * que empezaron hace más de `olderThanMs` (interrumpidas antes de borrar las suyas).
+ */
+export async function dropRunTestDbs({ runId, olderThanMs }: { runId?: string; olderThanMs?: number }): Promise<void> {
+  const adminUrl = testDatabaseUrl();
+  const base = adminUrl.pathname.slice(1);
+  const admin = createMariaDbPool(adminUrl.toString(), { connectionLimit: 1 }).promise();
+  try {
+    const [rows] = await admin.query(`select schema_name as name from information_schema.schemata where schema_name like ?`, [
+      `${base}\\_${RUN_DB_PREFIX}%`,
+    ]);
+    const pattern = new RegExp(`^${base}_${RUN_DB_PREFIX}([0-9]+)_[0-9a-z]+_w[0-9]+$`);
+    for (const { name } of rows as { name: string }[]) {
+      const match = pattern.exec(name);
+      if (!match) continue;
+      const startedAt = Number(match[1]);
+      const own = runId !== undefined && name.startsWith(`${base}_${RUN_DB_PREFIX}${runId}_`);
+      const stale = olderThanMs !== undefined && Date.now() - startedAt > olderThanMs;
+      if (own || stale) await admin.query(`drop database if exists \`${name}\``);
+    }
+  } finally {
+    await admin.end();
+  }
+}
