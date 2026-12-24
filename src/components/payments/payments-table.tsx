@@ -17,6 +17,9 @@ import { PaymentStatusBadge } from "./payment-status-badge";
 
 const helper = serverColumns<PaymentRecord>();
 
+/** Una fecha vacía queda en la URL (`from=`): sin límite de fechas, no el mes en curso. */
+const KEEP_EMPTY = ["from", "to"] as const;
+
 const money = (value: number) => <span className="tabular-nums">{formatCOP(value)}</span>;
 
 /** Pagos del proyecto, paginados en el servidor; filtros en la URL (fechas de Bogotá). */
@@ -31,7 +34,7 @@ export function PaymentsTable({
   page: number;
   blocks: string[];
 }) {
-  const { params, pending, set, setLater } = useUrlFilters();
+  const { params, pending, set, setLater } = useUrlFilters({ keepEmpty: KEEP_EMPTY });
   const fromId = useId();
   const toId = useId();
 

@@ -1,5 +1,6 @@
 import { Ban, Coins, Download, Landmark, Percent, PiggyBank, Wallet } from "lucide-react";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { PaymentsTable } from "@/components/payments/payments-table";
@@ -8,7 +9,7 @@ import { StatCard } from "@/components/ui/stat-card";
 import { EXPORT_ROLES, hasRole } from "@/config/roles";
 import { getDb } from "@/db/client";
 import { formatCOP } from "@/lib/money";
-import { paymentFiltersSchema, paymentFiltersToParams } from "@/lib/validation/payment-filters";
+import { paymentFiltersToParams, resolvePaymentFilters } from "@/lib/validation/payment-filters";
 import { requireProjectSession } from "@/server/auth/staff-session";
 import { listBlocks } from "@/server/lots";
 import { listPaymentRecords } from "@/server/payments/records";
@@ -20,7 +21,10 @@ export const metadata = { title: "Pagos" };
 
 export default async function AdminPaymentsPage({ searchParams }: PageProps<"/admin/pagos">) {
   const session = await requireProjectSession();
-  const filters = paymentFiltersSchema.parse(await searchParams);
+  // Sin filtros en la URL: el mes en curso (Bogotá) hasta hoy, calculado en cada entrada.
+  // Se redirige para que «Desde» y «Hasta» muestren el periodo consultado.
+  const { filters, defaulted } = resolvePaymentFilters(await searchParams);
+  if (defaulted) redirect(`/admin/pagos?${paymentFiltersToParams(filters)}`);
   const db = getDb();
   const [{ rows, total, page, totals }, blocks] = await Promise.all([
     listPaymentRecords(db, session, filters),

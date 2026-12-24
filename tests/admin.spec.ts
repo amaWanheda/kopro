@@ -285,13 +285,14 @@ test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven 
   const pqr = main.getByRole("listitem").filter({ hasText: "PQR" });
   await expect(pqr).toContainText("Próximamente");
   await expect(pqr.getByRole("link")).toHaveCount(0);
-  await expect(main.getByRole("link", { name: /Pagos en línea/ })).toBeVisible();
+  await expect(main.getByRole("link").filter({ has: page.getByText("Pagos", { exact: true }) })).toBeVisible();
+  await expect(page.getByText("Pagos en línea")).toHaveCount(0);
   await page.goto("/admin/secciones/pqr");
   await expect(page.getByRole("main")).toContainText("Próximamente");
   await page.goto("/admin/secciones/cuotas");
   await expect(page).toHaveURL(/\/admin\/cuotas$/);
   await page.goto("/admin/pagos");
-  await expect(page).toHaveURL(/\/admin\/pagos$/);
+  await expect(page).toHaveURL(/\/admin\/pagos\?from=\d{4}-\d{2}-01&to=\d{4}-\d{2}-\d{2}$/);
 });
 
 test("el selector de proyecto muestra siempre el proyecto activo al cambiar de ida y vuelta", async ({ page }) => {

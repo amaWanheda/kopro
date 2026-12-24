@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 
 import { getDb } from "@/db/client";
 import { todayInBogota } from "@/lib/dates";
-import { paymentFiltersSchema } from "@/lib/validation/payment-filters";
+import { resolvePaymentFilters } from "@/lib/validation/payment-filters";
 import { EXPORT_ROLES } from "@/config/roles";
 import { requireProjectSession } from "@/server/auth/staff-session";
 import { UserError } from "@/server/errors";
@@ -18,7 +18,7 @@ import { ForbiddenError } from "@/server/session";
 export async function GET(request: NextRequest): Promise<Response> {
   try {
     const session = await requireProjectSession(EXPORT_ROLES);
-    const filters = paymentFiltersSchema.parse(Object.fromEntries(request.nextUrl.searchParams));
+    const { filters } = resolvePaymentFilters(Object.fromEntries(request.nextUrl.searchParams));
     const data = await exportPaymentRecords(getDb(), session, filters);
     const file = await buildPaymentsWorkbook(data);
     return new Response(new Uint8Array(file), {

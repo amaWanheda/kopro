@@ -3,8 +3,12 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useTransition } from "react";
 
-/** Filtros y página en la URL: el servidor consulta de nuevo con cada cambio. */
-export function useUrlFilters() {
+/**
+ * Filtros y página en la URL: el servidor consulta de nuevo con cada cambio.
+ * `keepEmpty`: filtros que, al vaciarse, quedan en la URL como `nombre=` en vez de
+ * quitarse (p. ej. fechas, cuando «sin parámetro» significa otra cosa que «vacío»).
+ */
+export function useUrlFilters({ keepEmpty = [] }: { keepEmpty?: readonly string[] } = {}) {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -21,11 +25,11 @@ export function useUrlFilters() {
     setMany({ [name]: value });
   }
 
-  /** Cambia varios filtros de una vez (vacío: lo quita); salvo la página, vuelve a la primera. */
+  /** Cambia varios filtros de una vez (vacío: lo quita, salvo `keepEmpty`); salvo la página, vuelve a la primera. */
   function setMany(values: Record<string, string>) {
     const next = new URLSearchParams(latest.current);
     for (const [name, value] of Object.entries(values)) {
-      if (value) next.set(name, value);
+      if (value || keepEmpty.includes(name)) next.set(name, value);
       else next.delete(name);
     }
     if (!("page" in values)) next.delete("page");

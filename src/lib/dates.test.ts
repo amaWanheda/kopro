@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { bogotaYear, formatDate, formatDay, formatPeriod, formatPeriodDay, formatDateTime, parseUtcDateTime } from "./dates";
+import { bogotaYear, currentMonthToDate, formatDate, formatDay, formatPeriod, formatPeriodDay, formatDateTime, parseUtcDateTime } from "./dates";
 
 describe("formatDate", () => {
   it("convierte a la hora de Bogotá (UTC-5)", () => {
@@ -67,5 +67,25 @@ describe("parseUtcDateTime", () => {
     expect(() => parseUtcDateTime("2026-12-18T04:30:00-05:00")).toThrow(RangeError);
     expect(() => parseUtcDateTime("18/12/2026")).toThrow(RangeError);
     expect(() => parseUtcDateTime("2026-13-01 00:00:00")).toThrow(RangeError);
+  });
+});
+
+describe("currentMonthToDate", () => {
+  it("el 24 de diciembre: del 1 al 24 de diciembre", () => {
+    expect(currentMonthToDate(new Date("2026-12-24T15:00:00Z"))).toEqual({ from: "2026-12-01", to: "2026-12-24" });
+  });
+
+  it("el 12 de enero: del 1 al 12 de enero", () => {
+    expect(currentMonthToDate(new Date("2027-01-12T15:00:00Z"))).toEqual({ from: "2027-01-01", to: "2027-01-12" });
+  });
+
+  it("el día 1 del mes: solo ese día", () => {
+    expect(currentMonthToDate(new Date("2027-02-01T05:00:00Z"))).toEqual({ from: "2027-02-01", to: "2027-02-01" });
+  });
+
+  it("cuando UTC ya está en el mes siguiente, Bogotá sigue en el mes anterior", () => {
+    // 1 de enero a las 03:00 UTC = 31 de diciembre a las 22:00 en Bogotá.
+    expect(currentMonthToDate(new Date("2027-01-01T03:00:00Z"))).toEqual({ from: "2026-12-01", to: "2026-12-31" });
+    expect(currentMonthToDate(new Date("2027-01-01T04:59:59Z"))).toEqual({ from: "2026-12-01", to: "2026-12-31" });
   });
 });

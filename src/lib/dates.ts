@@ -61,6 +61,15 @@ export function todayInBogota(): string {
 }
 
 /**
+ * Mes en curso en Bogotá hasta hoy, ambos días incluidos: el 24 de diciembre,
+ * `{ from: "2026-12-01", to: "2026-12-24" }`. Nunca con UTC ni con la hora del navegador.
+ */
+export function currentMonthToDate(now: Date = new Date()): { from: string; to: string } {
+  const to = toBogotaDay(now);
+  return { from: `${to.slice(0, 8)}01`, to };
+}
+
+/**
  * Un día guardado como `2026-12-01` (columna `date`) a medio día UTC: así, en
  * Bogotá (UTC-5), sigue siendo el mismo día. `new Date("2026-12-01")` sería
  * medianoche UTC, que en Bogotá es aún el 30 de noviembre.

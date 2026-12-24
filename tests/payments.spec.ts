@@ -479,6 +479,53 @@ test("panel de pagos: datos reales, anulación visible en el portal y el panel, 
   expect((await page.request.get("/admin/pagos/exportar")).status()).toBe(403);
 });
 
+test("panel de pagos: abre en el mes en curso y, al filtrar otro mes, cambian tarjetas y lista", async ({ page }) => {
+  const project = await loginResident(page, { fees: FEES, ...SETTINGS });
+  const expected = expectedBalance();
+  const received = await fakeCheckout(page, "APPROVED");
+  await page.goto("/portal/pagar");
+  await page.getByRole("button", { name: "Pagar con Wompi" }).click();
+  await expect(page.getByRole("heading", { name: "Pago aprobado" })).toBeVisible();
+  const reference = received[0]?.reference ?? "";
+  expect(await sendWebhook(page, reference, expected.total)).toBe(200);
+
+  // Entra sin filtros: del día 1 del mes en curso hasta hoy (Bogotá), visible en «Desde» y «Hasta».
+  await loginStaff(page, project, "admin");
+  await page.getByRole("link", { name: "Pagos", exact: true }).filter({ visible: true }).first().click();
+  await expect(page).toHaveURL(new RegExp(`/admin/pagos\\?from=${monthStart(0)}&to=${TODAY}$`));
+  await expect(page.getByLabel("Desde", { exact: true })).toHaveValue(monthStart(0));
+  await expect(page.getByLabel("Hasta", { exact: true })).toHaveValue(TODAY);
+  const totals = page.getByTestId("payment-totals");
+  const paymentLink = page.getByRole("link", { name: new RegExp(reference) }).filter({ visible: true });
+  await expect(totals).toContainText(`Recaudado${formatCOP(expected.total)}`);
+  await expect(paymentLink).toHaveCount(1);
+  // La exportación usa el mismo rango.
+  expect(await page.getByRole("link", { name: "Exportar a Excel" }).getAttribute("href")).toContain(`from=${monthStart(0)}&to=${TODAY}`);
+
+  // Otro mes (el anterior): ni el pago ni su recaudo.
+  const lastMonthEnd = new Date(Date.UTC(Number(TODAY.slice(0, 4)), Number(TODAY.slice(5, 7)) - 1, 0)).toISOString().slice(0, 10);
+  await page.getByLabel("Desde", { exact: true }).fill(monthStart(1));
+  await expect(page).toHaveURL(new RegExp(`from=${monthStart(1)}&`));
+  await page.getByLabel("Hasta", { exact: true }).fill(lastMonthEnd);
+  await expect(page).toHaveURL(new RegExp(`from=${monthStart(1)}&to=${lastMonthEnd}$`));
+  await expect(totals).toContainText(`Recaudado${formatCOP(0)}`);
+  await expect(paymentLink).toHaveCount(0);
+
+  // Fechas vacías: sin límite de fechas (no vuelve al mes en curso).
+  await page.getByLabel("Desde", { exact: true }).fill("");
+  await expect(page).toHaveURL(/\?from=&to=\d/);
+  await page.getByLabel("Hasta", { exact: true }).fill("");
+  await expect(page).toHaveURL(/\/admin\/pagos\?from=&to=$/);
+  await expect(page.getByLabel("Desde", { exact: true })).toHaveValue("");
+  await expect(totals).toContainText(`Recaudado${formatCOP(expected.total)}`);
+  await expect(paymentLink).toHaveCount(1);
+
+  // Un enlace con filtro se respeta tal cual, sin añadir el mes.
+  await page.goto("/admin/pagos?q=4-12");
+  await expect(page).toHaveURL(/\/admin\/pagos\?q=4-12$/);
+  await expect(paymentLink).toHaveCount(1);
+});
+
 test("cuotas: el admin genera la ordinaria con vista previa, no se duplica y el consejo solo ve", async ({ page }) => {
   const project = `Proyecto ${randomUUID()}`;
   // Solo los lotes con residente reciben la cuota.
