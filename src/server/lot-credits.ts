@@ -58,7 +58,7 @@ const LOT_NOT_FOUND = "El lote no existe en este proyecto.";
 const CREDIT_NOT_FOUND = "El saldo a favor no existe en este lote.";
 const REVERSED = "Wompi anuló el pago que originó este saldo a favor: ya no está disponible.";
 const MISSING_PARAMETER =
-  "Falta un parámetro de mora (IBC de un mes o tasa del proyecto) para calcular lo que se debe hoy. Complétalo en Mora e intenta de nuevo.";
+  "Falta un parámetro de mora (IBC de un mes) para calcular lo que se debe hoy. Complétalo en Mora e intenta de nuevo.";
 
 /** Cuánto baja una cuota al aplicar el saldo a favor. */
 export type CreditApplicationLine = {
@@ -211,7 +211,7 @@ export async function applyLotCredit(
   const scope = { projectId: session.projectId, lotId: input.lotId };
   return inTransaction(db, async (tx) => {
     // Mismos bloqueos y en el mismo orden que `planApprovedPayment`: el proyecto (una
-    // corrección de la tasa o los días espera), el lote y, compartidos, los IBC. MariaDB no
+    // corrección de los días espera), el lote y, compartidos, los IBC. MariaDB no
     // admite `for share` (lo que genera Drizzle): `lock in share mode`.
     await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, scope.projectId)).for("update");
     await lockLot(tx, scope);
@@ -235,10 +235,9 @@ export async function applyLotCredit(
     await tx.insert(lotCreditApplications).values(
       plan.lines.map((l) => ({ ...scope, movementId: movement.id, feeId: l.feeId, interest: l.interest, capital: l.capital })),
     );
-    // Los IBC, la tasa y los días con que se liquidó la mora quedan bloqueados, como tras un pago.
+    // Los IBC y los días con que se liquidó la mora quedan bloqueados, como tras un pago.
     const usages = [
       ...[...usage.ibcMonths].map((month) => ({ kind: "ibc" as const, month: `${month}-01` })),
-      ...(usage.lateRate ? [{ kind: "late_rate" as const, month: LATE_RATE_USAGE_MONTH }] : []),
       ...(usage.feeDays ? [{ kind: "fee_days" as const, month: LATE_RATE_USAGE_MONTH }] : []),
     ];
     if (usages.length > 0) {

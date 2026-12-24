@@ -5,9 +5,8 @@ import {
   feeDaysCorrectionSchema,
   ibcCorrectionSchema,
   ibcRateSchema,
-  lateRateCorrectionSchema,
 } from "@/lib/validation/billing";
-import { ADMIN, NOW, P1, residentSession, seedPaymentsFixture, TODAY } from "@/test/payments-fixture";
+import { ADMIN, FIXTURE_IBC, NOW, P1, residentSession, seedPaymentsFixture, TODAY } from "@/test/payments-fixture";
 import { sharedTestDb, type TestSql } from "@/test/mariadb";
 import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
 
@@ -19,7 +18,6 @@ import {
   recordFeeDaysCorrection,
   recordIbcCorrection,
   recordIbcRate,
-  recordLateRateCorrection,
   updateBillingSettings,
 } from "./billing-settings";
 import { UserError } from "./errors";
@@ -45,7 +43,7 @@ const admin = (role: ProjectSession["role"] = "admin"): ProjectSession => ({
 
 const rows = async <T = Record<string, unknown>>(statement: string) => (await sql.query<T>(statement)).rows;
 
-/** Laura abona $500.000 el 18/12/2026: liquida mora con el IBC de oct–dic y la tasa del proyecto. */
+/** Laura abona $500.000 el 18/12/2026: liquida mora con el IBC de oct–dic (tasa 1,5 × IBC). */
 async function applyPartialPayment() {
   await createPaymentIntent(db, residentSession(), { mode: "partial", amount: 500_000 }, { today: TODAY, now: NOW, newReference: () => "KP-1" });
   const tx = wompiTransaction({ id: "tx-1", reference: "KP-1", amountInCents: 500_000 * 100 });
@@ -70,7 +68,7 @@ beforeEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe("IBC y tasa en uso: sin cambios retroactivos", () => {
+describe("IBC en uso: sin cambios retroactivos", () => {
   it("un IBC ya usado en un pago aplicado no se edita ni se borra (servidor y trigger)", async () => {
     await applyPartialPayment();
     await expect(
@@ -78,7 +76,7 @@ describe("IBC y tasa en uso: sin cambios retroactivos", () => {
     ).rejects.toThrow(/ya se usó en pagos aplicados/);
     await expect(sql.exec(`update ibc_rates set rate_pct = 18 where month = '2026-12-01'`)).rejects.toThrow(/registra una corrección/);
     await expect(sql.exec(`delete from ibc_rates where month = '2026-11-01'`)).rejects.toThrow(/registra una corrección/);
-    expect(await rows(`select cast(rate_pct as char) as rate_pct from ibc_rates where month = '2026-12-01'`)).toEqual([{ rate_pct: "17.5000" }]);
+    expect(await rows(`select cast(rate_pct as char) as rate_pct from ibc_rates where month = '2026-12-01'`)).toEqual([{ rate_pct: "16.6667" }]);
 
     // Uno que no se ha usado sí se edita, con antes y después en la bitácora.
     await recordIbcRate(db, admin(), ibcRateSchema.parse({ month: "2027-01", ratePct: "17" }), TODAY);
@@ -89,22 +87,13 @@ describe("IBC y tasa en uso: sin cambios retroactivos", () => {
     expect(dec).toMatchObject({ usedUntil: TODAY, corrections: [] });
   });
 
-  it("la tasa de mora en uso no se edita (servidor y trigger); lo demás sí", async () => {
+  it("tras un pago aplicado solo quedan en uso el IBC y los días: los demás parámetros se editan", async () => {
     await applyPartialPayment();
-    const base = {
-      feeDueDay: "1",
-      feeGraceDay: "5",
-      minPartialPayment: "50.000",
-      checkoutTtlMinutes: "30",
-      checkoutReuseMarginMinutes: "10",
-    };
-    await expect(
-      updateBillingSettings(db, admin(), billingSettingsSchema.parse({ ...base, lateInterestRatePct: "20" })),
-    ).rejects.toThrow(/registra una corrección/i);
-    await expect(sql.exec(`update projects set late_interest_rate_pct = 20 where id = '${P1}'`)).rejects.toThrow(/corrección/);
-
-    await updateBillingSettings(db, admin(), billingSettingsSchema.parse({ ...base, lateInterestRatePct: "25", minPartialPayment: "60.000" }));
-    expect(await getBillingSettings(db, admin())).toMatchObject({ lateInterestRatePct: "25", minPartialPayment: 60_000, lateRateUsedUntil: TODAY });
+    const kinds = await rows<{ kind: string }>(`select distinct cast(kind as char) as kind from rate_usages order by kind`);
+    expect(kinds).toEqual([{ kind: "fee_days" }, { kind: "ibc" }]);
+    const base = { feeDueDay: "1", feeGraceDay: "5", checkoutTtlMinutes: "30", checkoutReuseMarginMinutes: "10" };
+    await updateBillingSettings(db, admin(), billingSettingsSchema.parse({ ...base, minPartialPayment: "60.000" }));
+    expect(await getBillingSettings(db, admin())).toMatchObject({ minPartialPayment: 60_000, feeDaysUsedUntil: TODAY });
   });
 });
 
@@ -129,13 +118,13 @@ describe("corrección hacia adelante", () => {
 
     await recordIbcCorrection(db, admin(), ibcCorrection(), TODAY);
 
-    // Hasta el 18, igual; desde el 19, tope 1,5 × 12 % = 18 % (< 25 %): menos mora.
+    // Hasta el 18, igual; desde el 19, tasa 1,5 × 12 % = 18 % (antes 25 %): menos mora.
     expect(await getResidentBalance(db, residentSession(), TODAY)).toEqual(before18);
     const after31 = await getResidentBalance(db, residentSession(), "2026-12-31");
     expect(after31.capital).toBe(before31.capital);
     expect(after31.interest).toBeLessThan(before31.interest);
     // El IBC original sigue igual y la corrección es inmutable.
-    expect(await rows(`select cast(rate_pct as char) as rate_pct from ibc_rates where month = '2026-12-01'`)).toEqual([{ rate_pct: "17.5000" }]);
+    expect(await rows(`select cast(rate_pct as char) as rate_pct from ibc_rates where month = '2026-12-01'`)).toEqual([{ rate_pct: "16.6667" }]);
     await expect(sql.exec(`update rate_corrections set rate_pct = 30`)).rejects.toThrow();
     await expect(sql.exec(`delete from rate_corrections`)).rejects.toThrow();
 
@@ -145,7 +134,7 @@ describe("corrección hacia adelante", () => {
     expect(audit).toMatchObject({
       project_id: null,
       actor_user_id: ADMIN,
-      before: { ratePct: "17.5", effectiveFrom: "2026-12-19" },
+      before: { ratePct: FIXTURE_IBC, effectiveFrom: "2026-12-19" },
       after: { ratePct: "12", effectiveFrom: "2026-12-19", reason: "Error de digitación" },
     });
     const [dec] = (await listIbcMonths(db, TODAY)).filter((m) => m.month === "2026-12-01");
@@ -160,62 +149,11 @@ describe("corrección hacia adelante", () => {
     );
   });
 
-  it("tasa de mora: corrección desde el 19 con antes y después en la bitácora", async () => {
-    await applyPartialPayment();
-    const before31 = await getResidentBalance(db, residentSession(), "2026-12-31");
-    const correction = lateRateCorrectionSchema.parse({ ratePct: "20", effectiveFrom: "2026-12-19", reason: "Acta 14 de la asamblea" });
-    await expect(recordLateRateCorrection(db, admin(), { ...correction, effectiveFrom: TODAY }, TODAY)).rejects.toThrow(/2026-12-19/);
-    await expect(recordLateRateCorrection(db, admin("consejo"), correction, TODAY)).rejects.toThrow(ForbiddenError);
-
-    await recordLateRateCorrection(db, admin(), correction, TODAY);
-    expect((await getResidentBalance(db, residentSession(), "2026-12-31")).interest).toBeLessThan(before31.interest);
-    expect(await getBillingSettings(db, admin())).toMatchObject({
-      lateInterestRatePct: "25",
-      lateRateCorrections: [{ effectiveFrom: "2026-12-19", ratePct: "20", reason: "Acta 14 de la asamblea" }],
-    });
-    const [audit] = await rows<{ project_id: string; before: unknown; after: unknown }>(
-      `select project_id, \`before\`, \`after\` from audit_log where action = 'project.late_rate_correction_recorded'`,
-    );
-    expect(audit).toMatchObject({
-      project_id: P1,
-      before: { lateInterestRatePct: "25", effectiveFrom: "2026-12-19" },
-      after: { lateInterestRatePct: "20", effectiveFrom: "2026-12-19", reason: "Acta 14 de la asamblea" },
-    });
-  });
-
-  // Bug: la corrección de la tasa no se comparaba con el tope legal (1,5 × IBC).
-  it("tasa de mora: la corrección no supera el tope del mes de su fecha de vigencia", async () => {
-    await applyPartialPayment();
-    const correct = (ratePct: string, effectiveFrom: string) =>
-      recordLateRateCorrection(
-        db,
-        admin(),
-        lateRateCorrectionSchema.parse({ ratePct, effectiveFrom, reason: "Acta 14 de la asamblea" }),
-        TODAY,
-      );
-    const audits = async () => (await rows(`select 1 from audit_log where action = 'project.late_rate_correction_recorded'`)).length;
-
-    // Diciembre: IBC 17,5 % → tope 26,25 %.
-    await expect(correct("26.26", "2026-12-19")).rejects.toThrow(
-      "La tasa supera el tope legal de diciembre de 2026: 26,25 % (1,5 × IBC de 17,5 %).",
-    );
-    // Enero aún sin IBC: no se compara con el de diciembre.
-    await expect(correct("20", "2027-01-05")).rejects.toThrow(/Registra primero el IBC certificado de enero de 2027/);
-    expect(await audits()).toBe(0);
-
-    await correct("26.25", "2026-12-19");
-    // Con el IBC de enero (19,51 % → 29,265 %) se admite una tasa mayor que el tope de diciembre.
-    await recordIbcRate(db, admin(), ibcRateSchema.parse({ month: "2027-01", ratePct: "19.51" }), TODAY);
-    await expect(correct("29.3", "2027-01-05")).rejects.toThrow(/tope legal de enero de 2027: 29,265 %/);
-    await correct("29.265", "2027-01-05");
-    expect(await audits()).toBe(2);
-  });
-
   it("valida la corrección: vigencia dentro del mes, valor distinto del vigente y motivo", async () => {
     await expect(recordIbcCorrection(db, admin(), ibcCorrection({ effectiveFrom: "2027-01-02" }), TODAY)).rejects.toThrow(
       /dentro del mes/,
     );
-    await expect(recordIbcCorrection(db, admin(), ibcCorrection({ ratePct: "17.5" }), TODAY)).rejects.toThrow(/ya es el IBC vigente/);
+    await expect(recordIbcCorrection(db, admin(), ibcCorrection({ ratePct: FIXTURE_IBC }), TODAY)).rejects.toThrow(/ya es el IBC vigente/);
     expect(ibcCorrectionSchema.safeParse({ month: "2026-12-01", ratePct: "12", effectiveFrom: "2026-12-19", reason: " " }).success).toBe(false);
     expect(ibcCorrectionSchema.safeParse({ month: "2026-12-01", ratePct: "12", effectiveFrom: "2026-02-30", reason: "Motivo" }).success).toBe(false);
   });
@@ -223,7 +161,6 @@ describe("corrección hacia adelante", () => {
 
 describe("días de vencimiento y gracia en uso", () => {
   const base = {
-    lateInterestRatePct: "25",
     minPartialPayment: "50.000",
     checkoutTtlMinutes: "30",
     checkoutReuseMarginMinutes: "10",
@@ -258,7 +195,7 @@ describe("días de vencimiento y gracia en uso", () => {
 
     // Diciembre no cambia; la cuota de enero no tiene mora hasta el día 10.
     expect(await getResidentBalance(db, residentSession(), "2026-12-31")).toEqual(before);
-    await sql.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2027-01-01', 17.5, '${ADMIN}');
+    await sql.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2027-01-01', ${FIXTURE_IBC}, '${ADMIN}');
       insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
       values (uuid(), '${P1}', '${"20000000-0000-4000-8000-000000000001"}', '2027-01-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}')`);
     const jan = async (day: string) =>

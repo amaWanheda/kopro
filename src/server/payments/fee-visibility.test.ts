@@ -4,15 +4,15 @@ import { type FeeLedger, lotStatement } from "./balance";
 import { advanceCharge, isFeeVisible, residentView } from "./fee-visibility";
 import type { LateInterestTerms } from "./late-interest";
 
+// IBC de 16,6667 %: tasa de mora 1,5 × IBC = 25,00 % EA (redondeada a dos decimales).
 const terms: LateInterestTerms = {
-  annualRatePct: "25",
   dueDay: 1,
   graceDay: 5,
   ibcByMonth: new Map([
-    ["2026-12", "17.5"],
-    ["2027-01", "17.5"],
-    ["2027-02", "17.5"],
-    ["2027-03", "17.5"],
+    ["2026-12", "16.6667"],
+    ["2027-01", "16.6667"],
+    ["2027-02", "16.6667"],
+    ["2027-03", "16.6667"],
   ]),
 };
 

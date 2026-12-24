@@ -69,7 +69,7 @@ type AdjustmentPlan = AdjustmentPreview & {
 };
 
 const MISSING_PARAMETER =
-  "Falta un parámetro de mora (IBC de un mes o tasa del proyecto) para recalcular la cuota. Complétalo en Mora e intenta de nuevo.";
+  "Falta un parámetro de mora (IBC de un mes) para recalcular la cuota. Complétalo en Mora e intenta de nuevo.";
 
 /**
  * Calcula el ajuste sin escribir nada, con el mismo `lotStatement` del saldo:

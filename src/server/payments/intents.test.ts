@@ -114,16 +114,13 @@ describe("getResidentBalance", () => {
     ]);
   });
 
-  it("si falta el IBC de un mes o la tasa del proyecto, no supone: mensaje para el residente", async () => {
+  it("si falta el IBC de un mes, no supone ni usa el del mes anterior: mensaje para el residente", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     await sql.exec(`delete from ibc_rates where month = '2026-11-01'`);
     await expect(getResidentBalance(db, session(), TODAY)).rejects.toThrow(BALANCE_UNAVAILABLE);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("2026-11"));
 
-    await sql.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-11-01', 17.5, '${ADMIN}');
-      update projects set late_interest_rate_pct = null where id = '${P1}'`);
-    await expect(getResidentBalance(db, session(), TODAY)).rejects.toThrow(BALANCE_UNAVAILABLE);
-    // Sin cuotas fuera de la gracia, no hace falta la tasa: solo capital, y solo
+    // Sin cuotas fuera de la gracia, no hace falta el IBC: solo capital, y solo
     // de la cuota visible (octubre); noviembre y diciembre aún no se muestran.
     expect(await getResidentBalance(db, session(), "2026-10-04")).toMatchObject({ interest: 0, total: 348_000 });
   });

@@ -16,7 +16,7 @@ import { BACKEND_PORT, E2E_DB_SUFFIX, E2E_ENV, E2E_MAIL_DIR } from "./env";
  * `POST /seed` crea un proyecto con un usuario del panel (en `users`, `accounts` y
  * `staff_members`, como `pnpm admin:create`) para que cada prueba tenga el suyo;
  * con `cedula`, en vez del usuario crea un residente en la manzana 4, lote 12, con
- * sus `fees`. `lateRatePct` y `minPartialPayment`, los parámetros de cobro del proyecto, e
+ * sus `fees`. `minPartialPayment`, el abono mínimo del proyecto, e
  * `ibc` registra el IBC de esos meses si aún no existe (la tabla es nacional).
  *
  * Wompi simulado: `GET /wompi/v1/transactions/:id` (con la llave privada de
@@ -34,7 +34,6 @@ type Body = {
   password?: string;
   cedula?: string;
   fees?: { period: string; amount: number; kind?: "ordinary" | "extraordinary" | "fine" }[];
-  lateRatePct?: string;
   minPartialPayment?: number;
   ibc?: Record<string, string>;
   /** Lotes extra del proyecto, p. ej. vendidos para generar cuotas. */
@@ -126,8 +125,8 @@ async function seed(body: Body): Promise<void> {
     projectId = randomUUID();
     const nit = String(Math.floor(Math.random() * 1e14) + 1e14);
     await sql(
-      `insert into projects (id, name, nit, late_interest_rate_pct, min_partial_payment) values (?, ?, ?, ?, ?)`,
-      [projectId, project, nit, body.lateRatePct ?? null, body.minPartialPayment ?? null],
+      `insert into projects (id, name, nit, min_partial_payment) values (?, ?, ?, ?)`,
+      [projectId, project, nit, body.minPartialPayment ?? null],
     );
   }
   if (projectId && cedula) return seedResident(projectId, cedula, fees);

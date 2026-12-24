@@ -369,11 +369,10 @@ describe("avisos de la edición", () => {
   const preview = (db: Parameters<typeof previewLotUpdate>[0], input: Parameters<typeof previewLotUpdate>[3]) =>
     previewLotUpdate(db, panelSession("admin"), LOT_1, input, NOW);
 
-  /** Tasa del proyecto, IBC de diciembre y la cuota de diciembre de LOT_1. */
-  async function withDecemberFee(sql: { exec(statement: string): Promise<unknown> }, { rate = true } = {}) {
+  /** IBC de diciembre (16,6667 % → tasa 25,00 %; sin él, `ibc: false`) y la cuota de diciembre de LOT_1. */
+  async function withDecemberFee(sql: { exec(statement: string): Promise<unknown> }, { ibc = true } = {}) {
     await sql.exec(`
-      ${rate ? `update projects set late_interest_rate_pct = 25 where id = '${P1}';` : ""}
-      insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-12-01', 17.5, '90000000-0000-4000-8000-000000000001');
+      ${ibc ? "insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-12-01', 16.6667, '90000000-0000-4000-8000-000000000001');" : ""}
       insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at) values
         (uuid(), '${P1}', '${LOT_1}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '90000000-0000-4000-8000-000000000001', '2026-12-01 12:00:00');
     `);
@@ -422,7 +421,6 @@ describe("avisos de la edición", () => {
   it("pasar a disponible con saldo a favor lo muestra", async () => {
     const { db, sql } = await panelDb.fresh();
     await sql.exec(`
-      update projects set late_interest_rate_pct = 25 where id = '${P1}';
       insert into adjustments (id, project_id, lot_id, amount, reason, created_by) values
         ('70000000-0000-4000-8000-000000000001', '${P1}', '${LOT_1}', -20000, 'Devolución', '90000000-0000-4000-8000-000000000001');
       insert into lot_credits (id, project_id, lot_id, adjustment_id, amount, refunded_capital, refunded_interest, credited_at) values
@@ -440,7 +438,7 @@ describe("avisos de la edición", () => {
 
   it("si falta un parámetro de mora avisa que no se pudo calcular, sin suponer cero", async () => {
     const { db, sql } = await panelDb.fresh();
-    await withDecemberFee(sql, { rate: false });
+    await withDecemberFee(sql, { ibc: false });
     const [warning] = await preview(db, { ...lot1, status: "available" });
     expect(warning).toMatchObject({
       kind: "balance",

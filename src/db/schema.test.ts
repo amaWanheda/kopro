@@ -66,9 +66,10 @@ describe("tipos de columna", () => {
       where table_schema = database() and data_type in ('decimal', 'float', 'double')
       order by c`);
     expect(decimals.map((r) => r.c)).toEqual([
+      "ibc_notices.official_pct",
+      "ibc_notices.recorded_pct",
       "ibc_rates.rate_pct",
       "lots.area_m2",
-      "projects.late_interest_rate_pct",
       "rate_corrections.rate_pct",
     ]);
     const money = await rows<{ c: string; t: string }>(`
@@ -224,12 +225,11 @@ describe("cuotas", () => {
 describe("parámetros de mora", () => {
   const update = (set: string) => `update projects set ${set} where id = ${P}`;
 
-  it("la tasa del proyecto es un decimal exacto entre 0 y 100", async () => {
-    await exec(update("late_interest_rate_pct = 25.1234"));
-    const r = await rows<{ v: string }>(`select late_interest_rate_pct as v from projects where nit = '900123456'`);
-    expect(r[0]?.v).toBe("25.1234");
-    await rejects(update("late_interest_rate_pct = 100.5"), /projects_late_interest_rate_range/);
-    await rejects(update("late_interest_rate_pct = -1"), /projects_late_interest_rate_range/);
+  it("el proyecto ya no guarda una tasa de mora: es siempre 1,5 × IBC del mes", async () => {
+    const columns = await rows<{ c: string }>(`
+      select column_name as c from information_schema.columns
+      where table_schema = database() and table_name = 'projects' and column_name like '%rate%'`);
+    expect(columns).toEqual([]);
   });
 
   it("vencimiento del 1 al 28 y gracia desde el vencimiento", async () => {
@@ -256,6 +256,35 @@ describe("parámetros de mora", () => {
     await rejects(insert("2026-10-01", "0"), /ibc_rates_rate_range/);
   });
 
+  it("el IBC manual lleva quién lo registró; el automático, resolución, vigencia del mes completo y fecha, sin usuario", async () => {
+    const automatic = (month: string, set: { by?: string; resolution?: string; from?: string; to?: string; fetched?: string }) =>
+      `insert into ibc_rates (month, rate_pct, source, resolution, valid_from, valid_to, fetched_at, recorded_by) values
+        ('${month}', 19.51, 'automatic', ${set.resolution ?? "'1908'"}, ${set.from ?? `'${month}'`},
+         ${set.to ?? `last_day('${month}')`}, ${set.fetched ?? "utc_timestamp(3)"}, ${set.by ?? "null"})`;
+    await exec(automatic("2026-09-01", {}));
+    await rejects(automatic("2026-08-01", { by: `'${ADMIN}'` }), /ibc_rates_source_consistent/);
+    await rejects(automatic("2026-08-01", { resolution: "null" }), /ibc_rates_source_consistent/);
+    await rejects(automatic("2026-08-01", { fetched: "null" }), /ibc_rates_source_consistent/);
+    await rejects(automatic("2026-08-01", { from: "'2026-08-02'" }), /ibc_rates_source_consistent/);
+    await rejects(automatic("2026-08-01", { to: "'2026-08-30'" }), /ibc_rates_source_consistent/);
+    await rejects(
+      `insert into ibc_rates (month, rate_pct, source, recorded_by) values ('2026-08-01', 18, 'manual', null)`,
+      /ibc_rates_source_consistent/,
+    );
+  });
+
+  it("un aviso del IBC por tipo y mes; el de diferencia lleva el valor registrado", async () => {
+    const notice = (kind: string, recorded: string) =>
+      `insert into ibc_notices (id, kind, month, official_pct, recorded_pct, resolution)
+       values (uuid(), '${kind}', '2026-12-01', 19.51, ${recorded}, '1908')`;
+    await exec(notice("recorded", "null"));
+    await rejects(notice("recorded", "null"), /ibc_notices_kind_month_unique/);
+    await rejects(notice("mismatch", "null"), /ibc_notices_kind_consistent/);
+    await rejects(notice("recorded", "18"), /ibc_notices_kind_consistent|ibc_notices_kind_month_unique/);
+    await exec(notice("mismatch", "18"));
+    await rejects(notice("mismatch", "17"), /ibc_notices_kind_month_unique/);
+  });
+
   it("una corrección de IBC rige dentro de su mes; la de tasa, solo con proyecto", async () => {
     const insert = (kind: string, project: string, month: string, from: string) =>
       `insert into rate_corrections (id, kind, project_id, month, rate_pct, effective_from, reason, recorded_by)
@@ -270,7 +299,6 @@ describe("parámetros de mora", () => {
     await exec(`
       insert into rate_usages (payment_id, project_id, kind, month, used_until) values
         (${PAYMENT}, ${P}, 'ibc', '2026-12-01', '2026-12-18'),
-        (${PAYMENT}, ${P}, 'late_rate', '1900-01-01', '2026-12-18'),
         (${PAYMENT}, ${P}, 'fee_days', '1900-01-01', '2026-12-18');
     `);
     await rejects(`update ibc_rates set rate_pct = 18 where month = '2026-12-01'`, /IBC de 2026-12 ya se usó/);
@@ -278,15 +306,14 @@ describe("parámetros de mora", () => {
     // Sin cambiar el valor sí se puede (p. ej. quién lo registró).
     await exec(`update ibc_rates set recorded_by = '${ADMIN}' where month = '2026-12-01'`);
 
-    await rejects(update("late_interest_rate_pct = 20"), /tasa de mora ya se usó/);
     await rejects(update("fee_grace_day = 6"), /días de vencimiento y de gracia ya se usaron/);
     await exec(update("name = 'Proyecto A1'"));
 
-    const correction = (kind: string, from: string) =>
-      `insert into rate_corrections (id, kind, project_id, rate_pct, effective_from, reason, recorded_by)
-       values (uuid(), '${kind}', ${P}, 20, '${from}', 'Acta 13', '${ADMIN}')`;
-    await rejects(correction("late_rate", "2026-12-18"), /debe regir después del último día ya liquidado/);
-    await exec(correction("late_rate", "2026-12-19"));
+    const correction = (from: string) =>
+      `insert into rate_corrections (id, kind, project_id, month, rate_pct, effective_from, reason, recorded_by)
+       values (uuid(), 'ibc', null, '2026-12-01', 18, '${from}', 'Resolución corregida', '${ADMIN}')`;
+    await rejects(correction("2026-12-18"), /debe regir después del último día ya liquidado/);
+    await exec(correction("2026-12-19"));
 
     const dayCorrection = (from: string) =>
       `insert into fee_day_corrections (id, project_id, effective_from, due_day, grace_day, reason, recorded_by)

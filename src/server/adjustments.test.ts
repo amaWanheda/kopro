@@ -2,7 +2,7 @@ import Decimal from "decimal.js";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { manualAdjustmentSchema } from "@/lib/validation/adjustments";
-import { ADMIN, DIC, L1, L2, NOV, NOW, OCT, P1, P2, residentSession, seedPaymentsFixture, TODAY } from "@/test/payments-fixture";
+import { ADMIN, DIC, FIXTURE_IBC, L1, L2, NOV, NOW, OCT, P1, P2, residentSession, seedPaymentsFixture, TODAY } from "@/test/payments-fixture";
 import { sharedTestDb, type TestSql } from "@/test/mariadb";
 import { EVENTS_SECRET, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
 
@@ -267,7 +267,7 @@ const adjustL4 = (feeId: string, amount: string, session = staff(), reason = "Ac
 
 async function seedL4() {
   await sql.exec(`
-    insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-09-01', 17.5, '${ADMIN}');
+    insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-09-01', ${FIXTURE_IBC}, '${ADMIN}');
     insert into lots (id, project_id, block_number, lot_number, area_m2, location) values ('${L4}', '${P1}', '4', '14', 100, 'middle');
     insert into lot_residents (project_id, lot_id, resident_id, relation) values ('${P1}', '${L4}', '30000000-0000-4000-8000-000000000001', 'owner');
     insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at) values

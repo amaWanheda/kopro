@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { STAFF_ROLE_LABELS } from "@/config/roles";
 import { getDb } from "@/db/client";
 import { requireStaffSession } from "@/server/auth/staff-session";
+import { countOpenIbcAlerts } from "@/server/ibc-notices";
 import { countOpenPaymentAlerts } from "@/server/payments/alerts";
 import { listSwitchableProjects } from "@/server/projects";
 
@@ -22,7 +23,10 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
   const projectId = session.projectId;
   const [projects, openAlerts] = await Promise.all([
     listSwitchableProjects(db, session),
-    projectId ? countOpenPaymentAlerts(db, { ...session, projectId }) : 0,
+    // Alertas de pagos del proyecto más los avisos del IBC (nacionales) y el IBC faltante del mes.
+    Promise.all([projectId ? countOpenPaymentAlerts(db, { ...session, projectId }) : 0, countOpenIbcAlerts(db)]).then(
+      ([payments, ibc]) => payments + ibc,
+    ),
   ]);
   // El superadmin siempre ve el selector; los demás, solo si tienen varios proyectos.
   const showSwitcher = isSuperadmin || projects.length > 1;

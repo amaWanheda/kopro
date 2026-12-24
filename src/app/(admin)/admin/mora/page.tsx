@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { hasRole, WRITE_ROLES } from "@/config/roles";
 import { getDb } from "@/db/client";
-import { formatPeriodDay, todayInBogota } from "@/lib/dates";
+import { formatDateTime, formatPeriodDay, todayInBogota } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
 import { formatPct } from "@/lib/validation/billing";
 import { requireStaffSession } from "@/server/auth/staff-session";
@@ -17,13 +17,8 @@ import {
   type CorrectionRow,
 } from "@/server/billing-settings";
 
-import {
-  BillingSettingsForm,
-  CorrectionForm,
-  FeeDaysCorrectionForm,
-  IbcRateForm,
-  RateAboveCapNotice,
-} from "./mora-forms";
+import { MissingIbcAlert } from "../alertas/ibc-alerts";
+import { BillingSettingsForm, CorrectionForm, FeeDaysCorrectionForm, IbcRateForm } from "./mora-forms";
 
 // La sesión se lee en cada petición (cookies): no hay shell estático útil.
 export const instant = false;
@@ -58,17 +53,19 @@ export default async function LateInterestPage() {
   ]);
   const today = todayInBogota();
   const missing = months.filter((m) => m.ratePct === null && m.month <= today);
+  const currentMonth = `${today.slice(0, 7)}-01`;
+  const missingCurrent = missing.some((m) => m.month === currentMonth);
 
   return (
     <>
       <PageHeader
         title="Mora"
-        description="Tasa de mora del proyecto e IBC certificado de cada mes. La mora de cada mes usa la menor entre la tasa del proyecto y 1,5 × IBC."
+        description="IBC certificado de cada mes y parámetros de cobro. La tasa de mora de cada mes es siempre el máximo legal: 1,5 × IBC del mes, redondeado a dos decimales. El IBC se trae cada día de datos.gov.co."
       />
 
-      {settings?.legalCap?.rateAboveCap ? (
+      {missingCurrent ? (
         <div className="mb-6">
-          <RateAboveCapNotice capPct={settings.legalCap.capPct} />
+          <MissingIbcAlert month={currentMonth} />
         </div>
       ) : null}
 
@@ -85,37 +82,19 @@ export default async function LateInterestPage() {
           <CardContent>
             {settings ? (
               <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-3 text-sm">
-                <dt className="text-muted-foreground">Tasa de mora</dt>
+                <dt className="text-muted-foreground">Tasa de mora este mes</dt>
                 <dd className="text-right font-semibold" data-testid="late-rate">
-                  {settings.lateInterestRatePct === null ? (
-                    <Badge variant="rose">Sin registrar</Badge>
-                  ) : (
-                    `${pct(settings.lateInterestRatePct)} EA`
-                  )}
-                </dd>
-                <dt className="text-muted-foreground">Tope legal este mes</dt>
-                <dd className="text-right font-semibold" data-testid="legal-cap-summary">
-                  {settings.legalCap === null ? (
+                  {settings.currentLateRate === null ? (
                     <Badge variant="butter">Falta el IBC</Badge>
                   ) : (
-                    pct(settings.legalCap.capPct)
+                    <>
+                      {pct(settings.currentLateRate.ratePct)} EA
+                      <span className="block text-xs font-normal text-muted-foreground">
+                        1,5 × IBC de {pct(settings.currentLateRate.ibcPct)}
+                      </span>
+                    </>
                   )}
                 </dd>
-                {settings.lateRateUsedUntil !== null ? (
-                  <dd className="col-span-2 flex flex-col items-end gap-2" data-testid="late-rate-locked">
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      {IN_USE}
-                      {canEdit && projectId ? (
-                        <CorrectionForm
-                          target={{ kind: "late_rate", projectId }}
-                          earliest={earliestCorrectionDay(today, settings.lateRateUsedUntil)}
-                          label="la tasa de mora"
-                        />
-                      ) : null}
-                    </div>
-                    <Corrections items={settings.lateRateCorrections} testId="late-rate-corrections" />
-                  </dd>
-                ) : null}
                 <dt className="text-muted-foreground">Vencimiento</dt>
                 <dd className="text-right font-semibold">Día {settings.feeDueDay} de cada mes</dd>
                 <dt className="text-muted-foreground">Sin mora hasta</dt>
@@ -159,7 +138,7 @@ export default async function LateInterestPage() {
           </CardContent>
         </Card>
 
-        <Card className="self-start">
+        <Card className="self-start scroll-mt-6" id="ibc">
           <CardHeader>
             <CardTitle>IBC certificado</CardTitle>
             {canEdit ? (
@@ -181,7 +160,8 @@ export default async function LateInterestPage() {
                   <tr className="text-left text-xs text-muted-foreground">
                     <th className="pb-2 font-medium">Mes</th>
                     <th className="pb-2 text-right font-medium">IBC</th>
-                    <th className="pb-2 text-right font-medium">Tope (1,5 × IBC)</th>
+                    <th className="pb-2 text-right font-medium">Tasa de mora (1,5 × IBC)</th>
+                    <th className="pb-2 pl-3 text-right font-medium">Origen</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
@@ -196,7 +176,7 @@ export default async function LateInterestPage() {
                               {IN_USE}
                               {canEdit && earliest !== null && earliest.slice(0, 7) === m.month.slice(0, 7) ? (
                                 <CorrectionForm
-                                  target={{ kind: "ibc", month: m.month }}
+                                  month={m.month}
                                   earliest={earliest}
                                   label={`el IBC de ${formatPeriodDay(m.month)}`}
                                 />
@@ -208,8 +188,23 @@ export default async function LateInterestPage() {
                         <td className="py-2.5 text-right align-top font-semibold">
                           {m.ratePct === null ? <Badge variant="butter">Falta</Badge> : pct(m.ratePct)}
                         </td>
-                        <td className="py-2.5 text-right align-top text-muted-foreground">
-                          {m.capPct === null ? "—" : pct(m.capPct)}
+                        <td className="py-2.5 text-right align-top text-muted-foreground" data-testid="ibc-late-rate">
+                          {m.lateRatePct === null ? "—" : pct(m.lateRatePct)}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right align-top text-xs text-muted-foreground" data-testid="ibc-source">
+                          {m.source === null ? (
+                            "—"
+                          ) : m.source === "automatic" ? (
+                            <>
+                              Automático
+                              <span className="block">
+                                Res. {m.resolution}
+                                {m.fetchedAt ? ` · ${formatDateTime(m.fetchedAt)}` : ""}
+                              </span>
+                            </>
+                          ) : (
+                            "Manual"
+                          )}
                         </td>
                       </tr>
                     );

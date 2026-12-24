@@ -10,6 +10,8 @@ import {
   primaryKey,
   smallint,
   text,
+  unique,
+  varchar,
 } from "drizzle-orm/mysql-core";
 
 import { id, utcDatetime, utcNow, uuid } from "./columns";
@@ -17,12 +19,17 @@ import { lotCreditMovements, payments } from "./payments";
 import { projects } from "./projects";
 import { users } from "./users";
 
+/** `automatic`: lo trajo la sincronización diaria (datos.gov.co); `manual`: lo registró la administración. */
+export const IBC_SOURCES = ["manual", "automatic"] as const;
+
 /**
  * Interés bancario corriente (IBC) certificado por la Superfinanciera, por mes,
- * en % efectivo anual. Es nacional: no tiene proyecto. El tope de la mora del
- * mes es 1,5 × IBC. Lo registra la administración cada mes; sin el IBC de un
- * mes no se liquida mora de ese mes.
+ * en % efectivo anual (modalidad consumo y ordinario). Es nacional: no tiene
+ * proyecto, y hay uno solo por mes (llave primaria). La tasa de mora del mes es
+ * 1,5 × IBC (`lateRateFromIbc`); sin el IBC de un mes no se liquida mora de ese mes.
  *
+ * Lo trae cada día la sincronización (`syncIbcRates`), que nunca sobrescribe un
+ * valor existente; la administración puede registrarlo a mano como respaldo.
  * Si un pago aplicado ya lo usó (`rate_usages`), no se edita ni se borra
  * (triggers `ibc_rates_guard_*`): se corrige hacia adelante en `rate_corrections`.
  */
@@ -33,23 +40,78 @@ export const ibcRates = mysqlTable(
     month: date("month", { mode: "string" }).primaryKey(),
     /** % efectivo anual, decimal exacto (`17.8400`). */
     ratePct: decimal("rate_pct", { precision: 7, scale: 4 }).notNull(),
-    recordedBy: uuid("recorded_by").references(() => users.id).notNull(),
+    source: mysqlEnum("source", IBC_SOURCES).notNull().default("manual"),
+    /** Número de la resolución de la Superfinanciera (solo en los automáticos). */
+    resolution: varchar("resolution", { length: 20 }),
+    /** Vigencia certificada (solo en los automáticos): el mes completo. */
+    validFrom: date("valid_from", { mode: "string" }),
+    validTo: date("valid_to", { mode: "string" }),
+    /** Cuándo se obtuvo de datos.gov.co (solo en los automáticos). */
+    fetchedAt: utcDatetime("fetched_at"),
+    /** Quién lo registró a mano; null en los automáticos (actor: el sistema). */
+    recordedBy: uuid("recorded_by").references(() => users.id),
     recordedAt: utcDatetime("recorded_at").notNull().default(utcNow),
   },
   (t) => [
     check("ibc_rates_month_first_day", sql`dayofmonth(${t.month}) = 1`),
     check("ibc_rates_rate_range", sql`${t.ratePct} > 0 and ${t.ratePct} <= 100`),
+    check(
+      "ibc_rates_source_consistent",
+      sql`case when ${t.source} = 'manual' then ${t.recordedBy} is not null
+        else ${t.recordedBy} is null and ${t.resolution} is not null and ${t.fetchedAt} is not null
+          and ${t.validFrom} = ${t.month} and ${t.validTo} = last_day(${t.month}) end`,
+    ),
   ],
 );
 
 /**
- * `ibc`: IBC de un mes (nacional). `late_rate`: tasa de mora de un proyecto.
- * `fee_days`: días de vencimiento y de gracia de un proyecto.
+ * `recorded`: la sincronización guardó el IBC de un mes. `mismatch`: el IBC
+ * oficial de un mes difiere del ya registrado (que no se sobrescribe).
+ */
+export const IBC_NOTICE_KINDS = ["recorded", "mismatch"] as const;
+
+/**
+ * Avisos del IBC para la administración. Nacionales, como el IBC: los ve todo
+ * el panel. Uno solo por tipo y mes (único). Inmutables salvo `reviewed_*`.
+ */
+export const ibcNotices = mysqlTable(
+  "ibc_notices",
+  {
+    id: id(),
+    kind: mysqlEnum("kind", IBC_NOTICE_KINDS).notNull(),
+    /** Primer día del mes. */
+    month: date("month", { mode: "string" }).notNull(),
+    /** IBC oficial publicado, % efectivo anual. */
+    officialPct: decimal("official_pct", { precision: 7, scale: 4 }).notNull(),
+    /** Solo en `mismatch`: el IBC ya registrado, que sigue rigiendo. */
+    recordedPct: decimal("recorded_pct", { precision: 7, scale: 4 }),
+    resolution: varchar("resolution", { length: 20 }).notNull(),
+    createdAt: utcDatetime("created_at").notNull().default(utcNow),
+    reviewedAt: utcDatetime("reviewed_at"),
+    reviewedBy: uuid("reviewed_by").references(() => users.id),
+  },
+  (t) => [
+    unique("ibc_notices_kind_month_unique").on(t.kind, t.month),
+    check("ibc_notices_month_first_day", sql`dayofmonth(${t.month}) = 1`),
+    check(
+      "ibc_notices_kind_consistent",
+      sql`(${t.kind} = 'mismatch') = (${t.recordedPct} is not null)`,
+    ),
+    check("ibc_notices_reviewed_consistent", sql`(${t.reviewedAt} is null) = (${t.reviewedBy} is null)`),
+  ],
+);
+
+/**
+ * `ibc`: IBC de un mes (nacional). `fee_days`: días de vencimiento y de gracia
+ * de un proyecto. `late_rate`: histórico, de cuando cada proyecto tenía su tasa
+ * de mora; ya no se registra (la tasa es siempre 1,5 × IBC), pero se conserva
+ * en las filas que ya lo usaron.
  */
 export const RATE_KINDS = ["ibc", "late_rate", "fee_days"] as const;
 
 /**
- * Corrección de un IBC o de una tasa de mora que ya se usó: un valor nuevo
+ * Corrección de un IBC que ya se usó (o, histórico, de una tasa de mora de
+ * proyecto, `late_rate`, que ya no se registra): un valor nuevo
  * que rige desde `effective_from` (incluido) y solo hacia adelante, con su
  * motivo. Inmutable: otra corrección posterior la reemplaza desde su fecha
  * (a igual fecha, la registrada después). Debe regir después del último día
@@ -60,7 +122,7 @@ export const rateCorrections = mysqlTable(
   {
     id: id(),
     kind: mysqlEnum("kind", RATE_KINDS).notNull(),
-    /** Solo en `late_rate`. */
+    /** Solo en `late_rate` (histórico). */
     projectId: uuid("project_id").references(() => projects.id),
     /** Solo en `ibc`: primer día del mes que corrige. */
     month: date("month", { mode: "string" }),
@@ -86,7 +148,7 @@ export const rateCorrections = mysqlTable(
 
 /**
  * Qué parámetros usó cada pago aplicado para liquidar la mora: los IBC de los
- * meses con mora causada y la tasa del proyecto, hasta `used_until` (la fecha
+ * meses con mora causada y los días del proyecto, hasta `used_until` (la fecha
  * de liquidación). Bloquea editar esos valores. Inmutable.
  */
 export const rateUsages = mysqlTable(

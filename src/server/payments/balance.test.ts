@@ -4,14 +4,14 @@ import { describe, expect, it } from "vitest";
 import { balanceTotal, type FeeLedger, lotBalance, lotStatement } from "./balance";
 import type { LateInterestTerms } from "./late-interest";
 
+// IBC de 16,6667 %: tasa de mora 1,5 × IBC = 25,00 % EA (redondeada a dos decimales).
 const terms: LateInterestTerms = {
-  annualRatePct: "25",
   dueDay: 1,
   graceDay: 5,
   ibcByMonth: new Map([
-    ["2026-10", "17.5"],
-    ["2026-11", "17.5"],
-    ["2026-12", "17.5"],
+    ["2026-10", "16.6667"],
+    ["2026-11", "16.6667"],
+    ["2026-12", "16.6667"],
   ]),
 };
 
@@ -198,7 +198,7 @@ describe("lotStatement: saldo a favor (no se aplica solo)", () => {
 });
 
 describe("lotStatement: saldo a favor por ajuste (mora pagada de más)", () => {
-  const termsSep: LateInterestTerms = { ...terms, ibcByMonth: new Map([["2026-09", "17.5"], ...terms.ibcByMonth]) };
+  const termsSep: LateInterestTerms = { ...terms, ibcByMonth: new Map([["2026-09", "16.6667"], ...terms.ibcByMonth]) };
   /** Interés simple al 25 % EA por `days` días, redondeado una vez (cálculo aparte, como oráculo). */
   const simple = (capital: number, days: number) =>
     new Decimal(1.25).pow(new Decimal(1).div(365)).minus(1).times(capital).times(days).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
@@ -244,7 +244,7 @@ describe("lotStatement: saldo a favor por ajuste (mora pagada de más)", () => {
 });
 
 describe("lotStatement: saldo a favor por ajuste con capital pagado de más", () => {
-  const termsSep: LateInterestTerms = { ...terms, ibcByMonth: new Map([["2026-09", "17.5"], ...terms.ibcByMonth]) };
+  const termsSep: LateInterestTerms = { ...terms, ibcByMonth: new Map([["2026-09", "16.6667"], ...terms.ibcByMonth]) };
   const simple = (capital: number, days: number) =>
     new Decimal(1.25).pow(new Decimal(1).div(365)).minus(1).times(capital).times(days).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
 

@@ -41,12 +41,11 @@ const FEES = [
   { period: monthStart(1), amount: 120_000, kind: "extraordinary" as const },
 ];
 const IBC = Object.fromEntries([0, 1, 2].map((b) => [monthStart(b), "17.5"]));
-const SETTINGS = { lateRatePct: "25", minPartialPayment: 50_000, ibc: IBC };
+const SETTINGS = { minPartialPayment: 50_000, ibc: IBC };
 
 /** Lo que debería mostrar y cobrar el servidor, con las mismas funciones puras. */
 function expectedBalance() {
   const terms = {
-    annualRatePct: SETTINGS.lateRatePct,
     dueDay: 1,
     graceDay: 5,
     ibcByMonth: new Map(Object.entries(IBC).map(([m, r]) => [m.slice(0, 7), r])),
@@ -355,7 +354,7 @@ test("sin abono mínimo configurado, solo se puede pagar el total", async ({ pag
 
 test("si falta el IBC de un mes, no se supone: el portal no deja pagar", async ({ page }) => {
   // 2020 no tiene IBC registrado.
-  await loginResident(page, { fees: [{ period: "2020-01-01", amount: 300_000 }], lateRatePct: "25" });
+  await loginResident(page, { fees: [{ period: "2020-01-01", amount: 300_000 }] });
   await page.goto("/portal/pagar");
   await expect(page.getByText(BALANCE_UNAVAILABLE)).toBeVisible();
   await expect(page.getByRole("button", { name: /^Pagar/ })).toHaveCount(0);
@@ -796,7 +795,7 @@ test("saldos del lote: desde /admin/lotes, con las mismas cifras que el portal",
 });
 
 test("saldos del lote: si falta el IBC, dice cuál a la administración y enlaza a Mora", async ({ page }) => {
-  const project = await loginResident(page, { fees: [{ period: "2020-01-01", amount: 300_000 }], lateRatePct: "25" });
+  const project = await loginResident(page, { fees: [{ period: "2020-01-01", amount: 300_000 }] });
   await loginStaff(page, project, "admin");
   await page.goto("/admin/lotes");
   await page.getByRole("link", { name: "Saldos de la manzana 4, lote 12" }).click();

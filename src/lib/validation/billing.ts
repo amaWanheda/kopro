@@ -1,4 +1,3 @@
-import Decimal from "decimal.js";
 import { z } from "zod";
 
 import { MAX_COP_FOR_CENTS } from "@/lib/money";
@@ -60,30 +59,17 @@ const minutes = (label: string, min: number, max: number) =>
     .min(min, `${label} va de ${min} a ${max} minutos.`)
     .max(max, `${label} va de ${min} a ${max} minutos.`);
 
-/** Porcentaje exacto para mostrar en es-CO: `"29.265"` → `"29,265 %"`. */
+/** Porcentaje exacto para mostrar en es-CO: `"29.27"` → `"29,27 %"`. */
 export function formatPct(value: string): string {
   return `${value.replace(".", ",")} %`;
 }
 
-/** Tope legal de la mora de un mes: 1,5 × IBC, en decimal exacto (`"19.51"` → `"29.265"`). */
-export function legalCapPct(ibcPct: string): string {
-  return new Decimal(ibcPct).times("1.5").toFixed();
-}
-
-/** ¿La tasa supera el tope? Igual al tope se acepta. Ambos como texto exacto. */
-export function exceedsCap(ratePct: string, capPct: string): boolean {
-  return new Decimal(ratePct).greaterThan(capPct);
-}
-
-/** Mensaje cuando la tasa supera el tope; `month` (`"enero de 2027"`) si no es el mes vigente. */
-export function capExceededMessage(capPct: string, ibcPct: string, month = "este mes"): string {
-  return `La tasa supera el tope legal de ${month}: ${formatPct(capPct)} (1,5 × IBC de ${formatPct(ibcPct)}).`;
-}
-
-/** Parámetros de cobro del proyecto, desde el formulario del panel. */
+/**
+ * Parámetros de cobro del proyecto, desde el formulario del panel. La tasa de
+ * mora no es un parámetro: es siempre 1,5 × IBC del mes (`lateRateFromIbc`).
+ */
 export const billingSettingsSchema = z
   .object({
-    lateInterestRatePct: percentSchema("la tasa de mora", { allowZero: true }),
     feeDueDay: day("El día de vencimiento"),
     feeGraceDay: day("El último día sin mora"),
     minPartialPayment: optionalPesos,
@@ -136,15 +122,6 @@ export const ibcCorrectionSchema = z.object({
 });
 
 export type IbcCorrectionInput = z.infer<typeof ibcCorrectionSchema>;
-
-/** Corrección hacia adelante de la tasa de mora del proyecto, cuando ya se usó. */
-export const lateRateCorrectionSchema = z.object({
-  ratePct: percentSchema("la tasa de mora corregida", { allowZero: true }),
-  effectiveFrom: isoDay,
-  reason: correctionReason,
-});
-
-export type LateRateCorrectionInput = z.infer<typeof lateRateCorrectionSchema>;
 
 /** Corrección hacia adelante de los días de vencimiento y de gracia, cuando ya se usaron. */
 export const feeDaysCorrectionSchema = z

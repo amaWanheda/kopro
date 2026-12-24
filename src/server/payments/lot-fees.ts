@@ -48,7 +48,7 @@ import {
 type Scope = { projectId: string; lotId: string };
 
 /**
- * Falta un parámetro de mora (IBC de un mes o tasa del proyecto). El residente
+ * Falta un parámetro de mora (IBC de un mes). El residente
  * ve el mensaje genérico; `reason` es para la administración (sin datos personales).
  */
 export class BalanceUnavailableError extends UserError {
@@ -221,7 +221,7 @@ export async function loadLotCredits(db: Db, scope: Scope): Promise<LotCredit[]>
 }
 
 /**
- * Parámetros de mora del proyecto y el IBC de todos los meses registrados (es
+ * Días de vencimiento y gracia del proyecto y el IBC de todos los meses registrados (es
  * nacional), con sus correcciones hacia adelante.
  */
 export async function loadInterestTerms(
@@ -231,7 +231,6 @@ export async function loadInterestTerms(
   const [[project], ibc, corrections, dayCorrections] = await Promise.all([
     db
       .select({
-        rate: projects.lateInterestRatePct,
         dueDay: projects.feeDueDay,
         graceDay: projects.feeGraceDay,
         minPartialPayment: projects.minPartialPayment,
@@ -248,12 +247,7 @@ export async function loadInterestTerms(
         from: rateCorrections.effectiveFrom,
       })
       .from(rateCorrections)
-      .where(
-        or(
-          and(eq(rateCorrections.kind, "ibc"), isNull(rateCorrections.projectId)),
-          and(eq(rateCorrections.kind, "late_rate"), eq(rateCorrections.projectId, projectId)),
-        ),
-      )
+      .where(and(eq(rateCorrections.kind, "ibc"), isNull(rateCorrections.projectId)))
       .orderBy(asc(rateCorrections.effectiveFrom), asc(rateCorrections.recordedAt)),
     db
       .select({ from: feeDayCorrections.effectiveFrom, dueDay: feeDayCorrections.dueDay, graceDay: feeDayCorrections.graceDay })
@@ -263,24 +257,20 @@ export async function loadInterestTerms(
   ]);
   if (!project) throw new Error("El proyecto de la sesión no existe.");
   const ibcCorrections = new Map<string, RateCorrection[]>();
-  const rateCorrectionsList: RateCorrection[] = [];
   for (const c of corrections) {
     const item = { from: c.from, ratePct: c.ratePct };
-    if (c.kind === "late_rate") rateCorrectionsList.push(item);
-    else if (c.month) {
+    if (c.month) {
       const key = c.month.slice(0, 7);
       ibcCorrections.set(key, [...(ibcCorrections.get(key) ?? []), item]);
     }
   }
   return {
-    annualRatePct: project.rate,
     dueDay: project.dueDay,
     graceDay: project.graceDay,
     minPartialPayment: project.minPartialPayment,
     visibilityDays: project.visibilityDays,
     ibcByMonth: new Map(ibc.map((r) => [r.month.slice(0, 7), r.ratePct])),
     ibcCorrections,
-    rateCorrections: rateCorrectionsList,
     feeDayCorrections: dayCorrections,
   };
 }
@@ -302,7 +292,7 @@ export type LotBalance = {
 
 /**
  * Saldo del lote de la sesión a `asOf` (hoy en Bogotá): capital y mora por
- * cuota. Si falta el IBC de un mes o la tasa del proyecto, falla con un mensaje
+ * cuota. Si falta el IBC de un mes, falla con un mensaje
  * para el residente: nunca se supone una tasa.
  */
 export async function computeLotBalance(db: Db, scope: Scope, asOf: string): Promise<LotBalance> {

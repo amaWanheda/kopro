@@ -1,6 +1,7 @@
 import Decimal from "decimal.js";
 
 import type { FeeKind } from "@/config/fees";
+import { lateRateFromIbc } from "@/lib/late-rate";
 
 /**
  * Interés de mora de las cuotas de administración (CLAUDE.md, sección "Mora").
@@ -11,8 +12,9 @@ import type { FeeKind } from "@/config/fees";
  * - Vence el día `dueDay` del mes del periodo; sin mora hasta el día `graceDay`.
  *   Si se paga después, la mora corre desde el día siguiente al vencimiento
  *   hasta el día del pago, ambos incluidos.
- * - Por tramos mensuales: en cada mes, tasa = min(tasa del proyecto, 1,5 × IBC
- *   del mes), en efectivo anual. Tasa diaria = (1 + tasa)^(1/365) − 1.
+ * - Por tramos mensuales: en cada mes, la tasa es el máximo legal: 1,5 × IBC
+ *   del mes en efectivo anual, redondeado a dos decimales (`lateRateFromIbc`).
+ *   Tasa diaria = (1 + tasa)^(1/365) − 1.
  * - Interés simple, nunca compuesto: el tramo de n días rinde
  *   capital × diaria × n.
  * - Solo sobre capital: la base es siempre el capital vencido pendiente, nunca
@@ -28,11 +30,6 @@ type Dec = Decimal;
 export type { FeeKind };
 
 export type LateInterestTerms = {
-  /**
-   * Tasa de mora del proyecto en % efectivo anual, como texto exacto (`"25"`,
-   * `"25.0000"`). Null si no está registrada: solo falla si hay mora que liquidar.
-   */
-  annualRatePct: string | null;
   /** Día del mes en que vence la cuota (1..28). */
   dueDay: number;
   /** Último día del mes sin mora (dueDay..28). */
@@ -44,8 +41,6 @@ export type LateInterestTerms = {
    * el fin del mes o la siguiente corrección. Nunca cambian días anteriores.
    */
   ibcCorrections?: ReadonlyMap<string, readonly RateCorrection[]>;
-  /** Correcciones de la tasa del proyecto, cada una desde `from` (incluido). */
-  rateCorrections?: readonly RateCorrection[];
   /**
    * Correcciones de los días de vencimiento y de gracia: cada una rige para las
    * cuotas cuyo periodo es `from` (primer día de un mes) o posterior.
@@ -53,7 +48,7 @@ export type LateInterestTerms = {
   feeDayCorrections?: readonly FeeDayCorrection[];
   /**
    * Si se da, anota los parámetros que intervinieron en la mora calculada: el
-   * mes de cada IBC y si se usó la tasa del proyecto. Así un pago aplicado
+   * mes de cada IBC y si se usaron los días del proyecto. Así un pago aplicado
    * bloquea los valores que usó (`rate_usages`).
    */
   usage?: RateUsage;
@@ -66,9 +61,9 @@ export type RateCorrection = { from: string; ratePct: string };
 export type FeeDayCorrection = { from: string; dueDay: number; graceDay: number };
 
 /** Parámetros que usó un cálculo de mora (o de vencimientos). */
-export type RateUsage = { ibcMonths: Set<string>; lateRate: boolean; feeDays: boolean };
+export type RateUsage = { ibcMonths: Set<string>; feeDays: boolean };
 
-export const newRateUsage = (): RateUsage => ({ ibcMonths: new Set(), lateRate: false, feeDays: false });
+export const newRateUsage = (): RateUsage => ({ ibcMonths: new Set(), feeDays: false });
 
 /** Abono a capital de la cuota en una fecha (pagos ya registrados). */
 export type CapitalPayment = { date: string; amount: number };
@@ -159,27 +154,22 @@ function correctionAt(corrections: readonly RateCorrection[] | undefined, day: s
   return found;
 }
 
-/** Tasa del proyecto vigente el día `day` (con sus correcciones). */
-function projectRate(terms: LateInterestTerms, day: string): Dec {
-  const corrected = correctionAt(terms.rateCorrections, day);
-  const value = corrected?.ratePct ?? terms.annualRatePct;
-  if (value === null) {
-    throw new LateInterestConfigError("La tasa de mora del proyecto no está registrada.");
-  }
-  return parsePct(value, "La tasa de mora del proyecto", { allowZero: true });
-}
-
-/** IBC vigente el día `day` del mes `month` (con sus correcciones). Sin el IBC del mes, falla. */
-function ibcAt(terms: LateInterestTerms, month: string, day: string): Dec {
+/**
+ * Tasa de mora (fracción efectiva anual) del día `day` del mes `month`: el
+ * máximo legal con el IBC vigente ese día (con sus correcciones). Sin el IBC
+ * del mes, falla: nunca se supone ni se toma el de otro mes.
+ */
+function lateRateAt(terms: LateInterestTerms, month: string, day: string): Dec {
   const base = terms.ibcByMonth.get(month);
   if (base === undefined) throw new MissingIbcError(month);
   const value = correctionAt(terms.ibcCorrections?.get(month), day)?.ratePct ?? base;
-  return parsePct(value, `El IBC de ${month}`, { allowZero: false });
+  parsePct(value, `El IBC de ${month}`, { allowZero: false });
+  return parsePct(lateRateFromIbc(value.trim()), `La tasa de mora de ${month}`, { allowZero: false });
 }
 
 /** Días (como número) en que empieza a regir una corrección dentro de `from`..`to`, sin repetir. */
 function breakpoints(terms: LateInterestTerms, month: string, from: number, to: number): number[] {
-  const days = [...(terms.ibcCorrections?.get(month) ?? []), ...(terms.rateCorrections ?? [])]
+  const days = (terms.ibcCorrections?.get(month) ?? [])
     .map((c) => toDayNumber(c.from))
     .filter((d) => d > from && d <= to);
   return [...new Set(days)].sort((a, b) => a - b);
@@ -231,14 +221,8 @@ function interestFactor(start: number, end: number, terms: LateInterestTerms): D
     const month = fromDayNumber(cursor).slice(0, 7);
     const cuts = [...breakpoints(terms, month, cursor, monthEnd), monthEnd + 1];
     for (const next of cuts) {
-      const day = fromDayNumber(cursor);
-      const rate = projectRate(terms, day);
-      const cap = ibcAt(terms, month, day).times("1.5");
-      if (terms.usage) {
-        terms.usage.lateRate = true;
-        terms.usage.ibcMonths.add(month);
-      }
-      const annual = Dec.min(rate, cap);
+      const annual = lateRateAt(terms, month, fromDayNumber(cursor));
+      if (terms.usage) terms.usage.ibcMonths.add(month);
       const daily = annual.plus(1).pow(new Dec(1).div(DAYS_PER_YEAR)).minus(1);
       factor = factor.plus(daily.times(next - cursor));
       cursor = next;

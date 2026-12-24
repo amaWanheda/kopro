@@ -400,21 +400,25 @@ for (const [role, exportStatus] of [["contador", 200], ["consejo", 403]] as cons
   });
 }
 
-test("el admin edita la tasa de mora y registra el IBC; el consejo solo lo ve", async ({ page, browser }) => {
-  // Sin el IBC del mes en curso no se puede guardar la tasa (tope legal); no depende del orden de las pruebas.
+test("la tasa de mora es 1,5 × IBC; el admin edita los parámetros y registra el IBC; el consejo solo lo ve", async ({
+  page,
+  browser,
+}) => {
+  // La tasa del mes sale del IBC del mes en curso; no depende del orden de las pruebas.
   const currentMonth = `${todayInBogota().slice(0, 7)}-01`;
   await signIn(page, "admin", `Proyecto ${randomUUID()}`, { ibc: { [currentMonth]: "17.5" } });
   await expect(page).toHaveURL(/\/admin$/);
   await page.goto("/admin/mora");
-  await expect(page.getByTestId("late-rate")).toHaveText("Sin registrar");
+  // Si otra prueba ya registró el IBC del mes, se respeta (nunca se sobrescribe): solo se exige la regla.
+  await expect(page.getByTestId("late-rate")).toContainText("% EA");
+  await expect(page.getByTestId("late-rate")).toContainText("1,5 × IBC de");
 
   await page.getByRole("button", { name: "Editar" }).click();
   const settings = page.getByRole("dialog");
-  await settings.getByLabel("Tasa de mora (% efectivo anual)").fill("24,5");
+  await expect(settings.getByLabel("Tasa de mora (% efectivo anual)")).toHaveCount(0);
   await settings.getByLabel("Abono mínimo en línea (pesos)").fill("50.000");
   await settings.getByRole("button", { name: "Guardar" }).click();
   await expect(settings).toBeHidden();
-  await expect(page.getByTestId("late-rate")).toHaveText("24,5 % EA");
   await expect(page.getByText("$50.000")).toBeVisible();
 
   // Un mes viejo, para no tocar el IBC que usan las pruebas del portal (la tabla es nacional).
@@ -427,6 +431,7 @@ test("el admin edita la tasa de mora y registra el IBC; el consejo solo lo ve", 
   const row = page.getByRole("row", { name: /Mayo de 2019/ });
   await expect(row).toContainText("19,34 %");
   await expect(row).toContainText("29,01 %");
+  await expect(row).toContainText("Manual");
 
   const other = await browser.newPage();
   await signIn(other, "consejo", `Proyecto ${randomUUID()}`);

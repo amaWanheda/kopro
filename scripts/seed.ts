@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 
 import { hashPassword } from "better-auth/crypto";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { getDb } from "@/db/client";
 import { seedMode } from "@/db/seed-guard";
@@ -32,7 +32,7 @@ import { confirmPreview } from "./lib/preview";
  * base de pruebas remota (`pnpm db:seed:preview`, ver `seedMode`).
  *
  * Repetible: vacía todas las tablas (no las migraciones) y vuelve a sembrar con
- * ids fijos. Las cuotas se fechan respecto al mes actual en Bogotá, así que
+ * ids fijos. Solo conserva el IBC oficial que trajo la sincronización diaria. Las cuotas se fechan respecto al mes actual en Bogotá, así que
  * siempre hay cuotas pagadas, vencidas, del mes y futuras.
  *
  * Se niega a correr en producción, y fuera de local salvo en preview con
@@ -56,8 +56,19 @@ const SEED_SYSTEM_EMAIL = "siembra@kopro.invalid";
 /** Sesión (ficticia, no se guarda) de Laura (residente) en su pago de ejemplo. */
 const SEED_RESIDENT_SESSION_ID = "5eed0000-0000-4000-8000-0000000000ae";
 const ORDINARY_FEE = 350_000;
-const LATE_RATE_PCT = "25";
-const IBC_PCT = "17.5";
+/**
+ * IBC oficial (modalidad «CONSUMO Y ORDINARIO», conjunto pare-7x5i de datos.gov.co), consultado
+ * el 24/12/2026 y fijo aquí para que la semilla no dependa de la red. Se siembra como automático,
+ * igual que lo guardaría la sincronización diaria, así que ella no ve diferencias ni duplica nada.
+ */
+const SEED_OFFICIAL_IBC = [
+  { month: "2026-09-01", ratePct: "19.49", resolution: "1260", validTo: "2026-09-30" },
+  { month: "2026-10-01", ratePct: "19.06", resolution: "1472", validTo: "2026-10-31" },
+  { month: "2026-11-01", ratePct: "18.89", resolution: "1707", validTo: "2026-11-30" },
+  { month: "2026-12-01", ratePct: "19.51", resolution: "1908", validTo: "2026-12-31" },
+] as const;
+/** Cuándo se consultaron los valores de `SEED_OFFICIAL_IBC`. */
+const SEED_OFFICIAL_IBC_FETCHED_AT = new Date("2026-12-24T20:00:00Z");
 /** Meses de cuotas antes del actual. */
 const PAST_MONTHS = 3;
 
@@ -126,6 +137,9 @@ async function main(): Promise<void> {
   const current = monthStart(today, 0);
   const periods = Array.from({ length: PAST_MONTHS + 2 }, (_, i) => monthStart(today, i - PAST_MONTHS));
 
+  // El IBC oficial que trajo la sincronización (datos.gov.co) no es de prueba: se conserva.
+  const officialIbc = await db.select().from(ibcRates).where(eq(ibcRates.source, "automatic"));
+
   // Vacía todo (no las migraciones). `truncate` no dispara los triggers de inmutabilidad.
   const [tables] = (await db.execute(
     sql`select table_name as name from information_schema.tables
@@ -147,7 +161,6 @@ async function main(): Promise<void> {
     name: "Monteluz (demo)",
     nit: "900999001",
     status: "active",
-    lateInterestRatePct: LATE_RATE_PCT,
     minPartialPayment: 50_000,
   });
   await db.insert(projects).values({
@@ -155,7 +168,6 @@ async function main(): Promise<void> {
     name: SECOND_PROJECT_NAME,
     nit: "900999002",
     status: "active",
-    lateInterestRatePct: LATE_RATE_PCT,
   });
 
   // Local: superadmin de prueba con una contraseña nueva en cada siembra (se muestra al final).
@@ -195,8 +207,27 @@ async function main(): Promise<void> {
     await db.insert(users).values({ id: SEED_ACTOR, name: "Siembra de prueba (sin acceso)", email: SEED_SYSTEM_EMAIL, emailVerified: false });
   }
 
-  // IBC de ejemplo en todos los meses con cuotas: sin él no se liquida mora.
-  await db.insert(ibcRates).values(periods.map((month) => ({ month, ratePct: IBC_PCT, recordedBy: SEED_ACTOR })));
+  // Solo IBC oficial, nunca inventado: el que ya trajo la sincronización y el fijo de
+  // `SEED_OFFICIAL_IBC` en los meses que aquel no tiene. Un mes sin IBC (p. ej. uno aún no
+  // publicado) no se siembra: su mora no se liquida hasta que llegue.
+  if (officialIbc.length > 0) await db.insert(ibcRates).values(officialIbc);
+  const synced = new Set(officialIbc.map((r) => r.month));
+  const fixed = SEED_OFFICIAL_IBC.filter((r) => !synced.has(r.month));
+  if (fixed.length > 0) {
+    await db.insert(ibcRates).values(
+      fixed.map((r) => ({
+        month: r.month,
+        ratePct: r.ratePct,
+        source: "automatic" as const,
+        resolution: r.resolution,
+        validFrom: r.month,
+        validTo: r.validTo,
+        fetchedAt: SEED_OFFICIAL_IBC_FETCHED_AT,
+        recordedBy: null,
+      })),
+    );
+  }
+  const seededIbc = [...officialIbc.map((r) => r.month), ...fixed.map((r) => r.month)].sort();
 
   await db.insert(lots).values(
     LOTS.map((l) => ({
@@ -301,7 +332,7 @@ Residentes ficticios en los lotes ${sold.map((l) => `${l.block}-${l.lot}`).join(
 Proyecto: Monteluz (demo)  id ${PROJECT_ID}
 Proyecto: ${SECOND_PROJECT_NAME}  id ${SECOND_PROJECT_ID} (sin lotes)
 Cuotas ordinarias de ${cop.format(ORDINARY_FEE)}: ${periods.join(", ")} (mes actual ${current}).
-IBC ${IBC_PCT} % en esos meses; mora del proyecto ${LATE_RATE_PCT} % EA.
+IBC oficial: ${seededIbc.map((m) => m.slice(0, 7)).join(", ") || "ninguno"} (conservado de la sincronización: ${officialIbc.map((r) => r.month.slice(0, 7)).join(", ") || "ninguno"}). Meses con cuotas sin IBC: ${periods.filter((m) => !seededIbc.includes(m)).map((m) => m.slice(0, 7)).join(", ") || "ninguno"}.
 Pago de Laura (1-1): ${cop.format(intent.amount)}, resultado ${outcome}.
 
 ${lotsSummary}

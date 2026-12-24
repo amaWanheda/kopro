@@ -7,7 +7,7 @@
 import { type AllocationItem, compareForAllocation } from "./allocation";
 import { feeDates, type FeeKind, lateInterest, type LateInterestTerms } from "./late-interest";
 
-/** Mensaje para el residente cuando falta el IBC de un mes o la tasa del proyecto. */
+/** Mensaje para el residente cuando falta el IBC de un mes. */
 export const BALANCE_UNAVAILABLE =
   "No podemos calcular tu saldo con intereses en este momento. La administración debe completar la información de mora; intenta más tarde.";
 

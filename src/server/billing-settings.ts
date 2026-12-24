@@ -4,17 +4,14 @@ import { and, asc, desc, eq, isNull, max } from "drizzle-orm";
 import Decimal from "decimal.js";
 
 import { WRITE_ROLES } from "@/config/roles";
-import { feeDayCorrections, ibcRates, lotCreditRateUsages, projects, rateCorrections, rateUsages } from "@/db/schema";
-import { formatPeriodDay, todayInBogota } from "@/lib/dates";
+import { feeDayCorrections, ibcRates, lotCreditRateUsages, projects, rateCorrections, rateUsages, type IBC_SOURCES } from "@/db/schema";
+import { todayInBogota } from "@/lib/dates";
+import { lateRateFromIbc } from "@/lib/late-rate";
 import {
-  capExceededMessage,
-  exceedsCap,
-  legalCapPct,
   type BillingSettingsInput,
   type FeeDaysCorrectionInput,
   type IbcCorrectionInput,
   type IbcRateInput,
-  type LateRateCorrectionInput,
 } from "@/lib/validation/billing";
 
 import { recordAudit } from "./audit";
@@ -25,8 +22,6 @@ import { inTransaction } from "./transaction";
 import { assertRole } from "./session";
 
 export type BillingSettings = {
-  /** % EA como texto exacto (`"25"`), o null si no está registrada. */
-  lateInterestRatePct: string | null;
   feeDueDay: number;
   feeGraceDay: number;
   minPartialPayment: number | null;
@@ -34,20 +29,15 @@ export type BillingSettings = {
   checkoutTtlMinutes: number;
   /** Minutos que debe tener un intento vigente para reutilizarse. */
   checkoutReuseMarginMinutes: number;
-  /** Último día que liquidó un pago aplicado con la tasa del proyecto; null si no está en uso. */
-  lateRateUsedUntil: string | null;
-  /** Correcciones de la tasa, de la más antigua a la más nueva. */
-  lateRateCorrections: CorrectionRow[];
   /** Último día que liquidó un pago aplicado con estos días de vencimiento y gracia; null si no. */
   feeDaysUsedUntil: string | null;
   /** Correcciones de los días, de la más antigua a la más nueva. */
   feeDayCorrections: FeeDayCorrectionRow[];
   /**
-   * Tope legal del mes vigente (1,5 × IBC). null si falta el IBC del mes.
-   * `rateAboveCap`: la tasa vigente lo supera (el IBC bajó después de
-   * guardarla); no se cambia, pero este mes se cobra el tope.
+   * Tasa de mora que rige hoy: 1,5 × IBC vigente, redondeada a dos decimales.
+   * null si falta el IBC del mes (entonces no se liquida mora de este mes).
    */
-  legalCap: { capPct: string; rateAboveCap: boolean } | null;
+  currentLateRate: { ibcPct: string; ratePct: string } | null;
 };
 
 export type FeeDayCorrectionRow = { effectiveFrom: string; dueDay: number; graceDay: number; reason: string };
@@ -63,7 +53,7 @@ const latest = (a: string | null | undefined, b: string | null | undefined) =>
  */
 async function usedUntil(
   db: Db,
-  where: { kind: "ibc"; month: string } | { kind: "late_rate" | "fee_days"; projectId: string },
+  where: { kind: "ibc"; month: string } | { kind: "fee_days"; projectId: string },
 ) {
   const [[payment], [credit]] = await Promise.all([
     db
@@ -113,9 +103,6 @@ function valueAt(base: string | null, corrections: readonly CorrectionRow[], day
   return value;
 }
 
-const IN_USE_RATE =
-  "La tasa de mora ya se usó en pagos aplicados: no se puede editar. Registra una corrección con fecha de vigencia.";
-
 /** Quita ceros sobrantes de un numeric de la base: `25.0000` → `25`, `17.8400` → `17.84`. */
 function plainPct(value: string): string {
   return new Decimal(value).toFixed();
@@ -129,13 +116,10 @@ export async function currentIbc(db: Db, today: string): Promise<string | null> 
   const month = `${today.slice(0, 7)}-01`;
   const [[row], corrections] = await Promise.all([
     db.select({ ratePct: ibcRates.ratePct }).from(ibcRates).where(eq(ibcRates.month, month)),
-    listCorrections(db, { kind: "ibc", month }),
+    listCorrections(db, { month }),
   ]);
   return valueAt(row ? plainPct(row.ratePct) : null, corrections, today);
 }
-
-const MISSING_IBC =
-  "Registra primero el IBC certificado de este mes: sin él no se puede comprobar que la tasa no supere el tope legal (1,5 × IBC).";
 
 export async function getBillingSettings(
   db: Db,
@@ -144,7 +128,6 @@ export async function getBillingSettings(
 ): Promise<BillingSettings> {
   const [row] = await db
     .select({
-      lateInterestRatePct: projects.lateInterestRatePct,
       feeDueDay: projects.feeDueDay,
       feeGraceDay: projects.feeGraceDay,
       minPartialPayment: projects.minPartialPayment,
@@ -154,33 +137,20 @@ export async function getBillingSettings(
     .from(projects)
     .where(eq(projects.id, session.projectId));
   if (!row) throw new UserError("El proyecto no existe.");
-  const [lateRateUsedUntil, lateRateCorrections, feeDaysUsedUntil, dayCorrections, ibc] = await Promise.all([
-    usedUntil(db, { kind: "late_rate", projectId: session.projectId }),
-    listCorrections(db, { kind: "late_rate", projectId: session.projectId }),
+  const [feeDaysUsedUntil, dayCorrections, ibc] = await Promise.all([
     usedUntil(db, { kind: "fee_days", projectId: session.projectId }),
     listFeeDayCorrections(db, session.projectId),
     currentIbc(db, today),
   ]);
-  const baseRate = row.lateInterestRatePct === null ? null : plainPct(row.lateInterestRatePct);
-  // La tasa que rige hoy: la base o su corrección más reciente ya vigente.
-  const rateToday = valueAt(baseRate, lateRateCorrections, today);
-  const capPct = ibc === null ? null : legalCapPct(ibc);
   return {
     ...row,
-    lateInterestRatePct: baseRate,
-    legalCap:
-      capPct === null ? null : { capPct, rateAboveCap: rateToday !== null && exceedsCap(rateToday, capPct) },
-    lateRateUsedUntil,
-    lateRateCorrections: lateRateCorrections.map(({ effectiveFrom, ratePct, reason }) => ({ effectiveFrom, ratePct, reason })),
+    currentLateRate: ibc === null ? null : { ibcPct: ibc, ratePct: lateRateFromIbc(ibc) },
     feeDaysUsedUntil,
     feeDayCorrections: dayCorrections,
   };
 }
 
-async function listCorrections(
-  db: Db,
-  where: { kind: "ibc"; month?: string } | { kind: "late_rate"; projectId: string },
-): Promise<(CorrectionRow & { month: string | null })[]> {
+async function listCorrections(db: Db, where: { month?: string }): Promise<(CorrectionRow & { month: string | null })[]> {
   const rows = await db
     .select({
       month: rateCorrections.month,
@@ -190,30 +160,22 @@ async function listCorrections(
     })
     .from(rateCorrections)
     .where(
-      where.kind === "ibc"
-        ? and(
-            eq(rateCorrections.kind, "ibc"),
-            isNull(rateCorrections.projectId),
-            where.month ? eq(rateCorrections.month, where.month) : undefined,
-          )
-        : and(eq(rateCorrections.kind, "late_rate"), eq(rateCorrections.projectId, where.projectId)),
+      and(
+        eq(rateCorrections.kind, "ibc"),
+        isNull(rateCorrections.projectId),
+        where.month ? eq(rateCorrections.month, where.month) : undefined,
+      ),
     )
     .orderBy(asc(rateCorrections.effectiveFrom), asc(rateCorrections.recordedAt));
   return rows.map((r) => ({ ...r, ratePct: plainPct(r.ratePct) }));
 }
 
-/** Tasa de mora, días de vencimiento y gracia y abono mínimo del proyecto de la sesión. */
-export async function updateBillingSettings(
-  db: Db,
-  session: ProjectSession,
-  input: BillingSettingsInput,
-  today: string = todayInBogota(),
-): Promise<void> {
+/** Días de vencimiento y gracia, abono mínimo y checkout del proyecto de la sesión. */
+export async function updateBillingSettings(db: Db, session: ProjectSession, input: BillingSettingsInput): Promise<void> {
   assertRole(session, WRITE_ROLES);
   await inTransaction(db, async (tx) => {
     const [row] = await tx
       .select({
-        lateInterestRatePct: projects.lateInterestRatePct,
         feeDueDay: projects.feeDueDay,
         feeGraceDay: projects.feeGraceDay,
         minPartialPayment: projects.minPartialPayment,
@@ -224,24 +186,9 @@ export async function updateBillingSettings(
       .where(eq(projects.id, session.projectId))
       .for("update");
     if (!row) throw new UserError("El proyecto no existe.");
-    const before = { ...row, lateInterestRatePct: row.lateInterestRatePct === null ? null : plainPct(row.lateInterestRatePct) };
+    const before = row;
     const unchanged = (Object.keys(input) as (keyof BillingSettingsInput)[]).every((k) => before[k] === input[k]);
     if (unchanged) return;
-    if (
-      before.lateInterestRatePct !== input.lateInterestRatePct &&
-      (await usedUntil(tx, { kind: "late_rate", projectId: session.projectId })) !== null
-    ) {
-      throw new UserError(IN_USE_RATE, "lateInterestRatePct");
-    }
-    // Solo si la tasa cambia: si el IBC bajó después, la guardada no impide editar lo demás.
-    if (before.lateInterestRatePct !== input.lateInterestRatePct) {
-      const ibc = await currentIbc(tx, today);
-      if (ibc === null) throw new UserError(MISSING_IBC, "lateInterestRatePct");
-      const capPct = legalCapPct(ibc);
-      if (exceedsCap(input.lateInterestRatePct, capPct)) {
-        throw new UserError(capExceededMessage(capPct, ibc), "lateInterestRatePct");
-      }
-    }
     if (
       (before.feeDueDay !== input.feeDueDay || before.feeGraceDay !== input.feeGraceDay) &&
       (await usedUntil(tx, { kind: "fee_days", projectId: session.projectId })) !== null
@@ -268,8 +215,14 @@ export type IbcMonth = {
   month: string;
   /** % EA, o null si falta registrarlo. */
   ratePct: string | null;
-  /** Tope de la mora del mes: 1,5 × IBC. */
-  capPct: string | null;
+  /** Tasa de mora del mes: 1,5 × IBC, a dos decimales. */
+  lateRatePct: string | null;
+  /** Origen del IBC registrado (null si falta). */
+  source: (typeof IBC_SOURCES)[number] | null;
+  /** Resolución de la Superfinanciera (solo en los automáticos). */
+  resolution: string | null;
+  /** Cuándo se obtuvo de datos.gov.co (solo en los automáticos). */
+  fetchedAt: Date | null;
   /** Último día que liquidó un pago aplicado con este IBC; null si no está en uso. */
   usedUntil: string | null;
   /** Correcciones hacia adelante del mes. */
@@ -288,7 +241,16 @@ function nextMonth(day: string): string {
  */
 export async function listIbcMonths(db: Db, today: string = todayInBogota(), recent = 12): Promise<IbcMonth[]> {
   const [rows, usages, creditUsages, corrections] = await Promise.all([
-    db.select({ month: ibcRates.month, ratePct: ibcRates.ratePct }).from(ibcRates).orderBy(desc(ibcRates.month)),
+    db
+      .select({
+        month: ibcRates.month,
+        ratePct: ibcRates.ratePct,
+        source: ibcRates.source,
+        resolution: ibcRates.resolution,
+        fetchedAt: ibcRates.fetchedAt,
+      })
+      .from(ibcRates)
+      .orderBy(desc(ibcRates.month)),
     db
       .select({ month: rateUsages.month, until: max(rateUsages.usedUntil) })
       .from(rateUsages)
@@ -299,9 +261,9 @@ export async function listIbcMonths(db: Db, today: string = todayInBogota(), rec
       .from(lotCreditRateUsages)
       .where(eq(lotCreditRateUsages.kind, "ibc"))
       .groupBy(lotCreditRateUsages.month),
-    listCorrections(db, { kind: "ibc" }),
+    listCorrections(db, {}),
   ]);
-  const known = new Map(rows.map((r) => [r.month, r.ratePct]));
+  const known = new Map(rows.map((r) => [r.month, r]));
   const used = new Map<string, string | null>(usages.map((u) => [u.month, u.until]));
   for (const u of creditUsages) used.set(u.month, latest(used.get(u.month), u.until));
   const months = new Set<string>();
@@ -315,11 +277,14 @@ export async function listIbcMonths(db: Db, today: string = todayInBogota(), rec
   return [...months]
     .sort((a, b) => b.localeCompare(a))
     .map((month) => {
-      const rate = known.get(month);
+      const row = known.get(month);
       return {
         month,
-        ratePct: rate === undefined ? null : plainPct(rate),
-        capPct: rate === undefined ? null : new Decimal(rate).times("1.5").toFixed(),
+        ratePct: row === undefined ? null : plainPct(row.ratePct),
+        lateRatePct: row === undefined ? null : lateRateFromIbc(row.ratePct),
+        source: row?.source ?? null,
+        resolution: row?.resolution ?? null,
+        fetchedAt: row?.fetchedAt ?? null,
         usedUntil: used.get(month) ?? null,
         corrections: corrections
           .filter((c) => c.month === month)
@@ -331,9 +296,10 @@ export async function listIbcMonths(db: Db, today: string = todayInBogota(), rec
 }
 
 /**
- * Registra (o corrige) el IBC certificado de un mes. Es nacional: afecta a
- * todos los proyectos, por eso va en la bitácora sin proyecto. Si un pago
- * aplicado ya lo usó, no se edita: se registra una corrección hacia adelante.
+ * Registra a mano (o corrige) el IBC certificado de un mes: respaldo de la
+ * sincronización automática. Es nacional: afecta a todos los proyectos, por eso
+ * va en la bitácora sin proyecto. Si un pago aplicado ya lo usó, no se edita:
+ * se registra una corrección hacia adelante. Al corregirlo queda como manual.
  */
 export async function recordIbcRate(
   db: Db,
@@ -347,11 +313,11 @@ export async function recordIbcRate(
   }
   await inTransaction(db, async (tx) => {
     const [current] = await tx
-      .select({ ratePct: ibcRates.ratePct })
+      .select({ ratePct: ibcRates.ratePct, source: ibcRates.source })
       .from(ibcRates)
       .where(eq(ibcRates.month, input.month))
       .for("update");
-    const before = current ? { ratePct: plainPct(current.ratePct) } : undefined;
+    const before = current ? { ratePct: plainPct(current.ratePct), source: current.source } : undefined;
     if (before?.ratePct === input.ratePct) return;
     if (current && (await usedUntil(tx, { kind: "ibc", month: input.month })) !== null) {
       throw new UserError(
@@ -364,10 +330,21 @@ export async function recordIbcRate(
     if (current) {
       await tx
         .update(ibcRates)
-        .set({ ratePct: input.ratePct, recordedBy: session.authUserId, recordedAt: new Date() })
+        .set({
+          ratePct: input.ratePct,
+          source: "manual",
+          resolution: null,
+          validFrom: null,
+          validTo: null,
+          fetchedAt: null,
+          recordedBy: session.authUserId,
+          recordedAt: new Date(),
+        })
         .where(eq(ibcRates.month, input.month));
     } else {
-      await tx.insert(ibcRates).values({ month: input.month, ratePct: input.ratePct, recordedBy: session.authUserId });
+      await tx
+        .insert(ibcRates)
+        .values({ month: input.month, ratePct: input.ratePct, source: "manual", recordedBy: session.authUserId });
     }
     await recordAudit(tx, session, {
       projectId: null,
@@ -375,7 +352,7 @@ export async function recordIbcRate(
       entityType: "ibc_rate",
       entityId: input.month,
       ...(before ? { before } : {}),
-      after: { ratePct: input.ratePct },
+      after: { ratePct: input.ratePct, source: "manual", lateRatePct: lateRateFromIbc(input.ratePct) },
     });
   });
 }
@@ -420,7 +397,7 @@ export async function recordIbcCorrection(
     if (input.effectiveFrom < earliest) {
       throw new UserError(`La corrección solo puede regir desde el ${earliest}: no cambia lo ya liquidado.`, "effectiveFrom");
     }
-    const corrections = await listCorrections(tx, { kind: "ibc", month: input.month });
+    const corrections = await listCorrections(tx, { month: input.month });
     const previous = valueAt(plainPct(current.ratePct), corrections, input.effectiveFrom);
     if (previous === input.ratePct) throw new UserError("Ese ya es el IBC vigente en esa fecha.", "ratePct");
     // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
@@ -441,64 +418,6 @@ export async function recordIbcCorrection(
       entityId: input.month,
       before: { ratePct: previous, effectiveFrom: input.effectiveFrom },
       after: { ratePct: input.ratePct, effectiveFrom: input.effectiveFrom, reason: input.reason, correctionId: row.id },
-    });
-  });
-}
-
-/** Corrección de la tasa de mora del proyecto de la sesión, desde `effectiveFrom`, solo hacia adelante. */
-export async function recordLateRateCorrection(
-  db: Db,
-  session: ProjectSession,
-  input: LateRateCorrectionInput,
-  today: string = todayInBogota(),
-): Promise<void> {
-  assertRole(session, WRITE_ROLES);
-  await inTransaction(db, async (tx) => {
-    // Bloquea el proyecto: los pagos del proyecto también lo bloquean al aplicarse.
-    const [project] = await tx
-      .select({ rate: projects.lateInterestRatePct })
-      .from(projects)
-      .where(eq(projects.id, session.projectId))
-      .for("update");
-    if (!project) throw new UserError("El proyecto no existe.");
-    const earliest = earliestCorrectionDay(today, await usedUntil(tx, { kind: "late_rate", projectId: session.projectId }));
-    if (input.effectiveFrom < earliest) {
-      throw new UserError(`La corrección solo puede regir desde el ${earliest}: no cambia lo ya liquidado.`, "effectiveFrom");
-    }
-    const corrections = await listCorrections(tx, { kind: "late_rate", projectId: session.projectId });
-    const previous = valueAt(project.rate === null ? null : plainPct(project.rate), corrections, input.effectiveFrom);
-    if (previous === input.ratePct) throw new UserError("Esa ya es la tasa vigente en esa fecha.", "ratePct");
-    // Tope del mes de la fecha de vigencia, con el IBC que rige ese día.
-    const month = formatPeriodDay(`${input.effectiveFrom.slice(0, 7)}-01`).toLowerCase();
-    const ibc = await currentIbc(tx, input.effectiveFrom);
-    if (ibc === null) {
-      throw new UserError(
-        `Registra primero el IBC certificado de ${month}: sin él no se puede comprobar que la tasa no supere el tope legal (1,5 × IBC).`,
-        "effectiveFrom",
-      );
-    }
-    const capPct = legalCapPct(ibc);
-    if (exceedsCap(input.ratePct, capPct)) {
-      throw new UserError(capExceededMessage(capPct, ibc, month), "ratePct");
-    }
-    // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
-    const row = { id: crypto.randomUUID() };
-    await tx.insert(rateCorrections).values({
-      id: row.id,
-      kind: "late_rate",
-      projectId: session.projectId,
-      ratePct: input.ratePct,
-      effectiveFrom: input.effectiveFrom,
-      reason: input.reason,
-      recordedBy: session.authUserId,
-    });
-    await recordAudit(tx, session, {
-      projectId: session.projectId,
-      action: "project.late_rate_correction_recorded",
-      entityType: "project",
-      entityId: session.projectId,
-      before: { lateInterestRatePct: previous, effectiveFrom: input.effectiveFrom },
-      after: { lateInterestRatePct: input.ratePct, effectiveFrom: input.effectiveFrom, reason: input.reason, correctionId: row.id },
     });
   });
 }

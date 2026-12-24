@@ -68,7 +68,7 @@ for (const width of WIDTHS) {
       const project = `${LONG_NAME} ${randomUUID().slice(0, 8)}`;
       const email = `${randomUUID()}@demo.test`;
       await page.request.post(`${BACKEND_URL}/seed`, {
-        data: { project, cedula: CEDULA, fees: [{ period: monthStart(1), amount: 100_000_000 }], lateRatePct: "25" },
+        data: { project, cedula: CEDULA, fees: [{ period: monthStart(1), amount: 100_000_000 }] },
       });
       const seeded = await page.request.post(`${BACKEND_URL}/seed`, {
         data: { joinProject: project, role: "admin", email, password: PASSWORD },
@@ -107,7 +107,7 @@ for (const width of WIDTHS) {
       const fees = [3, 2, 1, 0].map((back) => ({ period: monthStart(back), amount: 100_000_000 }));
       const ibc = Object.fromEntries([0, 1, 2, 3].map((b) => [monthStart(b), "17.5"]));
       const seeded = await page.request.post(`${BACKEND_URL}/seed`, {
-        data: { project, cedula: CEDULA, fees, lateRatePct: "25", minPartialPayment: 50_000, ibc },
+        data: { project, cedula: CEDULA, fees, minPartialPayment: 50_000, ibc },
       });
       expect(seeded.ok()).toBe(true);
       await page.goto("/");

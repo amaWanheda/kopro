@@ -135,12 +135,12 @@ describe("estado de cuenta del lote", () => {
     expect(account?.payments).toEqual([]);
   });
 
-  it("si falta la tasa de mora del proyecto, lo dice", async () => {
+  it("si falta el IBC del mes en curso, no toma el del mes anterior: dice cuál falta", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    await sql.exec(`update projects set late_interest_rate_pct = null where id = '${P1}'`);
+    await sql.exec(`delete from ibc_rates where month = '2026-12-01'`);
     expect((await getLotAccount(db, staff(), L1, TODAY))?.balance).toEqual({
       ok: false,
-      missingParameter: "La tasa de mora del proyecto no está registrada.",
+      missingParameter: "Falta registrar el IBC certificado de 2026-12.",
     });
   });
 });

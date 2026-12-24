@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { manualAdjustmentSchema } from "@/lib/validation/adjustments";
-import { billingSettingsSchema, feeDaysCorrectionSchema, ibcRateSchema, lateRateCorrectionSchema } from "@/lib/validation/billing";
+import { billingSettingsSchema, feeDaysCorrectionSchema, ibcCorrectionSchema, ibcRateSchema } from "@/lib/validation/billing";
 import {
   creditApplicationPreviewSchema,
   creditApplicationSchema,
@@ -17,8 +17,8 @@ import {
   getBillingSettings,
   listIbcMonths,
   recordFeeDaysCorrection,
+  recordIbcCorrection,
   recordIbcRate,
-  recordLateRateCorrection,
   updateBillingSettings,
 } from "./billing-settings";
 import type { ProjectSession } from "./auth/staff-session";
@@ -473,7 +473,6 @@ describe("parámetros de mora usados al aplicar", () => {
 
   const settings = (over: Record<string, string>) =>
     billingSettingsSchema.parse({
-      lateInterestRatePct: "25",
       feeDueDay: "1",
       feeGraceDay: "5",
       minPartialPayment: "50.000",
@@ -483,11 +482,11 @@ describe("parámetros de mora usados al aplicar", () => {
     });
   const ibcOf = async (month: string) => (await listIbcMonths(db, DAY22)).find((m) => m.month === month);
 
-  it("tras aplicar un saldo que paga mora, el IBC, la tasa y los días solo se corrigen hacia adelante, como tras un pago", async () => {
+  it("tras aplicar un saldo que paga mora, el IBC y los días solo se corrigen hacia adelante, como tras un pago", async () => {
     const creditId = await creditWithoutPayments();
     expect(await rows(`select count(*) as n from rate_usages`)).toEqual([{ n: 0 }]);
     expect((await ibcOf("2026-10-01"))?.usedUntil).toBeNull();
-    expect(await getBillingSettings(db, staff())).toMatchObject({ lateRateUsedUntil: null, feeDaysUsedUntil: null });
+    expect(await getBillingSettings(db, staff())).toMatchObject({ feeDaysUsedUntil: null });
 
     const plan = await preview(creditId, "50.000");
     expect(plan.lines[0]).toMatchObject({ feeId: OCT });
@@ -501,29 +500,26 @@ describe("parámetros de mora usados al aplicar", () => {
       { kind: "ibc", month: "2026-10-01", used_until: DAY22 },
       { kind: "ibc", month: "2026-11-01", used_until: DAY22 },
       { kind: "ibc", month: "2026-12-01", used_until: DAY22 },
-      { kind: "late_rate", month: "1900-01-01", used_until: DAY22 },
       { kind: "fee_days", month: "1900-01-01", used_until: DAY22 },
     ]);
     expect((await ibcOf("2026-10-01"))?.usedUntil).toBe(DAY22);
-    expect(await getBillingSettings(db, staff())).toMatchObject({ lateRateUsedUntil: DAY22, feeDaysUsedUntil: DAY22 });
+    expect(await getBillingSettings(db, staff())).toMatchObject({ feeDaysUsedUntil: DAY22 });
 
     // No se editan directamente, ni desde el panel ni en la base.
     await expect(recordIbcRate(db, staff(), ibcRateSchema.parse({ month: "2026-10", ratePct: "18" }), DAY22)).rejects.toThrow(/ya se usó/);
-    await expect(updateBillingSettings(db, staff(), settings({ lateInterestRatePct: "20" }), DAY22)).rejects.toThrow(/ya se usó/);
-    await expect(updateBillingSettings(db, staff(), settings({ feeGraceDay: "6" }), DAY22)).rejects.toThrow(/ya se usaron/);
+    await expect(updateBillingSettings(db, staff(), settings({ feeGraceDay: "6" }))).rejects.toThrow(/ya se usaron/);
     await expect(sql.exec(`update ibc_rates set rate_pct = 18 where month = '2026-10-01'`)).rejects.toThrow(/ya se usó/);
     await expect(sql.exec(`delete from ibc_rates where month = '2026-10-01'`)).rejects.toThrow(/ya se usó/);
-    await expect(sql.exec(`update projects set late_interest_rate_pct = 20 where id = '${P1}'`)).rejects.toThrow(/ya se usó/);
     await expect(sql.exec(`update projects set fee_grace_day = 6 where id = '${P1}'`)).rejects.toThrow(/ya se usaron/);
 
     // Solo con una corrección que rija después del último día liquidado.
-    const rate = lateRateCorrectionSchema.parse({ ratePct: "20", effectiveFrom: DAY22, reason: "Acta 14 de la asamblea" });
-    await expect(recordLateRateCorrection(db, staff(), rate, DAY22)).rejects.toThrow(/2026-12-23/);
+    const ibc = ibcCorrectionSchema.parse({ month: "2026-12-01", ratePct: "12", effectiveFrom: DAY22, reason: "Resolución corregida" });
+    await expect(recordIbcCorrection(db, staff(), ibc, DAY22)).rejects.toThrow(/2026-12-23/);
     await expect(
-      sql.exec(`insert into rate_corrections (id, kind, project_id, rate_pct, effective_from, reason, recorded_by)
-        values (uuid(), 'late_rate', '${P1}', 20, '${DAY22}', 'Directo', '${ADMIN}')`),
+      sql.exec(`insert into rate_corrections (id, kind, month, rate_pct, effective_from, reason, recorded_by)
+        values (uuid(), 'ibc', '2026-12-01', 12, '${DAY22}', 'Directo', '${ADMIN}')`),
     ).rejects.toThrow(/después del último día ya liquidado/);
-    await recordLateRateCorrection(db, staff(), { ...rate, effectiveFrom: "2026-12-23" }, DAY22);
+    await recordIbcCorrection(db, staff(), { ...ibc, effectiveFrom: "2026-12-23" }, DAY22);
 
     const days = feeDaysCorrectionSchema.parse({ dueDay: "1", graceDay: "6", effectiveFrom: "2026-12", reason: "Acta 14 de la asamblea" });
     await expect(recordFeeDaysCorrection(db, staff(), days, DAY22)).rejects.toThrow(/cuotas de 2027-01/);

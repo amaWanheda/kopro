@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ADMIN, P1, residentSession, seedPaymentsFixture, TODAY, NOW, TOTAL } from "@/test/payments-fixture";
+import { ADMIN, FIXTURE_IBC, P1, residentSession, seedPaymentsFixture, TODAY, NOW, TOTAL } from "@/test/payments-fixture";
 import { sharedTestDb, type TestSql } from "@/test/mariadb";
 import { EVENTS_SECRET, PAID_AT, signedWompiEvent, wompiTransaction } from "@/test/wompi-webhook";
 
@@ -58,7 +58,7 @@ async function unappliedPayment(): Promise<string> {
 }
 
 const registerNovemberIbc = () =>
-  sql.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-11-01', 17.5, '${ADMIN}')`);
+  sql.exec(`insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-11-01', ${FIXTURE_IBC}, '${ADMIN}')`);
 
 beforeEach(async () => {
   const test = await shared.fresh();
@@ -107,7 +107,6 @@ describe("reprocesar un pago pendiente de aplicar", () => {
       { kind: "ibc", month: "2026-10", used_until: TODAY },
       { kind: "ibc", month: "2026-11", used_until: TODAY },
       { kind: "ibc", month: "2026-12", used_until: TODAY },
-      { kind: "late_rate", month: "1900-01", used_until: TODAY },
       { kind: "fee_days", month: "1900-01", used_until: TODAY },
     ]);
   });

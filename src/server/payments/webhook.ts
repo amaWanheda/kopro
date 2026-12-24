@@ -631,7 +631,6 @@ export async function writeApprovedPayment(
 
   const usages = [
     ...[...plan.usage.ibcMonths].map((month) => ({ kind: "ibc" as const, month: `${month}-01` })),
-    ...(plan.usage.lateRate ? [{ kind: "late_rate" as const, month: LATE_RATE_USAGE_MONTH }] : []),
     ...(plan.usage.feeDays ? [{ kind: "fee_days" as const, month: LATE_RATE_USAGE_MONTH }] : []),
   ];
   if (usages.length > 0) {
@@ -704,11 +703,11 @@ export async function writeApprovedPayment(
   return { paymentId: payment.id, receiptNumber };
 }
 
-/** Mes ficticio con que `rate_usages` registra el uso de la tasa y de los días del proyecto. */
+/** Mes ficticio con que `rate_usages` registra el uso de los días del proyecto (y, histórico, de su tasa). */
 export const LATE_RATE_USAGE_MONTH = "1900-01-01";
 
 /**
- * Pago aprobado que no se pudo aplicar (falta el IBC de un mes o la tasa): el
+ * Pago aprobado que no se pudo aplicar (falta el IBC de un mes): el
  * intento queda pendiente con su transacción, y la alerta, con el motivo, para
  * reprocesarlo desde el panel. Va en la misma transacción que el evento.
  */

@@ -10,8 +10,10 @@ import { getDb } from "@/db/client";
 import { formatDateTime } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
 import { requireProjectSession } from "@/server/auth/staff-session";
+import { listIbcNotices, missingCurrentIbc } from "@/server/ibc-notices";
 import { listPaymentAlerts, type PaymentAlertKind, type PaymentAlertRow } from "@/server/payments/alerts";
 
+import { IbcNotices, MissingIbcAlert } from "./ibc-alerts";
 import { ReprocessButton } from "./reprocess-button";
 import { ReviewAlertButton } from "./review-button";
 
@@ -57,14 +59,25 @@ function detail(alert: PaymentAlertRow): string {
 export default async function PaymentAlertsPage() {
   const session = await requireProjectSession();
   const canReview = hasRole(session.role, WRITE_ROLES);
-  const alerts = await listPaymentAlerts(getDb(), session);
+  const db = getDb();
+  const [alerts, ibcNotices, missingIbc] = await Promise.all([
+    listPaymentAlerts(db, session),
+    listIbcNotices(db),
+    missingCurrentIbc(db),
+  ]);
 
   return (
     <>
       <PageHeader
         title="Alertas de pagos"
-        description="Pagos con saldo a favor, pendientes de aplicar, anulados o con inconsistencias frente a Wompi. Márcalas como revisadas cuando las atiendas."
+        description="Pagos con saldo a favor, pendientes de aplicar, anulados o con inconsistencias frente a Wompi, y avisos del IBC. Márcalas como revisadas cuando las atiendas."
       />
+      {missingIbc || ibcNotices.length > 0 ? (
+        <section className="mb-6 flex flex-col gap-3" aria-label="IBC">
+          {missingIbc ? <MissingIbcAlert month={missingIbc} /> : null}
+          <IbcNotices notices={ibcNotices} canReview={canReview} />
+        </section>
+      ) : null}
       {alerts.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center gap-2 py-10 text-center">

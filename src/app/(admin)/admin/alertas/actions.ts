@@ -2,8 +2,9 @@
 
 import { WRITE_ROLES } from "@/config/roles";
 import type { ActionResult } from "@/lib/action-result";
-import { runProjectAction } from "@/server/admin-action";
+import { runProjectAction, runStaffAction } from "@/server/admin-action";
 import { UserError } from "@/server/errors";
+import { reviewIbcNotice } from "@/server/ibc-notices";
 import { reviewPaymentAlert } from "@/server/payments/alerts";
 import { reprocessUnappliedPayment } from "@/server/payments/reprocess";
 import { getTransaction } from "@/server/payments/wompi/client";
@@ -13,6 +14,14 @@ import { getWompiEnv } from "@/server/payments/wompi/env";
 export async function reviewPaymentAlertAction(renderedProjectId: unknown, input: unknown): Promise<ActionResult> {
   return runProjectAction("reviewPaymentAlert", WRITE_ROLES, renderedProjectId, async ({ db, session }) => {
     await reviewPaymentAlert(db, session, input);
+    return null;
+  });
+}
+
+/** Marca un aviso del IBC como revisado. Es nacional: no depende del proyecto activo. */
+export async function reviewIbcNoticeAction(input: unknown): Promise<ActionResult> {
+  return runStaffAction("reviewIbcNotice", WRITE_ROLES, async ({ db, session }) => {
+    await reviewIbcNotice(db, session, input);
     return null;
   });
 }

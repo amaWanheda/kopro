@@ -5,9 +5,12 @@ import { useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 
-import { reviewPaymentAlertAction } from "./actions";
+import { reviewIbcNoticeAction, reviewPaymentAlertAction } from "./actions";
 
-export function ReviewAlertButton({ projectId, alertId }: { projectId: string; alertId: string }) {
+/** Marca como revisada una alerta de pagos (`projectId` + `alertId`) o un aviso del IBC (`ibcNoticeId`). */
+export function ReviewAlertButton(
+  props: { projectId: string; alertId: string } | { ibcNoticeId: string },
+) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   return (
@@ -18,7 +21,10 @@ export function ReviewAlertButton({ projectId, alertId }: { projectId: string; a
         disabled={pending}
         onClick={() =>
           startTransition(async () => {
-            const result = await reviewPaymentAlertAction(projectId, { alertId });
+            const result =
+              "ibcNoticeId" in props
+                ? await reviewIbcNoticeAction({ noticeId: props.ibcNoticeId })
+                : await reviewPaymentAlertAction(props.projectId, { alertId: props.alertId });
             setError(result.ok ? null : result.error);
           })
         }

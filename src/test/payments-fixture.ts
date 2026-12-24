@@ -53,16 +53,20 @@ export async function handOverL1ToPedro(sql: TestSql): Promise<void> {
   `);
 }
 
+/** IBC del fixture: 1,5 × 16,6667 = 25,00005 → tasa de mora de 25,00 % EA, la de los valores esperados. */
+export const FIXTURE_IBC = "16.6667";
+
 export async function seedPaymentsFixture(sql: TestSql): Promise<void> {
   await sql.exec(`
-    insert into projects (id, name, nit, late_interest_rate_pct, min_partial_payment) values
-      ('${P1}', 'Proyecto A', '900123456', 25, 50000), ('${P2}', 'Proyecto B', '900654321', 25, null);
+    insert into projects (id, name, nit, min_partial_payment) values
+      ('${P1}', 'Proyecto A', '900123456', 50000), ('${P2}', 'Proyecto B', '900654321', null);
     -- ADMIN: usuario de la administración (sin contraseña), autor de los registros.
     insert into users (id, name, email) values ('${ADMIN}', 'Admin', 'admin@demo.test');
     insert into staff_members (user_id, role, status) values ('${ADMIN}', 'admin', 'active');
     insert into staff_project_access (user_id, project_id) values ('${ADMIN}', '${P1}');
+    -- IBC de 16,6667 %: tasa de mora 1,5 × IBC = 25,00 % EA (redondeada a dos decimales).
     insert into ibc_rates (month, rate_pct, recorded_by) values
-      ('2026-10-01', 17.5, '${ADMIN}'), ('2026-11-01', 17.5, '${ADMIN}'), ('2026-12-01', 17.5, '${ADMIN}');
+      ('2026-10-01', ${FIXTURE_IBC}, '${ADMIN}'), ('2026-11-01', ${FIXTURE_IBC}, '${ADMIN}'), ('2026-12-01', ${FIXTURE_IBC}, '${ADMIN}');
     insert into lots (id, project_id, block_number, lot_number, area_m2, location) values
       ('${L1}', '${P1}', '4', '12', 120.5, 'corner'), ('${L2}', '${P1}', '4', '13', 98, 'middle'),
       ('${L3}', '${P2}', '4', '12', 100, 'middle');
