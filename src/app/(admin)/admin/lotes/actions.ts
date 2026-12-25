@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { WRITE_ROLES } from "@/config/roles";
 import type { ActionResult } from "@/lib/action-result";
-import { currentFeeChoiceSchema } from "@/lib/current-fee";
+import { currentFeeChoiceSchema, extraFeeChoicesSchema } from "@/lib/current-fee";
 import { expectedResidentSchema, lotResidentSchema, lotSchema, type LotInput } from "@/lib/validation/lot";
 import { runProjectAction, runProjectQuery } from "@/server/admin-action";
 import { getAuthEnv } from "@/server/auth/env";
@@ -44,6 +44,7 @@ export async function saveLotAction(
     const options = {
       resident: resident.data,
       currentFee: currentFeeChoiceSchema.parse(input),
+      extraFees: extraFeeChoicesSchema.parse(input),
       secret: getAuthEnv().DOCUMENT_HMAC_SECRET,
       now: new Date(),
     };

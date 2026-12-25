@@ -4,7 +4,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 
 import type { FeeKind } from "@/config/fees";
 import { WRITE_ROLES } from "@/config/roles";
-import { adjustments, fees, lotCredits, lots, paymentAlerts } from "@/db/schema";
+import { adjustments, extraordinaryFees, fees, lotCredits, lots, paymentAlerts } from "@/db/schema";
 import { toBogotaDay, todayInBogota } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
 import type { ManualAdjustmentInput } from "@/lib/validation/adjustments";
@@ -191,12 +191,13 @@ export async function recordManualAdjustment(
 /**
  * Registra un ajuste manual dentro de la transacción de quien llama (mismas
  * reglas que `recordManualAdjustment`, que verifica los permisos). Con
- * `feeMonthId`, el ajuste queda enlazado al cambio de valor del mes que lo originó.
+ * `feeMonthId` o `extraordinaryFeeId`, el ajuste queda enlazado al cambio de
+ * valor de la definición (ordinaria del mes o extraordinaria) que lo originó.
  */
 export async function applyManualAdjustment(
   tx: Db,
   session: ProjectSession,
-  input: ManualAdjustmentInput & { feeMonthId?: string },
+  input: ManualAdjustmentInput & { feeMonthId?: string; extraordinaryFeeId?: string },
   now: Date,
 ): Promise<AdjustmentResult> {
   const scope = { projectId: session.projectId, lotId: input.lotId };
@@ -230,6 +231,7 @@ export async function applyManualAdjustment(
       amount: input.amount,
       reason: input.reason,
       feeMonthId: input.feeMonthId ?? null,
+      extraordinaryFeeId: input.extraordinaryFeeId ?? null,
       createdBy: session.authUserId,
     });
 
@@ -248,6 +250,7 @@ export async function applyManualAdjustment(
         amount: input.amount,
         reason: input.reason,
         ...(input.feeMonthId ? { feeMonthId: input.feeMonthId } : {}),
+        ...(input.extraordinaryFeeId ? { extraordinaryFeeId: input.extraordinaryFeeId } : {}),
         paidCapital: plan.before?.paidCapital ?? null,
         paidInterest: plan.before?.paidInterest ?? null,
       },
@@ -313,9 +316,11 @@ export type FeeDetail = {
   kind: FeeKind;
   /** Valor con que se generó la cuota. */
   originalAmount: number;
-  assemblyReference: string;
+  assemblyReference: string | null;
   /** Motivo (solo multas). */
   reason: string | null;
+  /** Nota vigente de la extraordinaria (texto plano); null en las demás. */
+  note: string | null;
   createdAt: Date;
   /** Valor más ajustes. */
   capital: number;
@@ -344,10 +349,15 @@ export async function getFeeDetail(
       originalAmount: fees.amount,
       assemblyReference: fees.assemblyReference,
       reason: fees.reason,
+      note: extraordinaryFees.note,
       createdAt: fees.createdAt,
     })
     .from(fees)
     .innerJoin(lots, and(eq(lots.projectId, fees.projectId), eq(lots.id, fees.lotId)))
+    .leftJoin(
+      extraordinaryFees,
+      and(eq(extraordinaryFees.projectId, fees.projectId), eq(extraordinaryFees.id, fees.extraordinaryFeeId)),
+    )
     .where(and(eq(fees.projectId, session.projectId), eq(fees.id, feeId)));
   if (!fee) return null;
 

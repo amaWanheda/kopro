@@ -5,7 +5,7 @@ import { and, count, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm"
 import { PAGE_SIZE, type ResidentRelation } from "@/config/lots";
 import { EXPORT_ROLES, WRITE_ROLES } from "@/config/roles";
 import { adjustments, fees, lotResidents, lots, payments, residents } from "@/db/schema";
-import type { CurrentFeeChoice } from "@/lib/current-fee";
+import type { CurrentFeeChoice, ExtraFeeChoices } from "@/lib/current-fee";
 import { toBogotaDay } from "@/lib/dates";
 import type { LotFilters, LotInput, LotResidentChoice } from "@/lib/validation/lot";
 
@@ -21,6 +21,7 @@ import { balanceMessage, UNCONFIRMED } from "./lot-release";
 import {
   addLotToResident,
   createResidentInTx,
+  feeChoices,
   lockActiveResident,
   rejectDuplicate as rejectResidentDuplicate,
 } from "./residents";
@@ -214,8 +215,10 @@ export type LotResidentOptions = {
    * guardar es otro, no se reemplaza. Sin él no se compara.
    */
   expectedResidentId?: string | null;
-  /** Cuota del mes en curso del lote, si el mes ya está generado. */
+  /** Cuota ordinaria del mes en curso del lote, si el mes ya está generado. */
   currentFee?: CurrentFeeChoice;
+  /** Elección de cada extraordinaria del mes en curso ya creada, por su definición. */
+  extraFees?: ExtraFeeChoices;
   /** Secreto del hash de la cédula: solo para un residente nuevo. */
   secret?: string;
   now?: Date;
@@ -250,7 +253,7 @@ async function assignLotResident(
   lotId: string,
   holder: Holder | null,
   choice: AssignChoice,
-  { currentFee, secret, now = new Date() }: LotResidentOptions,
+  { currentFee, extraFees, secret, now = new Date() }: LotResidentOptions,
 ): Promise<void> {
   const { projectId } = session;
   if (choice.residentMode === "existing" && holder?.residentId === choice.residentId) return;
@@ -267,7 +270,7 @@ async function assignLotResident(
       after: { status: "sold", residentId: null, replaced: true },
     });
   }
-  const feeOptions = { today: toBogotaDay(now), currentFee: () => currentFee };
+  const feeOptions = feeChoices(now, currentFee, extraFees);
   if (choice.residentMode === "existing") {
     await addLotToResident(tx, session, choice.residentId, { lotId, relation: choice.relation }, feeOptions);
     return;
@@ -279,6 +282,7 @@ async function assignLotResident(
     { session, secret, now },
     { fullName, cedula, phone, email, consentDate, consentChannel, lots: [{ lotId, relation }] },
     currentFee,
+    extraFees,
   );
 }
 

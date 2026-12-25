@@ -4,6 +4,7 @@ import { and, asc, eq, isNull, notExists, or, sql } from "drizzle-orm";
 
 import {
   adjustments,
+  extraordinaryFees,
   fees,
   feeDayCorrections,
   ibcRates,
@@ -101,11 +102,17 @@ export async function loadLotLedger(db: Db, scope: Scope): Promise<FeeLedger[]> 
         kind: fees.kind,
         amount: fees.amount,
         reason: fees.reason,
+        // Nota vigente de la extraordinaria (se puede corregir): la ven la administración y el residente.
+        note: extraordinaryFees.note,
         assignedOn: fees.assignedOn,
         // `sum` de bigint llega como decimal (texto): entero exacto, sin pasar por float.
         adjustments: sql`(${adjusted})`.mapWith(toSafeInteger),
       })
       .from(fees)
+      .leftJoin(
+        extraordinaryFees,
+        and(eq(extraordinaryFees.projectId, fees.projectId), eq(extraordinaryFees.id, fees.extraordinaryFeeId)),
+      )
       .where(and(eq(fees.projectId, scope.projectId), eq(fees.lotId, scope.lotId)))
       .orderBy(asc(fees.period)),
     db

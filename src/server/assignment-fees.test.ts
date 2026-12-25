@@ -5,7 +5,7 @@ import { createResidentSchema, updateResidentSchema } from "@/lib/validation/res
 import { ACTOR, sharedPanelDb, LOT_1, LOT_OTHER_PROJECT, P1, P2, panelSession } from "@/test/panel";
 
 import { CURRENT_FEE_REQUIRED, referenceFees } from "./assignment-fees";
-import { importResidentFile, reviewResidentFile } from "./resident-import";
+import { IMPORT_FEE_CHOICE_REQUIRED, importResidentFile, reviewResidentFile, type ImportFeeChoices } from "./resident-import";
 import { createResident, deleteResident, reactivateResident, updateResident } from "./residents";
 
 const panelDb = sharedPanelDb();
@@ -251,14 +251,21 @@ describe("importación por Excel", () => {
     );
   const d = () => ({ db: ctx.db, session: panelSession("admin"), secret: SECRET, now: NOW });
 
-  it("usa la columna por lote; sin valor, «ninguna», y la vista previa lo avisa", async () => {
+  const importChecked = async (bytes: Uint8Array, counts: { residents: number; lots: number }, choices: ImportFeeChoices = {}) => {
+    const { feesToken } = await reviewResidentFile(d(), bytes);
+    return importResidentFile(d(), bytes, { ...counts, feesToken }, choices);
+  };
+
+  it("usa la columna por lote; la celda vacía queda sin decidir y se elige en la pantalla", async () => {
     const bytes = file("proporcional", "");
     const review = await reviewResidentFile(d(), bytes);
     expect(review.errors).toEqual([]);
     expect(review.currentFee).toMatchObject({ period: "2026-12-01", amount: 348_000 });
-    expect(review.currentFeeDefaulted).toBe(1);
+    expect(review.currentFeePending).toBe(1);
+    await expect(importChecked(bytes, { residents: 2, lots: 2 })).rejects.toThrow(IMPORT_FEE_CHOICE_REQUIRED);
+    expect(await count(`select count(*) as n from residents`)).toBe(0);
 
-    await importResidentFile(d(), bytes, { residents: 2, lots: 2 });
+    await importChecked(bytes, { residents: 2, lots: 2 }, { ordinary: { option: "none" } });
     expect((await feesOf(LOT_10_2)).map((f) => [f.period, f.amount])).toEqual([
       ["2026-12-01", 157_161],
       ["2027-01-01", 350_000],
@@ -272,7 +279,7 @@ describe("importación por Excel", () => {
   });
 
   it("monto manual y completa", async () => {
-    await importResidentFile(d(), file("120.000", "completa"), { residents: 2, lots: 2 });
+    await importChecked(file("120.000", "completa"), { residents: 2, lots: 2 });
     expect((await feesOf(LOT_10_2))[0]).toMatchObject({ amount: 120_000 });
     expect((await feesOf(LOT_4_2))[0]).toMatchObject({ amount: 348_000 });
   });
@@ -285,11 +292,11 @@ describe("importación por Excel", () => {
     ]);
   });
 
-  it("sin cuotas del mes en curso, la columna falta y no hay aviso", async () => {
+  it("sin cuotas del mes en curso, la columna falta y no se pregunta", async () => {
     const review = await reviewResidentFile(
       { ...d(), session: panelSession("admin", P2) },
       csv("nombre;cedula;manzana;lote\nMaría Gómez;1020304050;4;12\n"),
     );
-    expect(review).toMatchObject({ errors: [], currentFee: null, currentFeeDefaulted: 0 });
+    expect(review).toMatchObject({ errors: [], currentFee: null, currentFeePending: 0 });
   });
 });

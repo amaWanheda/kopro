@@ -102,6 +102,8 @@ POR DEFINIR (no elijas sin preguntar): proveedor de WhatsApp/SMS. El correo lo d
 - Interés de mora: tasa configurable con tope legal (sin superar la usura). Nunca la dejes fija en el código.
 - Las cuotas se cargan como parámetro, nunca fijas en el código.
 - Las cuotas se generan solo para los lotes vendidos, con el mismo valor para todos.
+- Cuotas extraordinarias: se cargan a todos los lotes vendidos, con el mismo valor para todos y una nota obligatoria que explica el motivo, visible para la administración y para el residente. Se pueden corregir igual que la ordinaria. Cuando un lote pasa a vendido, las extraordinarias de meses futuros ya creadas se le aplican completas; si hay una en el mes en curso, el admin elige, como con la ordinaria, si aplica el 100 %, el proporcional a los días, un valor específico o no aplica; las de meses anteriores no se le aplican.
+- Importación de residentes: si un lote pasa a vendido y hay cuota ordinaria o extraordinaria en el mes en curso, el admin siempre elige qué se aplica (100 %, proporcional a los días, valor específico o no aplica). Nunca se decide por defecto: sin elección no se importa nada.
 - Toda acción sobre dinero o datos personales se registra en `audit_log` (actor, acción, entidad, antes/después, fecha).
 - Todo cálculo de dinero lleva pruebas unitarias, incluidos los casos límite.
 - Saldo a favor: lo que se paga de más, en un pago o por un ajuste posterior, queda disponible en el lote y no se aplica solo. El admin decide, por todo o por una parte: aplicarlo a las cuotas (primero las vencidas y después la siguiente) o registrar su devolución, que se hace fuera de Kopro. Mientras no decida, la mora de las cuotas vencidas corre normal. Cada saldo a favor y cada decisión se registran en `audit_log`, y cada saldo a favor genera una alerta para la administración.
@@ -127,7 +129,7 @@ POR DEFINIR (no elijas sin preguntar): proveedor de WhatsApp/SMS. El correo lo d
 
 ## Facturación electrónica DIAN
 
-Reglas decididas por el cliente, que no tiene contador; conviene que quien lleve su contabilidad las revise antes de producción. Hechas la Fase 0 (modelo de datos, IVA, numeración y borradores), la Fase 1 (XML UBL 2.1, CUFE y QR según el Anexo Técnico 1.9, Resolución 000165 de 2023), la Fase 2a (cédula cifrada y firma XAdES-EPES) y la Fase 2b (envío y consulta del estado, probados solo con un servidor simulado). Faltan el primer envío al entorno de pruebas de la DIAN, Inngest (Fase 2c) y las notas crédito (Fase 3).
+Reglas decididas por el cliente, que no tiene contador; conviene que quien lleve su contabilidad las revise antes de producción. Hechas la Fase 0 (modelo de datos, IVA, numeración y borradores), la Fase 1 (XML UBL 2.1, CUFE y QR según el Anexo Técnico 1.9, Resolución 000165 de 2023), la Fase 2a (cédula cifrada y firma XAdES-EPES) y la Fase 2b (envío y consulta del estado; la DIAN aceptó la primera factura en habilitación). Faltan Inngest (Fase 2c) y las notas crédito (Fase 3).
 
 - El emisor (el cliente) factura al residente de cada lote. Todos los valores llevan el IVA INCLUIDO. La tarifa (hoy 19 %) es un parámetro por proyecto con fecha de vigencia (`vat_rates`), nunca fija en el código.
 - Datos fiscales del emisor (los del RUT) en `src/config/fiscal.ts`, junto a la marca. Sin datos completos no se crea ningún borrador ni XML.

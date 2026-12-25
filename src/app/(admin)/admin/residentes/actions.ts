@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { WRITE_ROLES } from "@/config/roles";
 import type { ActionResult } from "@/lib/action-result";
-import { currentFeeChoiceSchema } from "@/lib/current-fee";
+import { currentFeeChoiceSchema, extraFeeChoicesSchema } from "@/lib/current-fee";
 import {
   createResidentSchema,
   reactivateResidentSchema,
@@ -51,10 +51,11 @@ export async function saveResidentAction(
     const id = z.uuid().nullable().parse(residentId);
     // Cuota del mes en curso de los lotes nuevos, si el mes ya está generado (el servidor decide si hace falta).
     const currentFee = currentFeeChoiceSchema.parse(input);
-    if (id === null) await createResident(deps, createResidentSchema.parse(input), currentFee);
+    const extraFees = extraFeeChoicesSchema.parse(input);
+    if (id === null) await createResident(deps, createResidentSchema.parse(input), currentFee, extraFees);
     else {
       const confirmed = z.array(z.literal(RELEASE_NOTICE)).max(1).parse(accepted);
-      await updateResident(deps, id, updateResidentSchema.parse(input), currentFee, confirmed);
+      await updateResident(deps, id, updateResidentSchema.parse(input), currentFee, confirmed, extraFees);
     }
     return null;
   });
@@ -90,10 +91,16 @@ export type ResidentImportPreview = {
   residentCount: number;
   lotCount: number;
   errorCount: number;
-  /** Cuota del mes en curso ya generada (para el aviso), o null. */
+  /** Día de la revisión (Colombia), para calcular la proporcional. */
+  today: string;
+  /** Huella de las cuotas que vio la revisión: se devuelve al importar. */
+  feesToken: string;
+  /** Cuota ordinaria del mes en curso ya generada, o null. */
   currentFee: { period: string; amount: number } | null;
-  /** Lotes sin «cuota_mes_actual» que se importarán con «ninguna». */
-  currentFeeDefaulted: number;
+  /** Lotes sin decidir de la ordinaria del mes (celda vacía y sin la cuota). */
+  currentFeePending: number;
+  /** Extraordinarias del mes en curso, con los lotes sin decidir de cada una. */
+  currentExtraFees: { id: string; period: string; amount: number; note: string; pendingLots: number }[];
   residents: {
     fullName: string;
     documentLast4: string;
@@ -116,8 +123,17 @@ export async function previewResidentImportAction(
       residentCount: review.residents.length,
       lotCount: countLots(review),
       errorCount: review.errors.length,
+      today: review.today,
+      feesToken: review.feesToken,
       currentFee: review.currentFee ? { period: review.currentFee.period, amount: review.currentFee.amount } : null,
-      currentFeeDefaulted: review.currentFeeDefaulted,
+      currentFeePending: review.currentFeePending,
+      currentExtraFees: review.currentExtraFees.map((e) => ({
+        id: e.id,
+        period: e.period,
+        amount: e.amount,
+        note: e.note,
+        pendingLots: e.pendingLots,
+      })),
       residents: review.residents.slice(0, 50).map((r) => ({
         fullName: r.fullName,
         documentLast4: documentLast4(r.cedula),
@@ -136,9 +152,19 @@ export async function confirmResidentImportAction(
 ): Promise<ActionResult<{ residents: number; lots: number }>> {
   return runProjectAction("confirmResidentImport", WRITE_ROLES, projectId, async ({ db, session }) => {
     const count = z.coerce.number().int().min(0);
-    const expected = { residents: count.parse(form.get("residents")), lots: count.parse(form.get("lots")) };
+    const expected = {
+      residents: count.parse(form.get("residents")),
+      lots: count.parse(form.get("lots")),
+      feesToken: z.string().regex(/^[0-9a-f]{64}$/, "Vuelve a revisar el archivo.").parse(form.get("feesToken")),
+    };
+    // Elección de la pantalla para los lotes sin decidir: los mismos campos que el formulario de Residentes.
+    const fields = Object.fromEntries(form);
+    const choices = {
+      ordinary: currentFeeChoiceSchema.parse(fields),
+      extraordinary: extraFeeChoicesSchema.parse(fields),
+    };
     const secret = getAuthEnv().DOCUMENT_HMAC_SECRET;
-    return importResidentFile({ db, session, secret }, await fileBytes(form), expected);
+    return importResidentFile({ db, session, secret }, await fileBytes(form), expected, choices);
   });
 }
 
@@ -172,7 +198,8 @@ export async function reactivateResidentAction(
   return runProjectAction("reactivateResident", WRITE_ROLES, projectId, async ({ db, session }) => {
     const { lots } = reactivateResidentSchema.parse(input);
     const currentFee = currentFeeChoiceSchema.parse(input);
-    await reactivateResident({ db, session, now: new Date() }, z.uuid().parse(residentId), lots, currentFee);
+    const extraFees = extraFeeChoicesSchema.parse(input);
+    await reactivateResident({ db, session, now: new Date() }, z.uuid().parse(residentId), lots, currentFee, extraFees);
     return null;
   });
 }

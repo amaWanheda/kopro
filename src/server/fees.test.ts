@@ -49,6 +49,7 @@ const staff = (role: ProjectSession["role"] = "admin", over: Partial<ProjectSess
   ...over,
 });
 const p2 = staff("admin", { projectId: P2, projectName: "Proyecto B" });
+const EXTRA_NOTE = "Reparación de la vía de acceso principal.";
 /** Enero a marzo de 2027: tres meses sin cuota ordinaria (el fixture ya tiene septiembre a diciembre de 2026). */
 const form = {
   periods: ["2027-01", "2027-02", "2027-03"],
@@ -91,8 +92,11 @@ describe("validación del formulario", () => {
       kind: "ordinary",
       amount: 348_000,
       assemblyReference: "Acta 12 de 2026",
+      note: null,
     });
     expect(input({ amount: "348000" }).amount).toBe(348_000);
+    // El acta es opcional: vacía queda en null.
+    expect(input({ assemblyReference: "  " }).assemblyReference).toBeNull();
     // No tienen que ser seguidos y se ordenan.
     expect(input({ periods: ["2027-03", "2026-11"] }).periods).toEqual(["2026-11-01", "2027-03-01"]);
   });
@@ -104,7 +108,7 @@ describe("validación del formulario", () => {
     ["amount", "348.000,50"],
     ["amount", "348,5"],
     ["amount", ""],
-    ["assemblyReference", "  "],
+    ["assemblyReference", "Ac"],
   ])("rechaza %s = %j", (field, value) => {
     const result = feeGenerationSchema.safeParse({ ...form, [field]: value });
     expect(result.success).toBe(false);
@@ -169,7 +173,7 @@ describe("vista previa", () => {
   });
 
   it("extraordinaria: se puede en un mes que ya tiene la ordinaria, y no genera mora", async () => {
-    const extra = input({ periods: ["2026-11", "2026-12"], kind: "extraordinary", amount: "100.000" });
+    const extra = input({ periods: ["2026-11", "2026-12"], kind: "extraordinary", amount: "100.000", note: EXTRA_NOTE });
     expect(await previewFeeGeneration(db, staff(), extra, TODAY)).toMatchObject({
       months: 2,
       lots: 3,
@@ -303,11 +307,14 @@ describe("generación", () => {
   });
 
   it("extraordinaria: cada confirmación crea una nueva por lote y mes, sin definición mensual", async () => {
-    const extra = (n: number) => confirm(n, { kind: "extraordinary", amount: "100.000", assemblyReference: "Acta 13" });
+    const extra = (n: number) =>
+      confirm(n, { kind: "extraordinary", amount: "100.000", assemblyReference: "Acta 13", note: EXTRA_NOTE });
     expect(await generateFees(db, staff(), extra(9))).toMatchObject({ created: 9, skipped: 0, totalAmount: 900_000 });
     await generateFees(db, staff(), extra(9));
     expect(await countFees(`kind = 'extraordinary'`)).toBe(18);
     expect(await rows(`select count(*) as n from fee_months where period >= '2027-01-01'`)).toEqual([{ n: 0 }]);
+    // Cada confirmación crea su definición de cada mes (6), con la nota.
+    expect(await rows(`select count(*) as n, min(note) as note from extraordinary_fees`)).toEqual([{ n: 6, note: EXTRA_NOTE }]);
   });
 
   it("sin lotes con residente no genera nada", async () => {
@@ -377,13 +384,15 @@ describe("listado agrupado por mes", () => {
     ]);
   });
 
-  it("filtra por periodo y tipo; las extraordinarias no son editables", async () => {
-    await generateFees(db, staff(), confirm(9, { kind: "extraordinary", amount: "100.000" }));
+  it("filtra por periodo y tipo; las extraordinarias futuras son editables, con su nota", async () => {
+    await generateFees(db, staff(), confirm(9, { kind: "extraordinary", amount: "100.000", note: EXTRA_NOTE }));
     const extra = await listFeeGroups(db, staff(), feeFiltersSchema.parse({ kind: "extraordinary" }), TODAY);
     expect(extra.total).toBe(3);
-    expect(extra.rows.every((r) => r.kind === "extraordinary" && r.amount === 100_000 && r.lots === 3 && !r.editable)).toBe(
-      true,
-    );
+    expect(
+      extra.rows.every(
+        (r) => r.kind === "extraordinary" && r.amount === 100_000 && r.lots === 3 && r.editable && r.note === EXTRA_NOTE,
+      ),
+    ).toBe(true);
     const oct = await listFeeGroups(db, staff(), feeFiltersSchema.parse({ period: "2026-10", kind: "ordinary" }), TODAY);
     expect(oct.rows).toMatchObject([{ period: "2026-10-01", kind: "ordinary", lots: 1 }]);
   });
@@ -452,7 +461,7 @@ describe("mora sobre las cuotas generadas", () => {
     // La ordinaria de diciembre de L4 (el mes ya existe: se enlaza a su definición).
     await sql.exec(`insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
       values (uuid(), '${P1}', '${L4}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '${ADMIN}')`);
-    await generateFees(db, staff(), confirm(3, { periods: ["2026-11"], kind: "extraordinary", amount: "100.000" }));
+    await generateFees(db, staff(), confirm(3, { periods: ["2026-11"], kind: "extraordinary", amount: "100.000", note: EXTRA_NOTE }));
 
     const balance = await computeLotBalance(db, { projectId: P1, lotId: L4 }, TODAY);
     // Diciembre: $348.000 del 2 al 18 (17 días) al 25 % EA, interés simple = $3.618, como la del fixture.

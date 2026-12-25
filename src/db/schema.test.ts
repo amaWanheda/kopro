@@ -176,11 +176,57 @@ describe("cuotas", () => {
   const insert = (period: string, amount: string | number, kind = "ordinary", lot = LOT) =>
     `insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
      values (uuid(), ${P}, ${lot}, '${period}', '${kind}', ${amount}, 'Acta 12', '${ADMIN}')`;
+  /** Definición de una extraordinaria (`id` de 1 a 9) del proyecto A, o de otro con `project`. */
+  const definition = (n: number, period: string, note = "'Reparación de la vía.'", project = P) =>
+    `insert into extraordinary_fees (id, project_id, period, amount, note, created_by)
+     values ('70000000-0000-4000-8000-00000000000${n}', ${project}, '${period}', 100000, ${note}, '${ADMIN}')`;
+  const extra = (n: number, period: string, lot = LOT) =>
+    `insert into fees (id, project_id, lot_id, period, kind, amount, extraordinary_fee_id, created_by)
+     values (uuid(), ${P}, ${lot}, '${period}', 'extraordinary', 100000, '70000000-0000-4000-8000-00000000000${n}', '${ADMIN}')`;
 
   it("permite una sola cuota ordinaria por lote y periodo, y extraordinarias aparte", async () => {
     await rejects(insert("2026-12-01", 348000), /fees_ordinary_lot_period_unique/);
-    await exec(insert("2026-12-01", 100000, "extraordinary"));
-    await exec(insert("2026-12-01", 50000, "extraordinary"));
+    await exec(definition(1, "2026-12-01"));
+    await exec(definition(2, "2026-12-01"));
+    await exec(extra(1, "2026-12-01"));
+    await exec(extra(2, "2026-12-01"));
+  });
+
+  it("toda extraordinaria apunta a su definición: del mismo proyecto y periodo, una por lote", async () => {
+    await rejects(insert("2026-12-01", 100000, "extraordinary"), /fees_extraordinary_definition/);
+    await rejects(
+      `insert into fees (id, project_id, lot_id, period, kind, amount, extraordinary_fee_id, created_by)
+       values (uuid(), ${P}, ${LOT}, '2026-12-01', 'ordinary', 1000, '70000000-0000-4000-8000-000000000001', '${ADMIN}')`,
+      /fees_extraordinary_definition/,
+    );
+    await rejects(extra(1, "2026-12-01"), /fees_extraordinary_lot_unique/);
+    // El periodo de la cuota es el de su definición.
+    await exec(definition(6, "2026-12-01"));
+    await rejects(extra(6, "2027-01-01"), /fees_extraordinary_fee_fk/);
+    await exec(definition(3, "2026-12-01", "'Reparación de la vía.'", "'10000000-0000-4000-8000-000000000002'"));
+    await rejects(extra(3, "2026-12-01"), /fees_extraordinary_fee_fk/);
+  });
+
+  it("la definición exige una nota de 10 a 500 caracteres, valor positivo y el día 1", async () => {
+    await rejects(definition(4, "2026-12-01", "'  Corta   '"), /extraordinary_fees_note_length/);
+    await rejects(definition(4, "2026-12-01", `'${"x".repeat(501)}'`), /extraordinary_fees_note_length/);
+    await rejects(definition(4, "2026-12-15"), /extraordinary_fees_period_first_day/);
+    await rejects(
+      `insert into extraordinary_fees (id, project_id, period, amount, note, created_by)
+       values (uuid(), ${P}, '2026-12-01', 0, 'Reparación de la vía.', '${ADMIN}')`,
+      /extraordinary_fees_amount_positive/,
+    );
+    await exec(definition(4, "2026-12-01", `'${"x".repeat(500)}'`));
+  });
+
+  it("un ajuste de una extraordinaria es manual, a una cuota y no de un cambio de mes", async () => {
+    await rejects(
+      `insert into adjustments (id, project_id, lot_id, amount, reason, extraordinary_fee_id, created_by)
+       values (uuid(), ${P}, ${LOT}, 1000, 'Cambio', '70000000-0000-4000-8000-000000000001', '${ADMIN}')`,
+      /adjustments_extraordinary_fee_manual/,
+    );
+    await exec(`insert into adjustments (id, project_id, lot_id, amount, reason, fee_id, extraordinary_fee_id, created_by)
+      values (uuid(), ${P}, ${LOT}, 1000, 'Cambio', '${FEE}', '70000000-0000-4000-8000-000000000001', '${ADMIN}')`);
   });
 
   it("enlaza la ordinaria a la definición de su mes, creándola si falta", async () => {
@@ -188,8 +234,9 @@ describe("cuotas", () => {
       `select date_format(period, '%Y-%m-%d') as period, amount from fee_months where project_id = ${P}`,
     );
     expect(months).toEqual([{ period: "2026-12-01", amount: 348000 }]);
-    // Las extraordinarias no crean definición.
-    await exec(insert("2027-05-01", 1000, "extraordinary"));
+    // Las extraordinarias no crean definición del mes.
+    await exec(definition(5, "2027-05-01"));
+    await exec(extra(5, "2027-05-01"));
     expect(await rows(`select 1 from fee_months where period = '2027-05-01'`)).toEqual([]);
   });
 
@@ -225,6 +272,21 @@ describe("cuotas", () => {
       /fees_assigned_on_in_period/,
     );
   });
+  it("el acta es opcional en ordinarias y extraordinarias, pero no vacía; la multa la exige", async () => {
+    await exec(`insert into fees (id, project_id, lot_id, period, kind, amount, created_by)
+      values (uuid(), ${P}, ${LOT}, '2027-08-01', 'ordinary', 1000, '${ADMIN}')`);
+    await rejects(
+      `insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
+       values (uuid(), ${P}, ${LOT}, '2027-09-01', 'ordinary', 1000, ' ', '${ADMIN}')`,
+      /fees_assembly_reference_not_empty/,
+    );
+    await rejects(
+      `insert into fees (id, project_id, lot_id, period, kind, amount, reason, created_by)
+       values (uuid(), ${P}, ${LOT}, '2027-08-01', 'fine', 1000, 'Ruido', '${ADMIN}')`,
+      /fees_fine_reference/,
+    );
+  });
+
 });
 
 describe("parámetros de mora", () => {

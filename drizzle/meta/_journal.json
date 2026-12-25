@@ -71,6 +71,13 @@
       "when": 1798160709940,
       "tag": "0009_invoicing",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "5",
+      "when": 1798166884098,
+      "tag": "0010_extraordinary_fee_definitions",
+      "breakpoints": true
     }
   ]
 }

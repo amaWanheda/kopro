@@ -5,9 +5,10 @@ import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { EXPORT_ROLES, hasRole, WRITE_ROLES } from "@/config/roles";
 import { getDb } from "@/db/client";
+import { currentMonthFeeInfo } from "@/lib/current-fee";
 import { todayInBogota } from "@/lib/dates";
 import { lotFiltersSchema } from "@/lib/validation/lot";
-import { currentMonthFee } from "@/server/assignment-fees";
+import { currentMonthFees } from "@/server/assignment-fees";
 import { requireProjectSession } from "@/server/auth/staff-session";
 import { listBlocks, listLots } from "@/server/lots";
 
@@ -31,8 +32,8 @@ export default async function LotsPage({ searchParams }: PageProps<"/admin/lotes
   const canEdit = hasRole(session.role, WRITE_ROLES);
   // Para el residente que exige un lote vendido: la cuota del mes en curso (los residentes se buscan al escribir).
   const today = todayInBogota();
-  const reference = canEdit ? await currentMonthFee(db, session.projectId, today) : null;
-  const currentFee = reference ? { period: reference.period, amount: reference.amount, today } : null;
+  const current = canEdit ? await currentMonthFees(db, session.projectId, today) : null;
+  const currentFee = current ? currentMonthFeeInfo(current, today) : null;
 
   const exportParams = new URLSearchParams();
   for (const key of ["q", "block", "location", "status", "sort"] as const) {

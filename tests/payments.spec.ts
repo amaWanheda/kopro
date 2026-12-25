@@ -613,6 +613,7 @@ test("ajustes: el admin corrige una cuota desde su detalle, ve el historial y el
   await dialog.getByLabel("Desde", { exact: true }).selectOption(`${NEXT_YEAR}-01`);
   await dialog.getByLabel("Hasta", { exact: true }).selectOption(`${NEXT_YEAR}-01`);
   await dialog.getByLabel("Valor por lote y mes (pesos)").fill("100.000");
+  await dialog.getByLabel("Nota").fill("Arreglo del portón de la entrada.");
   await dialog.getByLabel("Acta de asamblea").fill("Acta 4");
   await dialog.getByRole("button", { name: "Ver vista previa" }).click();
   await dialog.getByRole("button", { name: "Generar 1 cuota" }).click();
@@ -659,6 +660,90 @@ test("ajustes: el admin corrige una cuota desde su detalle, ve el historial y el
   await lotLink.click();
   await expect(page.getByRole("list", { name: "Historial de ajustes" }).getByRole("listitem")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Registrar ajuste" })).toHaveCount(0);
+});
+
+test("extraordinaria: el admin la crea con nota, el residente la ve, se corrige y un lote vendido después elige", async ({ page }) => {
+  const project = await loginResident(page, { fees: [] });
+  await loginStaff(page, project, "admin");
+  await page.request.post(`${BACKEND_URL}/seed`, {
+    data: { joinProject: project, role: "admin", email: `${randomUUID()}@demo.test`, lots: [{ block: "7", lot: "1", status: "available" }] },
+  });
+  const month = monthStart(0).slice(0, 7);
+  const note = "Reparación del tanque de agua <b>comunal</b>.";
+
+  await page.goto("/admin/cuotas");
+  await page.getByRole("button", { name: "Generar cuotas" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Tipo").selectOption("extraordinary");
+  await dialog.getByLabel("Desde", { exact: true }).selectOption(month);
+  await dialog.getByLabel("Hasta", { exact: true }).selectOption(month);
+  await dialog.getByLabel("Valor por lote y mes (pesos)").fill("90.000");
+  // Sin nota (o con una muy corta) no se genera; el acta es opcional.
+  await expect(dialog.getByText("Explica el motivo de la cuota. El residente también verá esta nota.")).toBeVisible();
+  await dialog.getByLabel("Nota").fill("Corta");
+  await dialog.getByRole("button", { name: "Ver vista previa" }).click();
+  await expect(dialog.getByLabel("Nota")).toHaveAttribute("aria-invalid", "true");
+  await expect(dialog.getByText("La nota debe tener al menos 10 caracteres.")).toBeVisible();
+  await dialog.getByLabel("Nota").fill(note);
+  await dialog.getByRole("button", { name: "Ver vista previa" }).click();
+  await expect(dialog.getByTestId("fee-preview")).toContainText(note);
+  await dialog.getByRole("button", { name: "Generar 1 cuota" }).click();
+  await dialog.getByRole("button", { name: "Listo" }).click();
+  // La nota se ve en Cuotas como texto, no como HTML.
+  await expect(page.getByTestId("fee-group-note").filter({ visible: true })).toContainText(note);
+
+  // El residente la ve junto a la cuota, en el inicio y en el pago.
+  await enterPortal(page, project);
+  await expect(page.getByTestId("home-fee-note")).toHaveText(`Nota: ${note}`);
+  await page.goto("/portal/pagar");
+  await expect(page.getByTestId("fee-note").filter({ visible: true }).first()).toContainText(note);
+
+  // El admin corrige valor y nota: un ajuste al lote que ya la tenía.
+  await loginStaff(page, project, "admin");
+  await page.goto("/admin/cuotas");
+  const monthName = (await page.getByRole("button", { name: /^Corregir la cuota extraordinaria de / }).filter({ visible: true }).first().getAttribute("aria-label"))?.replace("Corregir la cuota extraordinaria de ", "") ?? "";
+  await page.getByRole("button", { name: `Corregir la cuota extraordinaria de ${monthName}` }).filter({ visible: true }).first().click();
+  const edit = page.getByRole("dialog");
+  await edit.getByLabel("Valor por lote (pesos)").fill("100.000");
+  await edit.getByLabel("Nota").fill("Reparación del tanque de agua comunal y de la bomba.");
+  await edit.getByRole("button", { name: "Revisar el cambio" }).click();
+  const summary = edit.getByTestId("extra-fee-edit-preview");
+  await expect(summary).toContainText(formatCOP(90_000));
+  await expect(summary).toContainText(formatCOP(100_000));
+  await expect(summary).toContainText("Reparación del tanque de agua comunal y de la bomba.");
+  await edit.getByRole("button", { name: "Guardar el cambio" }).click();
+  await expect(edit.getByRole("status")).toContainText("Se registró un ajuste a 1 lote.");
+  await edit.getByRole("button", { name: "Listo" }).click();
+
+  // El lote 7-1 pasa a vendido: elige la extraordinaria del mes en curso, con su nota y valor nuevos.
+  await page.goto("/admin/lotes?q=7-1");
+  await page.getByRole("button", { name: "Editar manzana 7, lote 1" }).filter({ visible: true }).click();
+  const lot = page.getByRole("dialog");
+  await lot.getByLabel("Estado", { exact: true }).selectOption({ label: "Vendido" });
+  const section = lot.getByRole("group", { name: "Residente del lote" });
+  await section.getByLabel("Crear un residente nuevo").check();
+  await lot.getByLabel("Nombre completo").fill("Pedro Ruiz");
+  await lot.getByLabel("Cédula").fill("79000222");
+  await lot.getByLabel("Fecha").fill(TODAY);
+  await lot.getByLabel("Medio").selectOption("paper");
+  const choice = lot.getByTestId("extra-fee-choice");
+  await expect(choice).toContainText(formatCOP(100_000));
+  await expect(lot.getByTestId("extra-fee-note")).toHaveText("Nota: Reparación del tanque de agua comunal y de la bomba.");
+  // Sin elección no se guarda.
+  await lot.getByRole("button", { name: "Guardar" }).click();
+  await expect(lot.getByRole("alert").filter({ hasText: "elige qué hacer con cada una" })).toBeVisible();
+  await choice.getByLabel(/Otro monto/).check();
+  await choice.getByLabel("Monto de este mes (pesos)").fill("40.000");
+  await lot.getByRole("button", { name: "Guardar" }).click();
+  await expect(lot).toBeHidden();
+
+  // El lote tiene la extraordinaria por el valor elegido, con su nota.
+  await page.goto("/admin/cuotas?kind=extraordinary");
+  await openGroup(page, monthName);
+  const lotLink = page.getByTestId("fee-group-lots").filter({ visible: true }).getByRole("link", { name: /Manzana 7 · Lote 1/ });
+  await expect(lotLink).toContainText(formatCOP(40_000));
+  await lotLink.click();
+  await expect(page.getByTestId("fee-note")).toContainText("Reparación del tanque de agua comunal y de la bomba.");
 });
 
 test("multas: el admin registra una a un lote y el residente la ve como «Multa», sin intereses", async ({ page }) => {

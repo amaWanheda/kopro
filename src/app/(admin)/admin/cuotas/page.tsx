@@ -32,7 +32,7 @@ export default async function FeesPage({ searchParams }: PageProps<"/admin/cuota
     <>
       <PageHeader
         title="Cuotas"
-        description={`Cuotas de administración de ${session.projectName}. Se generan por rango de meses para los lotes con residente, con el valor que aprobó la asamblea; las multas, para un solo lote.`}
+        description={`Cuotas de administración de ${session.projectName}. Se generan por rango de meses para los lotes con residente, todos con el mismo valor; las extraordinarias llevan una nota con su motivo. Las multas, para un solo lote.`}
         actions={
           generationOptions ? (
             <>

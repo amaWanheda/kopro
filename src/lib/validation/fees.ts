@@ -1,6 +1,13 @@
 import { z } from "zod";
 
-import { FEE_KINDS, GENERATED_FEE_KINDS, MAX_GENERATION_MONTHS } from "@/config/fees";
+import {
+  EXTRAORDINARY_NOTE_MAX,
+  EXTRAORDINARY_NOTE_MIN,
+  FEE_KINDS,
+  GENERATED_FEE_KINDS,
+  MAX_GENERATION_MONTHS,
+  type GeneratedFeeKind,
+} from "@/config/fees";
 import { MAX_COP_FOR_CENTS } from "@/lib/money";
 
 import { lotPart } from "./login";
@@ -50,24 +57,63 @@ const periodsSchema = z
   .refine((periods) => new Set(periods).size === periods.length, "Hay un mes repetido.")
   .transform((periods) => [...periods].sort());
 
+/**
+ * Acta de asamblea, opcional (la asamblea aún no existe): vacía o ausente → null.
+ * Si se escribe, de 3 a 120 caracteres.
+ */
+const assemblyReferenceSchema = z.preprocess(
+  (v) => (v === undefined || v === null || (typeof v === "string" && v.trim() === "") ? null : v),
+  z
+    .string("Escribe la referencia del acta de asamblea.")
+    .trim()
+    .min(3, "Escribe la referencia del acta de asamblea (p. ej. Acta 12 de 2026) o déjala vacía.")
+    .max(120, "La referencia del acta no puede pasar de 120 caracteres.")
+    .nullable(),
+);
+
+/**
+ * Nota de una cuota extraordinaria: obligatoria, de 10 a 500 caracteres (sin los
+ * espacios al inicio y al final), en texto plano. La ven la administración y el
+ * residente. La base exige lo mismo (`extraordinary_fees_note_length`).
+ */
+export const extraordinaryNoteSchema = z
+  .string("Escribe la nota de la cuota extraordinaria.")
+  .trim()
+  .min(1, { message: "Escribe la nota de la cuota extraordinaria.", abort: true })
+  .min(EXTRAORDINARY_NOTE_MIN, `La nota debe tener al menos ${EXTRAORDINARY_NOTE_MIN} caracteres.`)
+  .max(EXTRAORDINARY_NOTE_MAX, `La nota no puede pasar de ${EXTRAORDINARY_NOTE_MAX} caracteres.`);
+
 const feeGenerationFields = {
   periods: periodsSchema,
   kind: z.enum(GENERATED_FEE_KINDS, "Elige el tipo de cuota."),
   amount: pesos("la cuota"),
-  assemblyReference: z
-    .string("Escribe la referencia del acta de asamblea.")
-    .trim()
-    .min(3, "Escribe la referencia del acta de asamblea (p. ej. Acta 12 de 2026).")
-    .max(120, "La referencia del acta no puede pasar de 120 caracteres."),
+  assemblyReference: assemblyReferenceSchema,
+  /** Solo en la extraordinaria (obligatoria); en la ordinaria se ignora. */
+  note: z.unknown().optional(),
 };
+
+/** La nota se valida solo en la extraordinaria; la ordinaria queda con `note: null`. */
+function withNote<T extends { kind: GeneratedFeeKind; note?: unknown }>(
+  value: T,
+  ctx: z.RefinementCtx,
+): Omit<T, "note"> & { note: string | null } {
+  if (value.kind !== "extraordinary") return { ...value, note: null };
+  const note = extraordinaryNoteSchema.safeParse(value.note ?? "");
+  if (!note.success) {
+    for (const issue of note.error.issues) ctx.addIssue({ code: "custom", path: ["note"], message: issue.message });
+    return z.NEVER;
+  }
+  return { ...value, note: note.data };
+}
 
 /**
  * Generación de cuotas desde el panel: el mismo valor para todos los lotes con
  * residente, en cada mes elegido. Cada periodo se guarda como el primer día del
- * mes. El valor es siempre el que escribe la administración (lo aprobó la
- * asamblea): nunca hay un valor por defecto.
+ * mes. El valor es siempre el que escribe la administración: nunca hay un valor
+ * por defecto. La extraordinaria exige su nota; si se crean varios meses a la
+ * vez, todos comparten la misma.
  */
-export const feeGenerationSchema = z.object(feeGenerationFields);
+export const feeGenerationSchema = z.object(feeGenerationFields).transform(withNote);
 
 export type FeeGenerationInput = z.infer<typeof feeGenerationSchema>;
 
@@ -102,10 +148,12 @@ export const fineSchema = z
 export type FineInput = z.infer<typeof fineSchema>;
 
 /** Confirmación: los mismos datos y las cuotas nuevas que mostró la vista previa. */
-export const feeGenerationConfirmSchema = z.object({
-  ...feeGenerationFields,
-  expectedNewFees: z.coerce.number().int().min(0).max(10_000_000),
-});
+export const feeGenerationConfirmSchema = z
+  .object({
+    ...feeGenerationFields,
+    expectedNewFees: z.coerce.number().int().min(0).max(10_000_000),
+  })
+  .transform(withNote);
 
 export type FeeGenerationConfirmInput = z.infer<typeof feeGenerationConfirmSchema>;
 
@@ -142,14 +190,21 @@ export const feeFiltersSchema = z
 
 export type FeeFilters = z.infer<typeof feeFiltersSchema>;
 
-/** Un grupo de la tabla (mes, tipo y valor), para desplegar sus lotes. */
-export const feeGroupSchema = z.object({
-  period: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])-01$/),
-  kind: z.enum(FEE_KINDS),
-  amount: z.number().int().positive().max(MAX_COP_FOR_CENTS),
-});
+/**
+ * Un grupo de la tabla, para desplegar sus lotes: la ordinaria por mes, la
+ * extraordinaria por su definición (`definitionId`) y la multa por mes y valor.
+ */
+export const feeGroupSchema = z
+  .object({
+    period: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])-01$/),
+    kind: z.enum(FEE_KINDS),
+    amount: z.number().int().positive().max(MAX_COP_FOR_CENTS),
+    definitionId: z.uuid().nullable().default(null),
+  })
+  .refine((g) => (g.kind === "extraordinary") === (g.definitionId !== null), { path: ["definitionId"] });
 
-export type FeeGroupKey = z.infer<typeof feeGroupSchema>;
+/** Lo que identifica un grupo; `definitionId` solo en la extraordinaria. */
+export type FeeGroupKey = z.input<typeof feeGroupSchema>;
 
 /** Nuevo monto de la cuota ordinaria de un mes (`2026-12-01`). */
 export const feeMonthEditSchema = z.object({
@@ -165,3 +220,22 @@ export const feeMonthEditConfirmSchema = feeMonthEditSchema.extend({
 });
 
 export type FeeMonthEditConfirmInput = z.infer<typeof feeMonthEditConfirmSchema>;
+
+/**
+ * Corrección de una extraordinaria (`id` de su definición): el valor y la nota
+ * vigentes. El formulario los manda los dos; si solo cambia la nota, no hay ajustes.
+ */
+export const extraordinaryFeeEditSchema = z.object({
+  id: z.uuid("Elige la cuota extraordinaria."),
+  amount: pesos("la cuota"),
+  note: extraordinaryNoteSchema,
+});
+
+export type ExtraordinaryFeeEditInput = z.infer<typeof extraordinaryFeeEditSchema>;
+
+/** Confirmación: los mismos datos y los lotes que mostró la vista previa. */
+export const extraordinaryFeeEditConfirmSchema = extraordinaryFeeEditSchema.extend({
+  expectedLots: z.coerce.number().int().min(0).max(1_000_000),
+});
+
+export type ExtraordinaryFeeEditConfirmInput = z.infer<typeof extraordinaryFeeEditConfirmSchema>;

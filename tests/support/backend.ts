@@ -33,7 +33,7 @@ type Body = {
   email?: string;
   password?: string;
   cedula?: string;
-  fees?: { period: string; amount: number; kind?: "ordinary" | "extraordinary" | "fine" }[];
+  fees?: { period: string; amount: number; kind?: "ordinary" | "extraordinary" | "fine"; note?: string }[];
   minPartialPayment?: number;
   ibc?: Record<string, string>;
   /** Lotes extra del proyecto, p. ej. vendidos para generar cuotas. */
@@ -76,10 +76,20 @@ async function seedResident(projectId: string, cedula: string, fees: Body["fees"
   const adminId = await seedAdmin();
   for (const fee of fees) {
     const reason = fee.kind === "fine" ? "Multa de prueba" : null;
+    // Cada extraordinaria apunta a su definición, con su nota obligatoria.
+    let definitionId: string | null = null;
+    if (fee.kind === "extraordinary") {
+      definitionId = randomUUID();
+      await sql(
+        `insert into extraordinary_fees (id, project_id, period, amount, note, assembly_reference, created_by)
+         values (?, ?, ?, ?, ?, 'Acta 1', ?)`,
+        [definitionId, projectId, fee.period, fee.amount, fee.note ?? "Reparación de la vía de acceso.", adminId],
+      );
+    }
     await sql(
-      `insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, reason, created_by)
-       values (?, ?, ?, ?, ?, ?, 'Acta 1', ?, ?)`,
-      [randomUUID(), projectId, lotId, fee.period, fee.kind ?? "ordinary", fee.amount, reason, adminId],
+      `insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, reason, extraordinary_fee_id, created_by)
+       values (?, ?, ?, ?, ?, ?, 'Acta 1', ?, ?, ?)`,
+      [randomUUID(), projectId, lotId, fee.period, fee.kind ?? "ordinary", fee.amount, reason, definitionId, adminId],
     );
   }
 }

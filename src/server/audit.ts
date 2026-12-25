@@ -22,6 +22,7 @@ export type AuditEntry = {
     | "fee"
     | "fee_generation"
     | "fee_month"
+    | "extraordinary_fee"
     | "adjustment"
     | "resident_import"
     | "invoice";

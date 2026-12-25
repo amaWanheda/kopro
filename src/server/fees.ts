@@ -8,11 +8,23 @@ import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lte, sql, t
 import type { FeeKind, GeneratedFeeKind } from "@/config/fees";
 import { PAGE_SIZE } from "@/config/lots";
 import { WRITE_ROLES } from "@/config/roles";
-import { adjustments, feeDayCorrections, feeMonths, fees, lotResidents, lots, projects, residents } from "@/db/schema";
+import {
+  adjustments,
+  extraordinaryFees,
+  feeDayCorrections,
+  feeMonths,
+  fees,
+  lotResidents,
+  lots,
+  projects,
+  residents,
+} from "@/db/schema";
 import { periodOf } from "@/lib/current-fee";
 import { formatPeriodDay, toBogotaDay, todayInBogota } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
 import {
+  type ExtraordinaryFeeEditConfirmInput,
+  type ExtraordinaryFeeEditInput,
   type FeeFilters,
   type FeeGenerationConfirmInput,
   type FeeGenerationInput,
@@ -23,7 +35,7 @@ import {
 } from "@/lib/validation/fees";
 
 import { toSafeInteger } from "./db-values";
-import { insertFeesSkippingExistingOrdinary } from "./fee-insert";
+import { insertFeesSkippingExisting } from "./fee-insert";
 import { naturalOrder } from "./lots";
 import { applyManualAdjustment, planFeeAdjustment } from "./adjustments";
 
@@ -44,7 +56,9 @@ import { inTransaction } from "./transaction";
  * - Ordinaria: una sola por proyecto y mes (`fee_months`, único por proyecto y
  *   periodo). Si algún mes elegido ya la tiene, se rechaza todo; se comprueba
  *   dentro de la transacción. Su valor se cambia con `editFeeMonth`.
- * - Extraordinaria: puede haber varias en un periodo; todas se crean.
+ * - Extraordinaria: puede haber varias en un periodo; cada una tiene su
+ *   definición por mes (`extraordinary_fees`) con su nota obligatoria. Su valor
+ *   y su nota se corrigen con `editExtraordinaryFee`.
  *
  * La confirmación lleva el número de cuotas nuevas que mostró la vista previa:
  * si cambió, no se genera nada.
@@ -236,6 +250,22 @@ export async function generateFees(
       throw new UserError("Las cuotas cambiaron desde la vista previa. Revisa la vista previa de nuevo antes de confirmar.");
     }
 
+    // Extraordinaria: una definición por mes elegido, todas con la misma nota.
+    const definitions = new Map<string, string>();
+    if (data.kind === "extraordinary") {
+      for (const period of plan.periods) definitions.set(period, randomUUID());
+      await tx.insert(extraordinaryFees).values(
+        plan.periods.map((period) => ({
+          id: definitions.get(period) ?? "",
+          projectId: session.projectId,
+          period,
+          amount: data.amount,
+          note: data.note ?? "",
+          assemblyReference: data.assemblyReference,
+          createdBy: session.authUserId,
+        })),
+      );
+    }
     if (data.kind === "ordinary") {
       // La definición de cada mes; el índice único (proyecto, mes) respalda la comprobación de arriba.
       try {
@@ -267,11 +297,12 @@ export async function generateFees(
         kind: data.kind,
         amount: data.amount,
         assemblyReference: data.assemblyReference,
+        extraordinaryFeeId: definitions.get(period) ?? null,
         createdBy: session.authUserId,
       }));
       if (data.kind === "ordinary") {
         // Respaldo del índice único: una cuota existente no se toca ni se duplica.
-        created.push(...(await insertFeesSkippingExistingOrdinary(tx, values)));
+        created.push(...(await insertFeesSkippingExisting(tx, values)));
       } else {
         await tx.insert(fees).values(values);
         created.push(...values);
@@ -284,14 +315,29 @@ export async function generateFees(
       kind: data.kind,
       amount: data.amount,
       assemblyReference: data.assemblyReference,
+      ...(data.note === null ? {} : { note: data.note }),
     };
-    const entries: AuditEntry[] = created.map((fee) => ({
+    const entries: AuditEntry[] = [...definitions].map(([period, id]) => ({
       projectId: session.projectId,
-      action: "fee.created",
-      entityType: "fee",
-      entityId: fee.id,
-      after: { ...details, lotId: fee.lotId, period: fee.period },
+      action: "extraordinary_fee.created",
+      entityType: "extraordinary_fee",
+      entityId: id,
+      after: { generationId, period, amount: data.amount, note: data.note, assemblyReference: data.assemblyReference },
     }));
+    entries.push(
+      ...created.map((fee) => ({
+        projectId: session.projectId,
+        action: "fee.created",
+        entityType: "fee" as const,
+        entityId: fee.id,
+        after: {
+          ...details,
+          lotId: fee.lotId,
+          period: fee.period,
+          ...(definitions.has(fee.period) ? { extraordinaryFeeId: definitions.get(fee.period) } : {}),
+        },
+      })),
+    );
     const skipped = data.kind === "ordinary" ? plan.periods.length * plan.lotIds.length - created.length : 0;
     const totalAmount = data.amount * created.length;
     entries.push({
@@ -387,17 +433,21 @@ export async function recordFine(db: Db, session: ProjectSession, input: FineInp
 
 /**
  * Una fila de la tabla. Ordinaria: todas las cuotas del mes, con el valor
- * vigente del mes (`fee_months`). Extraordinaria y multa: las del mes con el
- * mismo tipo y valor.
+ * vigente del mes (`fee_months`). Extraordinaria: las de su definición, con su
+ * valor vigente y su nota. Multa: las del mes con el mismo valor.
  */
 export type FeeGroupRow = {
-  /** `periodo|tipo|valor`: único en la página. */
+  /** `periodo|tipo|valor` o, en la extraordinaria, `periodo|tipo|definición`: único en la página. */
   id: string;
   period: string;
   kind: FeeKind;
-  /** Valor por lote: el vigente del mes (ordinaria) o el generado. */
+  /** Valor por lote: el vigente de la definición (ordinaria y extraordinaria) o el generado (multa). */
   amount: number;
-  /** Ordinaria del mes en curso o futuro: se puede editar su monto. */
+  /** Definición de la extraordinaria; null en las demás. */
+  definitionId: string | null;
+  /** Nota de la extraordinaria (texto plano); null en las demás. */
+  note: string | null;
+  /** Ordinaria o extraordinaria del mes en curso o futuro: se puede corregir. */
   editable: boolean;
   /** Número de lotes (cuotas) del grupo. */
   lots: number;
@@ -414,7 +464,7 @@ export type FeeGroupItem = {
   amount: number;
   /** Valor más sus ajustes manuales. */
   adjustedAmount: number;
-  assemblyReference: string;
+  assemblyReference: string | null;
   /** Motivo (solo multas). */
   reason: string | null;
 };
@@ -445,8 +495,8 @@ export async function listFeePeriods(db: Db, session: ProjectSession): Promise<s
 }
 
 /**
- * Cuotas del proyecto de la sesión agrupadas por mes, tipo y valor, paginadas.
- * Todos los roles del panel las ven.
+ * Cuotas del proyecto de la sesión agrupadas (ordinaria por mes, extraordinaria
+ * por definición, multa por mes y valor), paginadas. Todos los roles del panel las ven.
  */
 export async function listFeeGroups(
   db: Db,
@@ -455,13 +505,14 @@ export async function listFeeGroups(
   today: string = todayInBogota(),
 ): Promise<{ rows: FeeGroupRow[]; total: number; page: number }> {
   const where = whereFees(session.projectId, filters);
-  // La ordinaria se agrupa solo por mes (una por mes); las demás, también por valor.
-  const groupAmount = sql<number>`case when ${fees.kind} = 'ordinary' then 0 else ${fees.amount} end`;
+  // La ordinaria se agrupa solo por mes (una por mes) y la extraordinaria por su definición (su
+  // valor puede variar por lote: proporcional o manual); la multa, también por valor.
+  const groupAmount = sql<number>`case when ${fees.kind} = 'fine' then ${fees.amount} else 0 end`;
   const groups = db
     .select({ period: fees.period })
     .from(fees)
     .where(where)
-    .groupBy(fees.period, fees.kind, groupAmount)
+    .groupBy(fees.period, fees.kind, groupAmount, fees.extraordinaryFeeId)
     .as("groups");
   const [totals] = await db.select({ total: count() }).from(groups);
   const total = totals?.total ?? 0;
@@ -471,25 +522,33 @@ export async function listFeeGroups(
       period: fees.period,
       kind: fees.kind,
       key: groupAmount.mapWith(toSafeInteger),
-      // Ordinaria: el valor vigente del mes (su definición).
+      definitionId: fees.extraordinaryFeeId,
+      // Ordinaria y extraordinaria: el valor vigente de su definición.
       amount: sql<number>`case when ${fees.kind} = 'ordinary' then max(${feeMonths.amount})
+        when ${fees.kind} = 'extraordinary' then max(${extraordinaryFees.amount})
         else max(${fees.amount}) end`.mapWith(toSafeInteger),
+      note: sql<string | null>`max(${extraordinaryFees.note})`,
       lots: count(),
       totalAmount: sql`sum(${adjustedAmount})`.mapWith(toSafeInteger),
     })
     .from(fees)
     .leftJoin(feeMonths, and(eq(feeMonths.projectId, fees.projectId), eq(feeMonths.period, fees.ordinaryPeriod)))
+    .leftJoin(
+      extraordinaryFees,
+      and(eq(extraordinaryFees.projectId, fees.projectId), eq(extraordinaryFees.id, fees.extraordinaryFeeId)),
+    )
     .where(where)
-    .groupBy(fees.period, fees.kind, groupAmount)
-    .orderBy(desc(fees.period), asc(fees.kind), desc(groupAmount))
+    .groupBy(fees.period, fees.kind, groupAmount, fees.extraordinaryFeeId)
+    // Varias extraordinarias del mismo mes: la más reciente primero.
+    .orderBy(desc(fees.period), asc(fees.kind), desc(groupAmount), desc(sql`min(${fees.createdAt})`), asc(fees.extraordinaryFeeId))
     .limit(PAGE_SIZE)
     .offset((page - 1) * PAGE_SIZE);
   const current = periodOf(today);
   return {
     rows: rows.map(({ key, ...r }) => ({
-      id: `${r.period}|${r.kind}|${key}`,
+      id: `${r.period}|${r.kind}|${r.definitionId ?? key}`,
       ...r,
-      editable: r.kind === "ordinary" && r.period >= current,
+      editable: r.kind !== "fine" && r.period >= current,
     })),
     total,
     page,
@@ -499,7 +558,10 @@ export async function listFeeGroups(
 /** Tope de cuotas de un grupo desplegado: más que los lotes de cualquier proyecto. */
 const GROUP_ITEMS_LIMIT = 5_000;
 
-/** Cuotas de un grupo (mes, tipo y valor; la ordinaria, solo mes) del proyecto de la sesión, por manzana y lote. */
+/**
+ * Cuotas de un grupo del proyecto de la sesión (la ordinaria, por mes; la
+ * extraordinaria, por su definición; la multa, por mes y valor), por manzana y lote.
+ */
 export async function listFeeGroupItems(db: Db, session: ProjectSession, group: FeeGroupKey): Promise<FeeGroupItem[]> {
   return db
     .select({
@@ -518,8 +580,12 @@ export async function listFeeGroupItems(db: Db, session: ProjectSession, group: 
         eq(fees.projectId, session.projectId),
         eq(fees.period, group.period),
         eq(fees.kind, group.kind),
-        // Ordinaria: una por mes, aunque algún lote la tenga con otro valor (proporcional o manual).
-        group.kind === "ordinary" ? undefined : eq(fees.amount, group.amount),
+        // Ordinaria y extraordinaria: aunque algún lote la tenga con otro valor (proporcional o manual).
+        group.kind === "ordinary"
+          ? undefined
+          : group.kind === "extraordinary"
+            ? eq(fees.extraordinaryFeeId, group.definitionId ?? "")
+            : eq(fees.amount, group.amount),
       ),
     )
     .orderBy(
@@ -547,63 +613,195 @@ export type FeeMonthEditPreview = {
   credit: number;
 };
 
-type MonthEditItem = { feeId: string; lotId: string; difference: number };
+export type ExtraordinaryFeeEditPreview = Omit<FeeMonthEditPreview, "period"> & {
+  definitionId: string;
+  period: string;
+  previousNote: string;
+  newNote: string;
+};
+
+type ChangeItem = { feeId: string; lotId: string; difference: number };
 
 /**
  * Ajuste de cada lote al pasar el mes de `previous` a `next`: su valor derivado
  * del mes (valor generado + ajustes de cambios anteriores del mes) se escala en
  * la misma proporción, redondeado una sola vez al peso. Una cuota completa recibe
  * la diferencia exacta; una proporcional o manual, la proporcional. Los ajustes
- * manuales a la cuota no se escalan.
+ * manuales a la cuota no se escalan. Igual para una extraordinaria.
  */
 export function monthChangeDifference(derived: number, previous: number, next: number): number {
   const target = new DecimalHalfUp(derived).times(next).dividedBy(previous).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
   return target.toNumber() - derived;
 }
 
-/** Valida el mes y calcula el ajuste de cada lote. En una transacción, bloquea la definición del mes. */
-async function planMonthEdit(db: Db, session: ProjectSession, input: FeeMonthEditInput, today: string, lock: boolean) {
-  if (input.period < periodOf(today)) {
-    throw new UserError(
-      `${formatPeriodDay(input.period)} ya pasó: solo se puede editar el monto del mes en curso y de los futuros.`,
-    );
+/**
+ * Definición cuyo valor se corrige: la ordinaria de un mes (`fee_months`) o una
+ * extraordinaria (`extraordinary_fees`). Las dos siguen las mismas reglas: solo
+ * mes en curso o futuro, las cuotas no se tocan y cada lote recibe un ajuste con
+ * la diferencia, enlazado a la definición que lo originó.
+ */
+type DefinitionRef = { kind: "ordinary"; period: string } | { kind: "extraordinary"; id: string };
+
+type Definition = { id: string; period: string; amount: number; note: string | null };
+
+/** Las cuotas de los lotes que nacieron de la definición, dentro del proyecto. */
+function definitionFeesWhere(projectId: string, ref: DefinitionRef): SQL {
+  const where =
+    ref.kind === "ordinary"
+      ? and(eq(fees.projectId, projectId), eq(fees.kind, "ordinary"), eq(fees.period, ref.period))
+      : and(eq(fees.projectId, projectId), eq(fees.kind, "extraordinary"), eq(fees.extraordinaryFeeId, ref.id));
+  return where ?? sql`false`;
+}
+
+async function loadDefinition(db: Db, projectId: string, ref: DefinitionRef, lock: boolean): Promise<Definition | undefined> {
+  if (ref.kind === "ordinary") {
+    const query = db
+      .select({ id: feeMonths.id, period: feeMonths.period, amount: feeMonths.amount })
+      .from(feeMonths)
+      .where(and(eq(feeMonths.projectId, projectId), eq(feeMonths.period, ref.period)));
+    const [month] = lock ? await query.for("update") : await query;
+    return month ? { ...month, note: null } : undefined;
   }
   const query = db
-    .select({ id: feeMonths.id, amount: feeMonths.amount })
-    .from(feeMonths)
-    .where(and(eq(feeMonths.projectId, session.projectId), eq(feeMonths.period, input.period)));
-  const [month] = lock ? await query.for("update") : await query;
-  if (!month) throw new UserError(`${formatPeriodDay(input.period)} no tiene cuota ordinaria en este proyecto.`);
-  if (month.amount === input.amount) {
-    throw new UserError(`El monto nuevo es igual al actual (${formatCOP(month.amount)}).`, "amount");
-  }
+    .select({
+      id: extraordinaryFees.id,
+      period: extraordinaryFees.period,
+      amount: extraordinaryFees.amount,
+      note: extraordinaryFees.note,
+    })
+    .from(extraordinaryFees)
+    .where(and(eq(extraordinaryFees.projectId, projectId), eq(extraordinaryFees.id, ref.id)));
+  const [definition] = lock ? await query.for("update") : await query;
+  return definition;
+}
 
-  const monthAdjustments = db
+const EXTRAORDINARY_NOT_FOUND = "La cuota extraordinaria no existe en este proyecto.";
+
+function assertCurrentOrFuture(period: string, today: string, ref: DefinitionRef): void {
+  if (period >= periodOf(today)) return;
+  const what = ref.kind === "ordinary" ? "editar el monto" : "corregir la cuota";
+  throw new UserError(`${formatPeriodDay(period)} ya pasó: solo se puede ${what} del mes en curso y de los futuros.`);
+}
+
+/**
+ * Valida la definición (del proyecto, mes en curso o futuro) y calcula el ajuste
+ * de cada lote al pasar a `amount`. En una transacción, bloquea la definición.
+ * Con el mismo valor, las diferencias son 0 (la extraordinaria puede cambiar solo la nota).
+ */
+async function planDefinitionChange(
+  db: Db,
+  session: ProjectSession,
+  ref: DefinitionRef,
+  amount: number,
+  today: string,
+  lock: boolean,
+): Promise<{ definition: Definition; items: ChangeItem[] }> {
+  if (ref.kind === "ordinary") assertCurrentOrFuture(ref.period, today, ref);
+  const definition = await loadDefinition(db, session.projectId, ref, lock);
+  if (!definition) {
+    throw new UserError(
+      ref.kind === "ordinary"
+        ? `${formatPeriodDay(ref.period)} no tiene cuota ordinaria en este proyecto.`
+        : EXTRAORDINARY_NOT_FOUND,
+    );
+  }
+  if (ref.kind === "extraordinary") assertCurrentOrFuture(definition.period, today, ref);
+
+  // Valor derivado de la definición: el generado más los ajustes de sus cambios anteriores.
+  const linked = ref.kind === "ordinary" ? isNotNull(adjustments.feeMonthId) : isNotNull(adjustments.extraordinaryFeeId);
+  const changeAdjustments = db
     .select({ total: sql`coalesce(sum(${adjustments.amount}), 0)` })
     .from(adjustments)
-    .where(
-      and(
-        eq(adjustments.projectId, fees.projectId),
-        eq(adjustments.feeId, fees.id),
-        isNotNull(adjustments.feeMonthId),
-      ),
-    );
+    .where(and(eq(adjustments.projectId, fees.projectId), eq(adjustments.feeId, fees.id), linked));
   const rows = await db
     .select({
       feeId: fees.id,
       lotId: fees.lotId,
-      derived: sql`(${fees.amount} + (${monthAdjustments}))`.mapWith(toSafeInteger),
+      derived: sql`(${fees.amount} + (${changeAdjustments}))`.mapWith(toSafeInteger),
     })
     .from(fees)
-    .where(and(eq(fees.projectId, session.projectId), eq(fees.kind, "ordinary"), eq(fees.period, input.period)))
+    .where(definitionFeesWhere(session.projectId, ref))
     .orderBy(asc(fees.lotId));
-  const items: MonthEditItem[] = rows.map((r) => ({
+  const items = rows.map((r) => ({
     feeId: r.feeId,
     lotId: r.lotId,
-    difference: monthChangeDifference(r.derived, month.amount, input.amount),
+    difference: amount === definition.amount ? 0 : monthChangeDifference(r.derived, definition.amount, amount),
   }));
-  return { month, items };
+  return { definition, items };
 }
+
+/** Lo que dejaría el cambio: cuántos lotes ya pagaron la cuota y el saldo a favor de los ajustes negativos. */
+async function summarizeChange(
+  db: Db,
+  session: ProjectSession,
+  items: readonly ChangeItem[],
+  today: string,
+): Promise<{ paidLots: number | null; credit: number }> {
+  let paidLots: number | null = 0;
+  let credit = 0;
+  for (const item of items) {
+    const plan = await planFeeAdjustment(
+      db,
+      { projectId: session.projectId, lotId: item.lotId },
+      // Con diferencia 0 igual se consulta lo pagado: +1 no deja saldo a favor.
+      { feeId: item.feeId, amount: item.difference === 0 ? 1 : item.difference },
+      today,
+    );
+    if (item.difference !== 0) credit += plan.credit;
+    if (plan.paidCapital === null) paidLots = null;
+    else if (paidLots !== null && plan.capitalBefore > 0 && plan.paidCapital >= plan.capitalBefore) paidLots++;
+  }
+  return { paidLots, credit };
+}
+
+/**
+ * Bloqueos de un cambio de valor, antes de cualquier lectura: el proyecto (a la par
+ * de la generación y de la venta de lotes, que también lo bloquean) y los lotes de
+ * la definición, en orden. En REPEATABLE READ la instantánea se fija en la primera
+ * lectura sin bloqueo, y debe incluir los pagos que terminaron mientras se esperaba
+ * el bloqueo (un pago bloquea el mismo lote).
+ */
+async function lockDefinitionLots(tx: Db, projectId: string, ref: DefinitionRef): Promise<void> {
+  await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).for("update");
+  await tx
+    .select({ id: lots.id })
+    .from(lots)
+    .where(
+      and(
+        eq(lots.projectId, projectId),
+        inArray(lots.id, tx.select({ lotId: fees.lotId }).from(fees).where(definitionFeesWhere(projectId, ref))),
+      ),
+    )
+    .orderBy(asc(lots.id))
+    .for("update");
+}
+
+/** Un ajuste por lote con su diferencia (reglas de `applyManualAdjustment`), enlazado a la definición. */
+async function applyChange(
+  tx: Db,
+  session: ProjectSession,
+  items: readonly ChangeItem[],
+  reason: string,
+  link: { feeMonthId: string } | { extraordinaryFeeId: string },
+  now: Date,
+): Promise<{ adjusted: number; credit: number }> {
+  let adjusted = 0;
+  let credit = 0;
+  for (const item of items) {
+    if (item.difference === 0) continue;
+    const result = await applyManualAdjustment(
+      tx,
+      session,
+      { feeId: item.feeId, lotId: item.lotId, amount: item.difference, reason, ...link },
+      now,
+    );
+    adjusted++;
+    credit += result.credit;
+  }
+  return { adjusted, credit };
+}
+
+const LOTS_CHANGED = "Los lotes de la cuota cambiaron desde la vista previa. Revisa el cambio de nuevo.";
 
 function assertCanEditMonth(session: ProjectSession): void {
   assertRole(session, WRITE_ROLES);
@@ -621,29 +819,18 @@ export async function previewFeeMonthEdit(
 ): Promise<FeeMonthEditPreview> {
   assertCanEditMonth(session);
   const today = toBogotaDay(now);
-  const { month, items } = await planMonthEdit(db, session, input, today, false);
-  let paidLots: number | null = 0;
-  let credit = 0;
-  for (const item of items) {
-    const plan = await planFeeAdjustment(
-      db,
-      { projectId: session.projectId, lotId: item.lotId },
-      // Con diferencia 0 igual se consulta lo pagado: +1 no deja saldo a favor.
-      { feeId: item.feeId, amount: item.difference === 0 ? 1 : item.difference },
-      today,
-    );
-    if (item.difference !== 0) credit += plan.credit;
-    if (plan.paidCapital === null) paidLots = null;
-    else if (paidLots !== null && plan.capitalBefore > 0 && plan.paidCapital >= plan.capitalBefore) paidLots++;
+  const ref = { kind: "ordinary", period: input.period } as const;
+  const { definition, items } = await planDefinitionChange(db, session, ref, input.amount, today, false);
+  if (definition.amount === input.amount) {
+    throw new UserError(`El monto nuevo es igual al actual (${formatCOP(definition.amount)}).`, "amount");
   }
   return {
     period: input.period,
-    previousAmount: month.amount,
+    previousAmount: definition.amount,
     newAmount: input.amount,
     lots: items.length,
-    paidLots,
+    ...(await summarizeChange(db, session, items, today)),
     totalDifference: items.reduce((sum, i) => sum + i.difference, 0),
-    credit,
   };
 }
 
@@ -664,51 +851,20 @@ export async function editFeeMonth(
   assertCanEditMonth(session);
   const today = toBogotaDay(now);
   const { expectedLots, ...data } = input;
+  const ref = { kind: "ordinary", period: data.period } as const;
 
   return inTransaction(db, async (tx) => {
-    // A la par de la generación y de la asignación de lotes (que también bloquean el proyecto).
-    await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, session.projectId)).for("update");
-    // Antes de leer cuotas y pagos, los lotes del mes, en orden: en REPEATABLE READ la
-    // instantánea se fija en la primera lectura sin bloqueo, y debe incluir los pagos que
-    // terminaron mientras se esperaba el bloqueo (un pago bloquea el mismo lote).
-    await tx
-      .select({ id: lots.id })
-      .from(lots)
-      .where(
-        and(
-          eq(lots.projectId, session.projectId),
-          inArray(
-            lots.id,
-            tx
-              .select({ lotId: fees.lotId })
-              .from(fees)
-              .where(
-                and(eq(fees.projectId, session.projectId), eq(fees.kind, "ordinary"), eq(fees.period, data.period)),
-              ),
-          ),
-        ),
-      )
-      .orderBy(asc(lots.id))
-      .for("update");
-    const { month, items } = await planMonthEdit(tx, session, data, today, true);
+    await lockDefinitionLots(tx, session.projectId, ref);
+    const { definition: month, items } = await planDefinitionChange(tx, session, ref, data.amount, today, true);
+    if (month.amount === data.amount) {
+      throw new UserError(`El monto nuevo es igual al actual (${formatCOP(month.amount)}).`, "amount");
+    }
     if (items.length !== expectedLots) {
       throw new UserError("Los lotes del mes cambiaron desde la vista previa. Revisa el cambio de nuevo.");
     }
 
     const reason = `Cambio de cuota de ${formatPeriodDay(data.period).toLowerCase()}`;
-    let adjusted = 0;
-    let credit = 0;
-    for (const item of items) {
-      if (item.difference === 0) continue;
-      const result = await applyManualAdjustment(
-        tx,
-        session,
-        { feeId: item.feeId, lotId: item.lotId, amount: item.difference, reason, feeMonthId: month.id },
-        now,
-      );
-      adjusted++;
-      credit += result.credit;
-    }
+    const { adjusted, credit } = await applyChange(tx, session, items, reason, { feeMonthId: month.id }, now);
 
     await tx
       .update(feeMonths)
@@ -722,6 +878,93 @@ export async function editFeeMonth(
       entityId: month.id,
       before: { period: data.period, amount: month.amount },
       after: { period: data.period, amount: data.amount, lots: items.length, adjustedLots: adjusted, totalDifference, credit },
+    });
+    return { adjusted, totalDifference, credit };
+  });
+}
+
+const NO_CHANGES = "No hay cambios: el valor y la nota son iguales a los actuales.";
+
+/**
+ * Vista previa de la corrección de una extraordinaria: valor y nota anteriores y
+ * nuevos, lotes, cuántos ya pagaron y el saldo a favor que dejaría. No escribe nada.
+ */
+export async function previewExtraordinaryFeeEdit(
+  db: Db,
+  session: ProjectSession,
+  input: ExtraordinaryFeeEditInput,
+  now: Date = new Date(),
+): Promise<ExtraordinaryFeeEditPreview> {
+  assertCanEditMonth(session);
+  const today = toBogotaDay(now);
+  const ref = { kind: "extraordinary", id: input.id } as const;
+  const { definition, items } = await planDefinitionChange(db, session, ref, input.amount, today, false);
+  const previousNote = definition.note ?? "";
+  if (definition.amount === input.amount && previousNote === input.note) throw new UserError(NO_CHANGES);
+  const summary =
+    definition.amount === input.amount ? { paidLots: 0, credit: 0 } : await summarizeChange(db, session, items, today);
+  return {
+    definitionId: definition.id,
+    period: definition.period,
+    previousAmount: definition.amount,
+    newAmount: input.amount,
+    previousNote,
+    newNote: input.note,
+    lots: items.length,
+    ...summary,
+    totalDifference: items.reduce((sum, i) => sum + i.difference, 0),
+  };
+}
+
+/**
+ * Corrige una extraordinaria (mes en curso o futuro) en una sola transacción, con
+ * las mismas reglas que `editFeeMonth`: guarda el valor y la nota nuevos en su
+ * definición (los usan los lotes que se vendan después) y, si el valor cambió,
+ * crea un ajuste por lote con la diferencia, con motivo «Cambio de cuota
+ * extraordinaria de <mes>». Si solo cambia la nota, no hay ajustes. Queda en
+ * `audit_log` con antes y después. `expectedLots`: los que mostró la vista previa.
+ */
+export async function editExtraordinaryFee(
+  db: Db,
+  session: ProjectSession,
+  input: ExtraordinaryFeeEditConfirmInput,
+  now: Date = new Date(),
+): Promise<{ adjusted: number; totalDifference: number; credit: number }> {
+  assertCanEditMonth(session);
+  const today = toBogotaDay(now);
+  const { expectedLots, ...data } = input;
+  const ref = { kind: "extraordinary", id: data.id } as const;
+
+  return inTransaction(db, async (tx) => {
+    await lockDefinitionLots(tx, session.projectId, ref);
+    const { definition, items } = await planDefinitionChange(tx, session, ref, data.amount, today, true);
+    const previousNote = definition.note ?? "";
+    if (definition.amount === data.amount && previousNote === data.note) throw new UserError(NO_CHANGES);
+    if (items.length !== expectedLots) throw new UserError(LOTS_CHANGED);
+
+    const reason = `Cambio de cuota extraordinaria de ${formatPeriodDay(definition.period).toLowerCase()}`;
+    const { adjusted, credit } = await applyChange(tx, session, items, reason, { extraordinaryFeeId: definition.id }, now);
+
+    await tx
+      .update(extraordinaryFees)
+      .set({ amount: data.amount, note: data.note, updatedAt: now })
+      .where(and(eq(extraordinaryFees.projectId, session.projectId), eq(extraordinaryFees.id, definition.id)));
+    const totalDifference = items.reduce((sum, i) => sum + i.difference, 0);
+    await recordAudit(tx, session, {
+      projectId: session.projectId,
+      action: "extraordinary_fee.updated",
+      entityType: "extraordinary_fee",
+      entityId: definition.id,
+      before: { period: definition.period, amount: definition.amount, note: previousNote },
+      after: {
+        period: definition.period,
+        amount: data.amount,
+        note: data.note,
+        lots: items.length,
+        adjustedLots: adjusted,
+        totalDifference,
+        credit,
+      },
     });
     return { adjusted, totalDifference, credit };
   });

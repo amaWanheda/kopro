@@ -92,7 +92,11 @@ function PayButton({ busy, onClick, error }: { busy: boolean; onClick: () => voi
  * cuotas visibles pendientes). El servidor comprueba que sea la siguiente en
  * orden y cobra su valor, sin mora.
  */
-export function AdvancePayForm({ fee }: { fee: { feeId: string; period: string; kind: FeeKind; amount: number } }) {
+export function AdvancePayForm({
+  fee,
+}: {
+  fee: { feeId: string; period: string; kind: FeeKind; amount: number; note?: string };
+}) {
   const { start, error, busy, redirect } = useWompiCheckout();
   return (
     <>
@@ -102,7 +106,14 @@ export function AdvancePayForm({ fee }: { fee: { feeId: string; period: string; 
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           <div className="flex items-start justify-between gap-4 rounded-xl border p-4">
-            <p className="font-medium">{feeLabel(fee)}</p>
+            <div className="min-w-0">
+              <p className="font-medium">{feeLabel(fee)}</p>
+              {fee.note ? (
+                <p className="mt-1 text-sm break-words whitespace-pre-line text-muted-foreground" data-testid="advance-note">
+                  Nota: {fee.note}
+                </p>
+              ) : null}
+            </div>
             <p className="shrink-0 text-lg font-semibold" data-testid="advance-amount">
               {formatCOP(fee.amount)}
             </p>

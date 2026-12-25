@@ -15,7 +15,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
+import { Textarea } from "@/components/ui/textarea";
 import {
+  EXTRAORDINARY_NOTE_HINT,
+  EXTRAORDINARY_NOTE_MAX,
   FEE_KIND_LABELS,
   GENERATED_FEE_KINDS,
   GENERATION_HORIZON_MONTHS,
@@ -29,8 +32,8 @@ import type { FeeGenerationOptions, FeeGenerationPreview, FeeGenerationResult } 
 import { generateFeesAction, previewFeeGenerationAction } from "./actions";
 
 /** `periods`: meses elegidos como `YYYY-MM`. */
-type Values = { periods: string[]; kind: string; amount: string; assemblyReference: string };
-const EMPTY: Values = { periods: [], kind: "", amount: "", assemblyReference: "" };
+type Values = { periods: string[]; kind: string; amount: string; assemblyReference: string; note: string };
+const EMPTY: Values = { periods: [], kind: "", amount: "", assemblyReference: "", note: "" };
 
 type Step =
   | { name: "form" }
@@ -139,6 +142,7 @@ export function GenerateFees({
       kind,
       amount: String(form.get("amount") ?? ""),
       assemblyReference: String(form.get("assemblyReference") ?? ""),
+      note: kind === "extraordinary" ? String(form.get("note") ?? "") : "",
     };
     setValues(data);
     setError(null);
@@ -210,15 +214,25 @@ export function GenerateFees({
               label="Valor por lote y mes (pesos)"
               name="amount"
               error={error?.fields.amount}
-              hint="El aprobado por la asamblea, sin decimales (p. ej. 348.000)."
+              hint="El mismo para todos los lotes, sin decimales (p. ej. 348.000)."
             >
               {(control) => <Input {...control} inputMode="numeric" defaultValue={values.amount} />}
             </Field>
+            {kind === "extraordinary" ? (
+              <Field
+                label="Nota"
+                name="note"
+                error={error?.fields.note}
+                hint={`${EXTRAORDINARY_NOTE_HINT} Entre 10 y ${EXTRAORDINARY_NOTE_MAX} caracteres; si eliges varios meses, todos llevan la misma.`}
+              >
+                {(control) => <Textarea {...control} defaultValue={values.note} maxLength={EXTRAORDINARY_NOTE_MAX} rows={3} />}
+              </Field>
+            ) : null}
             <Field
-              label="Acta de asamblea"
+              label="Acta de asamblea (opcional)"
               name="assemblyReference"
               error={error?.fields.assemblyReference}
-              hint="La que aprobó el valor, p. ej. Acta 12 de 2026."
+              hint="Si la hay, p. ej. Acta 12 de 2026."
             >
               {(control) => <Input {...control} defaultValue={values.assemblyReference} maxLength={120} />}
             </Field>
@@ -238,7 +252,7 @@ export function GenerateFees({
 
         {step.name === "preview" ? (
           <div className="mt-5 flex flex-col gap-4">
-            <Summary preview={step.preview} />
+            <Summary preview={step.preview} note={values.note} />
             {step.preview.overdueMonths > 0 && step.preview.newFees > 0 ? (
               <p className="flex gap-2 rounded-xl bg-butter p-3 text-sm text-butter-ink">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -300,10 +314,11 @@ export function GenerateFees({
   );
 }
 
-function Summary({ preview }: { preview: FeeGenerationPreview }) {
+function Summary({ preview, note }: { preview: FeeGenerationPreview; note: string }) {
   const rows: [string, string][] = [
     ["Meses", `${monthsText(preview.months)}: ${periodsText(preview.periods)}`],
     ["Tipo", FEE_KIND_LABELS[preview.kind]],
+    ...(preview.kind === "extraordinary" ? ([["Nota", note.trim()]] as [string, string][]) : []),
     ["Valor por lote y mes", formatCOP(preview.amount)],
     ["Lotes con residente", lotsText(preview.lots)],
     ["Cuotas nuevas", feesText(preview.newFees)],
@@ -315,7 +330,7 @@ function Summary({ preview }: { preview: FeeGenerationPreview }) {
       {rows.map(([label, value]) => (
         <div key={label} className="flex items-center justify-between gap-3 px-4 py-2.5">
           <dt className="text-muted-foreground">{label}</dt>
-          <dd className="text-right font-semibold">{value}</dd>
+          <dd className="text-right font-semibold break-words whitespace-pre-line">{value}</dd>
         </div>
       ))}
     </dl>

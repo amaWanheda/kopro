@@ -102,8 +102,10 @@ describe("getResidentBalance", () => {
     await sql.exec(`
       insert into adjustments (id, project_id, lot_id, amount, reason, fee_id, created_by)
         values (uuid(), '${P1}', '${L1}', -48000, 'Valor anterior', '${DIC}', '${ADMIN}');
-      insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by)
-        values (uuid(), '${P1}', '${L1}', '2026-11-01', 'extraordinary', 120000, 'Acta 13', '${ADMIN}');
+      insert into extraordinary_fees (id, project_id, period, amount, note, created_by)
+        values ('70000000-0000-4000-8000-000000000001', '${P1}', '2026-11-01', 120000, 'Arreglo de la vía de acceso.', '${ADMIN}');
+      insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, extraordinary_fee_id, created_by)
+        values (uuid(), '${P1}', '${L1}', '2026-11-01', 'extraordinary', 120000, 'Acta 13', '70000000-0000-4000-8000-000000000001', '${ADMIN}');
     `);
     const balance = await getResidentBalance(db, session(), TODAY);
     expect(balance.fees.map((f) => [f.period, f.kind, f.capital, f.interest > 0])).toEqual([

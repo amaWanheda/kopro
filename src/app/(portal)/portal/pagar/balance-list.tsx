@@ -37,6 +37,11 @@ export function BalanceList({ balance }: { balance: ResidentBalance }) {
                     Motivo: {fee.reason}
                   </p>
                 ) : null}
+                {fee.note ? (
+                  <p className="text-sm break-words whitespace-pre-line text-muted-foreground" data-testid="fee-note">
+                    Nota: {fee.note}
+                  </p>
+                ) : null}
                 <p className="text-xs text-muted-foreground">
                   Vence el {formatDay(fee.dueDate)}
                   {fee.kind === "ordinary" ? ` · sin intereses hasta el ${formatDay(fee.graceUntil)}` : " · no genera intereses"}

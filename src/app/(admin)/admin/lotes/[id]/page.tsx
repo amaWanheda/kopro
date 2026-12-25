@@ -255,6 +255,11 @@ function FeeTable({ label, fees, testId }: { label: string; fees: readonly FeeBa
                 {feeLabel(fee)}
               </Link>
               {fee.reason ? <p className="text-xs text-muted-foreground">Motivo: {fee.reason}</p> : null}
+              {fee.note ? (
+                <p className="max-w-sm text-xs break-words whitespace-pre-line text-muted-foreground" data-testid="lot-fee-note">
+                  Nota: {fee.note}
+                </p>
+              ) : null}
               {fee.creditApplied > 0 ? (
                 <p className="text-xs text-mint-ink">Saldo a favor aplicado: {formatCOP(fee.creditApplied)}</p>
               ) : null}

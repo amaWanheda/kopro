@@ -5,10 +5,11 @@ import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { hasRole, WRITE_ROLES } from "@/config/roles";
 import { getDb } from "@/db/client";
+import { currentMonthFeeInfo } from "@/lib/current-fee";
 import { todayInBogota } from "@/lib/dates";
 import { residentFiltersSchema } from "@/lib/validation/resident";
 import { requireProjectSession } from "@/server/auth/staff-session";
-import { currentMonthFee } from "@/server/assignment-fees";
+import { currentMonthFees } from "@/server/assignment-fees";
 import { listDeactivatedResidents, listResidents } from "@/server/residents";
 
 import { CurrentFeeProvider } from "./current-fee-choice";
@@ -31,8 +32,8 @@ export default async function ResidentsPage({ searchParams }: PageProps<"/admin/
   const canEdit = hasRole(session.role, WRITE_ROLES);
   const today = todayInBogota();
   // Si el mes en curso ya tiene cuota generada, el formulario pide qué hacer con la de los lotes nuevos.
-  const reference = canEdit ? await currentMonthFee(getDb(), session.projectId, today) : null;
-  const currentFee = reference ? { period: reference.period, amount: reference.amount, today } : null;
+  const current = canEdit ? await currentMonthFees(getDb(), session.projectId, today) : null;
+  const currentFee = current ? currentMonthFeeInfo(current, today) : null;
 
   return (
     <CurrentFeeProvider value={currentFee}>

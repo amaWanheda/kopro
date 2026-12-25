@@ -12,7 +12,7 @@ import {
 } from "drizzle-orm/mysql-core";
 
 import { id, utcDatetime, utcNow, uuid } from "./columns";
-import { feeMonths, fees } from "./fees";
+import { extraordinaryFees, feeMonths, fees } from "./fees";
 import { lots } from "./lots";
 import { payments } from "./payments";
 import { users } from "./users";
@@ -49,6 +49,11 @@ export const adjustments = mysqlTable(
      * cuota del lote. Null en los demás ajustes.
      */
     feeMonthId: uuid("fee_month_id"),
+    /**
+     * Corrección del valor de una extraordinaria (`extraordinary_fees`) que lo
+     * originó: la diferencia de la cuota del lote. Null en los demás ajustes.
+     */
+    extraordinaryFeeId: uuid("extraordinary_fee_id"),
     /** Mora, capital y saldo a favor que revierte (solo en `payment_reversal`). */
     reversedInterest: bigint("reversed_interest", { mode: "number" }),
     reversedCapital: bigint("reversed_capital", { mode: "number" }),
@@ -86,6 +91,16 @@ export const adjustments = mysqlTable(
       columns: [t.projectId, t.feeMonthId],
       foreignColumns: [feeMonths.projectId, feeMonths.id],
     }),
+    foreignKey({
+      name: "adjustments_extraordinary_fee_fk",
+      columns: [t.projectId, t.extraordinaryFeeId],
+      foreignColumns: [extraordinaryFees.projectId, extraordinaryFees.id],
+    }),
+    // Una corrección de una extraordinaria es un ajuste manual a una cuota, y no a la vez de un mes.
+    check(
+      "adjustments_extraordinary_fee_manual",
+      sql`${t.extraordinaryFeeId} is null or (${t.kind} = 'manual' and ${t.feeId} is not null and ${t.feeMonthId} is null)`,
+    ),
     // Un cambio de valor del mes es un ajuste manual a una cuota.
     check(
       "adjustments_fee_month_manual",

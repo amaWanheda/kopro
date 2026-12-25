@@ -30,6 +30,8 @@ export type FeeLedger = {
   payments: readonly FeePayment[];
   /** Motivo de la multa, para mostrarlo al residente. */
   reason?: string | null;
+  /** Nota de la extraordinaria, para mostrarla al residente y a la administración. */
+  note?: string | null;
   /** Día de la asignación del lote, si la cuota se creó al asignarlo (ver `lateInterest`). */
   assignedOn?: string | null;
 };
@@ -74,6 +76,8 @@ export type FeeBalance = AllocationItem & {
   creditApplied: number;
   /** Motivo, solo en las multas. */
   reason?: string;
+  /** Nota, solo en las extraordinarias (texto plano). */
+  note?: string;
 };
 
 export type LotStatement = {
@@ -218,6 +222,7 @@ export function lotStatement(
       creditApplied: sum(fromCredit, "interest") + sum(fromCredit, "capital"),
       ...feeDates(fee.period, terms),
       ...(fee.reason ? { reason: fee.reason } : {}),
+      ...(fee.note ? { note: fee.note } : {}),
     };
   });
 

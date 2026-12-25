@@ -81,7 +81,16 @@ export default async function FeeDetailPage({ params }: PageProps<"/admin/cuotas
                 </Row>
               )}
               {fee.reason ? <Row label="Motivo">{fee.reason}</Row> : null}
-              <Row label={fee.kind === "fine" ? "Acta o decisión" : "Acta"}>{fee.assemblyReference}</Row>
+              {fee.note ? (
+                <Row label="Nota">
+                  <span className="block break-words whitespace-pre-line" data-testid="fee-note">
+                    {fee.note}
+                  </span>
+                </Row>
+              ) : null}
+              <Row label={fee.kind === "fine" ? "Acta o decisión" : "Acta"}>
+                {fee.assemblyReference ?? <span className="font-normal text-muted-foreground">Sin acta</span>}
+              </Row>
               <Row label="Generada">{formatDateTime(fee.createdAt)}</Row>
             </dl>
           </CardContent>

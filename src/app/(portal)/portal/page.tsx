@@ -67,6 +67,11 @@ export default async function PortalHomePage() {
                   {balance.fees.map((fee) => (
                     <li key={fee.feeId} className="rounded-2xl bg-white/60 p-4" data-testid="home-fee">
                       <p className="text-sm font-semibold">{feeLabel(fee)}</p>
+                      {fee.note ? (
+                        <p className="mt-1 text-sm break-words whitespace-pre-line text-foreground/70" data-testid="home-fee-note">
+                          Nota: {fee.note}
+                        </p>
+                      ) : null}
                       <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 text-sm [&_dd]:whitespace-nowrap [&_dd]:tabular-nums">
                         <dt className="text-foreground/70">Capital</dt>
                         <dd className="text-right">{formatCOP(fee.capital)}</dd>

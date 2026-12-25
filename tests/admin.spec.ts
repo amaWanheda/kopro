@@ -230,7 +230,7 @@ test("el admin importa residentes: ve los errores, descarga la plantilla e impor
   await expect(page).toHaveURL(/\/admin\/residentes\/importar$/);
   const template = await page.request.get("/admin/residentes/plantilla");
   expect(await readSheet(await template.body())).toEqual([
-    ["Nombre", "Cédula", "Teléfono", "Correo", "Manzana", "Lote", "cuota_mes_actual"],
+    ["Nombre", "Cédula", "Teléfono", "Correo", "Manzana", "Lote", "cuota_mes_actual", "cuota_extraordinaria_mes_actual"],
   ]);
 
   const file = page.getByLabel("Archivo de Excel (.xlsx) o CSV");
@@ -262,6 +262,88 @@ test("el admin importa residentes: ve los errores, descarga la plantilla e impor
   // Pasan a vendido al importar su residente.
   await page.goto("/admin/lotes?status=sold");
   await expect(page.getByText("2 resultados")).toBeVisible();
+});
+
+test("importar residentes con cuotas del mes en curso: el botón espera hasta elegir qué aplicar", async ({ page }) => {
+  await signIn(page, "admin", `Proyecto ${randomUUID().slice(0, 8)}`, {
+    lots: [
+      { block: "1", lot: "1", status: "sold", resident: true },
+      { block: "1", lot: "2", status: "available" },
+      { block: "1", lot: "3", status: "available" },
+    ],
+  });
+  await expect(page).toHaveURL(/\/admin$/);
+  const month = todayInBogota().slice(0, 7);
+
+  // El mes en curso ya tiene la ordinaria y una extraordinaria para el lote vendido.
+  await page.goto("/admin/cuotas");
+  const generate = async (kind: "ordinary" | "extraordinary", amount: string) => {
+    await page.getByRole("button", { name: "Generar cuotas" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Tipo").selectOption(kind);
+    await dialog.getByLabel("Desde", { exact: true }).selectOption(month);
+    await dialog.getByLabel("Hasta", { exact: true }).selectOption(month);
+    await dialog.getByLabel("Valor por lote y mes (pesos)").fill(amount);
+    if (kind === "extraordinary") await dialog.getByLabel("Nota").fill("Reparación de la bomba de agua.");
+    await dialog.getByRole("button", { name: "Ver vista previa" }).click();
+    await dialog.getByRole("button", { name: "Generar 1 cuota" }).click();
+    await dialog.getByRole("button", { name: "Listo" }).click();
+  };
+  await generate("ordinary", "348.000");
+  await generate("extraordinary", "90.000");
+
+  // La 1-2 decide la ordinaria en el Excel; las demás celdas van vacías: sin decidir.
+  await page.goto("/admin/residentes/importar");
+  await expect(page.getByText("Si dejas la celda vacía, elegirás qué aplicar antes de importar.")).toBeVisible();
+  const review = page.getByRole("button", { name: "Revisar archivo" });
+  await expect(async () => {
+    await page.getByLabel("Archivo de Excel (.xlsx) o CSV").setInputFiles({
+      name: "residentes.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        "nombre;cédula;manzana;lote;cuota_mes_actual;cuota_extraordinaria_mes_actual\n" +
+          "María Gómez;1020304050;1;2;completa;\n" +
+          "Pedro Ruiz;79000111;1;3;;\n",
+      ),
+    });
+    await expect(review).toBeEnabled({ timeout: 1000 });
+  }).toPass();
+  await review.click();
+
+  const importButton = page.getByRole("button", { name: "Importar 2 residentes" });
+  const choices = page.getByRole("region", { name: "Cuotas del mes en curso" });
+  const missing = page.getByTestId("fee-choices-missing");
+  await expect(importButton).toBeDisabled();
+  await expect(missing).toHaveText("Para importar, elige qué hacer con la cuota ordinaria de $348.000 y la extraordinaria de $90.000.");
+  await expect(page.getByTestId("extra-fee-defaulted")).toHaveCount(0);
+
+  const ordinary = choices.getByTestId("import-current-fee-choice");
+  await expect(ordinary).toContainText("Se aplica a 1 lote con la celda vacía en el archivo.");
+  const extra = choices.getByTestId("import-extra-fee-choice");
+  await expect(extra).toContainText("Se aplica a 2 lotes con la celda vacía en el archivo.");
+  await expect(choices.getByTestId("import-extra-fee-note")).toHaveText("Nota: Reparación de la bomba de agua.");
+  // Ninguna opción viene marcada.
+  await expect(choices.getByRole("radio", { checked: true })).toHaveCount(0);
+
+  await ordinary.getByLabel(/Proporcional/).check();
+  await expect(missing).toHaveText("Para importar, elige qué hacer con la extraordinaria de $90.000.");
+  await expect(importButton).toBeDisabled();
+  // El valor específico se valida contra esa cuota.
+  await extra.getByLabel(/Otro monto/).check();
+  await extra.getByLabel("Monto de este mes (pesos)").fill("95.000");
+  await expect(missing).toContainText("el monto no puede superar $90.000");
+  await expect(importButton).toBeDisabled();
+  await extra.getByLabel("Monto de este mes (pesos)").fill("40.000");
+  await expect(missing).toHaveCount(0);
+  await expect(importButton).toBeEnabled();
+
+  await importButton.click();
+  await expect(page.getByText("2 residentes importados con 2 lotes")).toBeVisible();
+  await page.goto("/admin/cuotas?kind=extraordinary");
+  await page.getByRole("button", { name: /^Ver los lotes de / }).filter({ visible: true }).first().click();
+  const lots = page.getByTestId("fee-group-lots").filter({ visible: true });
+  await expect(lots.getByRole("link")).toHaveCount(3);
+  await expect(lots.getByRole("link", { name: /Manzana 1 · Lote 3/ })).toContainText("$40.000");
 });
 
 test("el admin pasa un lote a vendido agregando su residente", async ({ page }) => {

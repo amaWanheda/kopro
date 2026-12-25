@@ -110,10 +110,54 @@ export const currentFeeChoiceSchema = z
   });
 
 /**
- * Celda «cuota_mes_actual» de la importación: `completa`, `proporcional`,
- * `ninguna` o un monto. Vacía → `undefined` (se usa «ninguna» y se avisa).
+ * Elección de cada cuota extraordinaria del mes en curso, por el id de su
+ * definición. La misma regla que la ordinaria: completa, proporcional, ninguna
+ * o un monto manual (≤ la cuota, lo comprueba el servidor).
  */
-export function parseCurrentFeeCell(value: string): CurrentFeeChoice | undefined | { error: string } {
+export type ExtraFeeChoices = Readonly<Record<string, CurrentFeeChoice>>;
+
+/** Campos del formulario: `extraFeeOption.<id>` y `extraFeeAmount.<id>`, uno por extraordinaria. */
+export const EXTRA_FEE_OPTION_FIELD = "extraFeeOption.";
+export const EXTRA_FEE_AMOUNT_FIELD = "extraFeeAmount.";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Lee del formulario la elección de cada extraordinaria del mes. Los campos de
+ * otros nombres se ignoran; sin elección para una, no aparece (el servidor la
+ * exige si hace falta).
+ */
+export const extraFeeChoicesSchema = z.record(z.string(), z.unknown()).transform((form, ctx): ExtraFeeChoices => {
+  const choices: Record<string, CurrentFeeChoice> = {};
+  for (const [key, value] of Object.entries(form)) {
+    if (!key.startsWith(EXTRA_FEE_OPTION_FIELD)) continue;
+    const id = key.slice(EXTRA_FEE_OPTION_FIELD.length);
+    if (!UUID.test(id)) continue;
+    const parsed = currentFeeChoiceSchema.safeParse({
+      currentFeeOption: value,
+      currentFeeAmount: form[`${EXTRA_FEE_AMOUNT_FIELD}${id}`],
+    });
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        const field = issue.path[0] === "currentFeeAmount" ? EXTRA_FEE_AMOUNT_FIELD : EXTRA_FEE_OPTION_FIELD;
+        ctx.addIssue({ code: "custom", path: [`${field}${id}`], message: issue.message });
+      }
+      continue;
+    }
+    if (parsed.data) choices[id.toLowerCase()] = parsed.data;
+  }
+  return choices;
+});
+
+/**
+ * Celda de la importación («cuota_mes_actual» o «cuota_extraordinaria_mes_actual»):
+ * `completa`, `proporcional`, `ninguna` o un monto. Vacía → `undefined`: sin
+ * decidir (la administración elige en la pantalla antes de importar).
+ */
+export function parseCurrentFeeCell(
+  value: string,
+  column = "cuota_mes_actual",
+): CurrentFeeChoice | undefined | { error: string } {
   const text = value
     .trim()
     .toLowerCase()
@@ -125,5 +169,35 @@ export function parseCurrentFeeCell(value: string): CurrentFeeChoice | undefined
   if (text === "ninguna") return { option: "none" };
   const amount = manualAmountSchema.safeParse(text.replace(/^\$\s*/, ""));
   if (amount.success) return { option: "manual", amount: amount.data };
-  return { error: "En «cuota_mes_actual» escribe completa, proporcional, ninguna o un monto en pesos." };
+  return { error: `En «${column}» escribe completa, proporcional, ninguna o un monto en pesos.` };
+}
+
+/**
+ * Cuotas del mes en curso ya creadas para los demás lotes, y el día de hoy en
+ * Colombia, para el formulario que vende un lote: la ordinaria (`ordinary`, su
+ * valor, o null) y cada extraordinaria, con su valor y su nota.
+ */
+export type CurrentMonthFeeInfo = {
+  period: string;
+  today: string;
+  ordinary: number | null;
+  extraordinary: { id: string; amount: number; note: string }[];
+};
+
+/** Lo que el servidor sabe del mes en curso → lo que necesita el formulario (null si no hay nada que elegir). */
+export function currentMonthFeeInfo(
+  current: {
+    period: string;
+    ordinary: { amount: number } | null;
+    extraordinary: readonly { id: string; amount: number; note: string }[];
+  },
+  today: string,
+): CurrentMonthFeeInfo | null {
+  if (!current.ordinary && current.extraordinary.length === 0) return null;
+  return {
+    period: current.period,
+    today,
+    ordinary: current.ordinary?.amount ?? null,
+    extraordinary: current.extraordinary.map(({ id, amount, note }) => ({ id, amount, note })),
+  };
 }

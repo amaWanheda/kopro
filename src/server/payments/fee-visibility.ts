@@ -29,7 +29,7 @@ export function isFeeVisible(dueDate: string, today: string, windowDays: number)
 }
 
 /** La siguiente cuota que se puede pagar por adelantado: su capital pendiente, sin mora. */
-export type AdvanceFee = Pick<FeeBalance, "feeId" | "period" | "kind" | "dueDate"> & { amount: number };
+export type AdvanceFee = Pick<FeeBalance, "feeId" | "period" | "kind" | "dueDate" | "note"> & { amount: number };
 
 export type ResidentView = {
   /** Cuotas visibles con saldo, en el orden de imputación. */
@@ -53,7 +53,14 @@ export function residentView(fees: readonly FeeBalance[], today: string, windowD
     fees: visible,
     ...balanceTotal(visible),
     advance: next
-      ? { feeId: next.feeId, period: next.period, kind: next.kind, dueDate: next.dueDate, amount: next.capital }
+      ? {
+          feeId: next.feeId,
+          period: next.period,
+          kind: next.kind,
+          dueDate: next.dueDate,
+          amount: next.capital,
+          ...(next.note ? { note: next.note } : {}),
+        }
       : null,
   };
 }

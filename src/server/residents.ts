@@ -10,7 +10,7 @@ import type { DataConsentChannel } from "@/config/consent";
 import { PAGE_SIZE, type ResidentRelation } from "@/config/lots";
 import { WRITE_ROLES } from "@/config/roles";
 import { lotResidents, lots, residents } from "@/db/schema";
-import type { CurrentFeeChoice } from "@/lib/current-fee";
+import type { CurrentFeeChoice, ExtraFeeChoices } from "@/lib/current-fee";
 import { toBogotaDay } from "@/lib/dates";
 import {
   residentSearchTerm,
@@ -444,6 +444,16 @@ export async function rejectDuplicate<T>(work: () => Promise<T>): Promise<T> {
 
 type Deps = { db: Db; session: ProjectSession; secret: string; now: Date };
 
+/**
+ * Elecciones del formulario para las cuotas del mes en curso de los lotes nuevos:
+ * la misma para todos los lotes, la ordinaria y la de cada extraordinaria.
+ */
+export const feeChoices = (now: Date, currentFee?: CurrentFeeChoice, extraFees?: ExtraFeeChoices): AssignmentFeeOptions => ({
+  today: toBogotaDay(now),
+  currentFee: () => currentFee,
+  extraordinaryFee: (_lotId, definitionId) => extraFees?.[definitionId],
+});
+
 const PORTAL_ONLY = "El medio “Portal del residente” solo lo registra el propio residente al ingresar.";
 
 /**
@@ -455,6 +465,7 @@ export async function createResidentInTx(
   { session, secret, now }: Omit<Deps, "db">,
   input: CreateResidentInput,
   currentFee?: CurrentFeeChoice,
+  extraFees?: ExtraFeeChoices,
 ): Promise<string> {
   assertRole(session, WRITE_ROLES);
   if (input.consentChannel === "portal") throw new UserError(PORTAL_ONLY, "consentChannel");
@@ -475,10 +486,7 @@ export async function createResidentInTx(
     dataConsentVersion: ADMIN_CONSENT_VERSION,
     dataConsentChannel: input.consentChannel,
   });
-  const assigned = await syncResidentLots(tx, session, created.id, input.lots, [], {
-    today: toBogotaDay(now),
-    currentFee: () => currentFee,
-  });
+  const assigned = await syncResidentLots(tx, session, created.id, input.lots, [], feeChoices(now, currentFee, extraFees));
   await recordAudit(tx, session, {
     projectId,
     action: "resident.created",
@@ -501,11 +509,12 @@ export async function createResident(
   { db, session, secret, now }: Deps,
   input: CreateResidentInput,
   currentFee?: CurrentFeeChoice,
+  extraFees?: ExtraFeeChoices,
 ): Promise<string> {
   assertRole(session, WRITE_ROLES);
   if (input.consentChannel === "portal") throw new UserError(PORTAL_ONLY, "consentChannel");
   return rejectDuplicate(() =>
-    inTransaction(db, (tx) => createResidentInTx(tx, { session, secret, now }, input, currentFee)),
+    inTransaction(db, (tx) => createResidentInTx(tx, { session, secret, now }, input, currentFee, extraFees)),
   );
 }
 
@@ -589,6 +598,7 @@ export async function updateResident(
   currentFee?: CurrentFeeChoice,
   /** Avisos confirmados: dejar un lote (pasa a disponible) exige `release`. */
   accepted: readonly string[] = [],
+  extraFees?: ExtraFeeChoices,
 ): Promise<void> {
   assertRole(session, WRITE_ROLES);
   const { projectId } = session;
@@ -641,10 +651,14 @@ export async function updateResident(
             : current.documentEncrypted,
         })
         .where(where);
-      const assigned = await syncResidentLots(tx, session, residentId, input.lots, currentLots, {
-        today: toBogotaDay(now),
-        currentFee: () => currentFee,
-      });
+      const assigned = await syncResidentLots(
+        tx,
+        session,
+        residentId,
+        input.lots,
+        currentLots,
+        feeChoices(now, currentFee, extraFees),
+      );
 
       const snapshot = (
         fullName: string,
@@ -845,6 +859,7 @@ export async function reactivateResident(
   residentId: string,
   wanted: WantedLot[],
   currentFee?: CurrentFeeChoice,
+  extraFees?: ExtraFeeChoices,
 ): Promise<void> {
   assertRole(session, WRITE_ROLES);
   if (wanted.length === 0) throw new UserError("Asigna al menos un lote.", "lots");
@@ -865,10 +880,7 @@ export async function reactivateResident(
       if (!current?.deletedAt) throw new UserError("El residente no está desactivado en este proyecto.");
 
       await tx.update(residents).set({ deletedAt: null, deletedBy: null }).where(where);
-      const assigned = await syncResidentLots(tx, session, residentId, wanted, [], {
-        today: toBogotaDay(now),
-        currentFee: () => currentFee,
-      });
+      const assigned = await syncResidentLots(tx, session, residentId, wanted, [], feeChoices(now, currentFee, extraFees));
       await recordAudit(tx, session, {
         projectId,
         action: "resident.reactivated",

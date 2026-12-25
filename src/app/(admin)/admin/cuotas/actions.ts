@@ -3,6 +3,8 @@
 import { STAFF_ROLES, WRITE_ROLES } from "@/config/roles";
 import type { ActionResult } from "@/lib/action-result";
 import {
+  extraordinaryFeeEditConfirmSchema,
+  extraordinaryFeeEditSchema,
   feeGenerationConfirmSchema,
   feeGenerationSchema,
   feeGroupSchema,
@@ -12,12 +14,15 @@ import {
 } from "@/lib/validation/fees";
 import { runProjectAction, runProjectQuery } from "@/server/admin-action";
 import {
+  editExtraordinaryFee,
   editFeeMonth,
   generateFees,
   listFeeGroupItems,
   previewFeeGeneration,
+  previewExtraordinaryFeeEdit,
   previewFeeMonthEdit,
   recordFine,
+  type ExtraordinaryFeeEditPreview,
   type FeeGenerationPreview,
   type FeeGenerationResult,
   type FeeGroupItem,
@@ -41,6 +46,26 @@ export async function editFeeMonthAction(
 ): Promise<ActionResult<{ adjusted: number; totalDifference: number; credit: number }>> {
   return runProjectAction("editFeeMonth", WRITE_ROLES, renderedProjectId, async ({ db, session }) =>
     editFeeMonth(db, session, feeMonthEditConfirmSchema.parse(input)),
+  );
+}
+
+/** Vista previa de la corrección de una extraordinaria: valor y nota anteriores y nuevos, lotes y cuántos ya pagaron. */
+export async function previewExtraordinaryFeeEditAction(
+  renderedProjectId: unknown,
+  input: unknown,
+): Promise<ActionResult<ExtraordinaryFeeEditPreview>> {
+  return runProjectQuery("previewExtraordinaryFeeEdit", WRITE_ROLES, renderedProjectId, async ({ db, session }) =>
+    previewExtraordinaryFeeEdit(db, session, extraordinaryFeeEditSchema.parse(input)),
+  );
+}
+
+/** Corrige el valor o la nota de una extraordinaria del mes en curso o futura: un ajuste por lote si cambia el valor. */
+export async function editExtraordinaryFeeAction(
+  renderedProjectId: unknown,
+  input: unknown,
+): Promise<ActionResult<{ adjusted: number; totalDifference: number; credit: number }>> {
+  return runProjectAction("editExtraordinaryFee", WRITE_ROLES, renderedProjectId, async ({ db, session }) =>
+    editExtraordinaryFee(db, session, extraordinaryFeeEditConfirmSchema.parse(input)),
   );
 }
 
@@ -71,7 +96,7 @@ export async function recordFineAction(renderedProjectId: unknown, input: unknow
   );
 }
 
-/** Cuotas de un grupo de la tabla (mes, tipo y valor), al desplegarlo. Todos los roles del panel. */
+/** Cuotas de un grupo de la tabla (ordinaria por mes, extraordinaria por definición, multa por mes y valor). Todos los roles del panel. */
 export async function listFeeGroupItemsAction(
   renderedProjectId: unknown,
   input: unknown,

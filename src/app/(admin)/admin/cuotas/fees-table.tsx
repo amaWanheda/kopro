@@ -16,7 +16,7 @@ import { formatCOP } from "@/lib/money";
 import type { FeeGroupItem, FeeGroupRow } from "@/server/fees";
 
 import { listFeeGroupItemsAction } from "./actions";
-import { EditFeeMonth } from "./edit-fee-month";
+import { EditExtraordinaryFee, EditFeeMonth } from "./edit-fee-month";
 import { PeriodFilter } from "./period-filter";
 
 const helper = serverColumns<FeeGroupRow>();
@@ -51,15 +51,18 @@ function GroupLots({ projectId, group }: { projectId: string; group: FeeGroupRow
 
   useEffect(() => {
     let active = true;
-    void listFeeGroupItemsAction(projectId, { period: group.period, kind: group.kind, amount: group.amount }).then(
-      (result) => {
-        if (active) setState(result.ok ? { items: result.data } : { error: result.error });
-      },
-    );
+    void listFeeGroupItemsAction(projectId, {
+      period: group.period,
+      kind: group.kind,
+      amount: group.amount,
+      definitionId: group.definitionId,
+    }).then((result) => {
+      if (active) setState(result.ok ? { items: result.data } : { error: result.error });
+    });
     return () => {
       active = false;
     };
-  }, [projectId, group.period, group.kind, group.amount]);
+  }, [projectId, group.period, group.kind, group.amount, group.definitionId]);
 
   if (!state) return <p className="text-sm text-muted-foreground">Cargando lotes…</p>;
   if ("error" in state) {
@@ -94,7 +97,25 @@ function GroupLots({ projectId, group }: { projectId: string; group: FeeGroupRow
   );
 }
 
-/** Cuotas agrupadas por mes, tipo y valor; cada grupo despliega sus lotes. */
+/** Corregir el grupo, si se puede: editar el monto de la ordinaria o corregir la extraordinaria. */
+function EditGroup({ projectId, group }: { projectId: string; group: FeeGroupRow }) {
+  if (!group.editable) return null;
+  if (group.kind === "ordinary") return <EditFeeMonth projectId={projectId} group={group} />;
+  if (group.kind === "extraordinary") return <EditExtraordinaryFee projectId={projectId} group={group} />;
+  return null;
+}
+
+/** Nota de la extraordinaria, en texto plano (React escapa el contenido: nunca se interpreta como HTML). */
+function GroupNote({ note }: { note: string | null }) {
+  if (!note) return null;
+  return (
+    <p className="mt-1 max-w-md text-xs font-normal break-words whitespace-pre-line text-muted-foreground" data-testid="fee-group-note">
+      Nota: {note}
+    </p>
+  );
+}
+
+/** Cuotas agrupadas (ordinaria por mes, extraordinaria por definición, multa por mes y valor); cada grupo despliega sus lotes. */
 export function FeesTable({
   projectId,
   canEdit,
@@ -104,7 +125,7 @@ export function FeesTable({
   page,
 }: {
   projectId: string;
-  /** superadmin y admin: «Editar monto» en las ordinarias del mes en curso y futuras. */
+  /** superadmin y admin: corregir las ordinarias y extraordinarias del mes en curso y futuras. */
   canEdit: boolean;
   /** Meses con cuotas, para el filtro. */
   periods: string[];
@@ -135,7 +156,12 @@ export function FeesTable({
       helper.columns([
         helper.accessor("period", {
           header: "Periodo",
-          cell: (i) => <span className="font-semibold">{formatPeriodDay(i.getValue())}</span>,
+          cell: (i) => (
+            <div>
+              <span className="font-semibold">{formatPeriodDay(i.getValue())}</span>
+              <GroupNote note={i.row.original.note} />
+            </div>
+          ),
         }),
         helper.accessor("kind", { header: "Tipo", cell: (i) => <FeeKindBadge kind={i.getValue()} /> }),
         helper.accessor("amount", {
@@ -155,7 +181,7 @@ export function FeesTable({
           header: () => <span className="sr-only">Lotes del grupo</span>,
           cell: (i) => (
             <span className="flex items-center justify-end gap-2">
-              {canEdit && i.row.original.editable ? <EditFeeMonth projectId={projectId} group={i.row.original} /> : null}
+              {canEdit ? <EditGroup projectId={projectId} group={i.row.original} /> : null}
               <ToggleLots
                 group={i.row.original}
                 open={expanded.has(i.row.original.id)}
@@ -205,10 +231,11 @@ export function FeesTable({
               {lotsText(group.lots)} · {formatCOP(group.amount)} c/u
             </p>
             <FeeKindBadge kind={group.kind} />
+            <GroupNote note={group.note} />
           </div>
           <div className="flex flex-col items-end gap-1">
             <span className="font-semibold tabular-nums">{formatCOP(group.totalAmount)}</span>
-            {canEdit && group.editable ? <EditFeeMonth projectId={projectId} group={group} /> : null}
+            {canEdit ? <EditGroup projectId={projectId} group={group} /> : null}
             <ToggleLots group={group} open={expanded.has(group.id)} onToggle={() => toggle(group.id)} />
           </div>
         </div>
