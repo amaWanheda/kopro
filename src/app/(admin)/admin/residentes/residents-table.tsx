@@ -12,7 +12,7 @@ import { DATA_CONSENT_CHANNEL_LABELS } from "@/config/consent";
 import { RESIDENT_RELATION_LABELS } from "@/config/lots";
 import { formatDate } from "@/lib/dates";
 import { residentSearchTerm } from "@/lib/validation/resident";
-import type { FreeLot, ResidentRow } from "@/server/residents";
+import type { ResidentRow } from "@/server/residents";
 
 import { DeleteResident } from "./delete-resident";
 import { ResidentForm } from "./resident-form";
@@ -26,7 +26,6 @@ export function ResidentsTable({
   projectId,
   today,
   canEdit,
-  freeLots,
 }: {
   rows: ResidentRow[];
   total: number;
@@ -34,7 +33,6 @@ export function ResidentsTable({
   projectId: string;
   today: string;
   canEdit: boolean;
-  freeLots: FreeLot[];
 }) {
   const { params, pending, set, setLater } = useUrlFilters();
 
@@ -69,7 +67,6 @@ export function ResidentsTable({
                     <EditResident
                       projectId={projectId}
                       today={today}
-                      freeLots={freeLots}
                       resident={i.row.original}
                     />
                     <DeleteResident projectId={projectId} resident={i.row.original} />
@@ -79,7 +76,7 @@ export function ResidentsTable({
             ]
           : []),
       ]),
-    [canEdit, projectId, today, freeLots],
+    [canEdit, projectId, today],
   );
 
   return (
@@ -116,7 +113,7 @@ export function ResidentsTable({
           </div>
           {canEdit ? (
             <div className="flex shrink-0 items-center gap-1">
-              <EditResident projectId={projectId} today={today} freeLots={freeLots} resident={r} />
+              <EditResident projectId={projectId} today={today} resident={r} />
               <DeleteResident projectId={projectId} resident={r} />
             </div>
           ) : null}
@@ -174,7 +171,6 @@ function Consent({ resident }: { resident: ResidentRow }) {
 function EditResident(props: {
   projectId: string;
   today: string;
-  freeLots: FreeLot[];
   resident: ResidentRow;
 }) {
   return (

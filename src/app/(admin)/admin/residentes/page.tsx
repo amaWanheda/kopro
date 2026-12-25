@@ -9,7 +9,7 @@ import { todayInBogota } from "@/lib/dates";
 import { residentFiltersSchema } from "@/lib/validation/resident";
 import { requireProjectSession } from "@/server/auth/staff-session";
 import { currentMonthFee } from "@/server/assignment-fees";
-import { listDeactivatedResidents, listFreeLots, listResidents } from "@/server/residents";
+import { listDeactivatedResidents, listResidents } from "@/server/residents";
 
 import { CurrentFeeProvider } from "./current-fee-choice";
 import { DeactivatedResidentsTable } from "./deactivated-residents-table";
@@ -29,7 +29,6 @@ export default async function ResidentsPage({ searchParams }: PageProps<"/admin/
     listDeactivatedResidents(getDb(), session, filters.inactivePage),
   ]);
   const canEdit = hasRole(session.role, WRITE_ROLES);
-  const freeLots = canEdit ? await listFreeLots(getDb(), session) : [];
   const today = todayInBogota();
   // Si el mes en curso ya tiene cuota generada, el formulario pide qué hacer con la de los lotes nuevos.
   const reference = canEdit ? await currentMonthFee(getDb(), session.projectId, today) : null;
@@ -51,7 +50,6 @@ export default async function ResidentsPage({ searchParams }: PageProps<"/admin/
               <ResidentForm
                 projectId={session.projectId}
                 today={today}
-                freeLots={freeLots}
                 trigger={
                   <Button>
                     <UserPlus /> Crear residente
@@ -69,7 +67,6 @@ export default async function ResidentsPage({ searchParams }: PageProps<"/admin/
         projectId={session.projectId}
         today={today}
         canEdit={canEdit}
-        freeLots={freeLots}
       />
       {deactivated.total > 0 ? (
         <section aria-labelledby="desactivados" className="mt-10">
@@ -85,7 +82,6 @@ export default async function ResidentsPage({ searchParams }: PageProps<"/admin/
             page={deactivated.page}
             projectId={session.projectId}
             canEdit={canEdit}
-            freeLots={freeLots}
           />
         </section>
       ) : null}

@@ -277,10 +277,10 @@ test("el admin pasa un lote a vendido agregando su residente", async ({ page }) 
   const section = dialog.getByRole("group", { name: "Residente del lote" });
   await expect(section).toHaveCount(0);
 
-  // Al elegir "Vendido" aparece la sección obligatoria; sin residentes en el proyecto, se crea uno.
+  // Al elegir "Vendido" aparece la sección obligatoria; aquí se crea un residente nuevo.
   await dialog.getByLabel("Estado", { exact: true }).selectOption({ label: "Vendido" });
   await expect(section).toBeVisible();
-  await expect(section.getByLabel("Crear un residente nuevo")).toBeChecked();
+  await section.getByLabel("Crear un residente nuevo").check();
   await dialog.getByRole("button", { name: "Guardar" }).click();
   await expect(dialog.getByLabel("Nombre completo")).toHaveAttribute("aria-invalid", "true");
   await expect(dialog).toBeVisible();
@@ -659,4 +659,68 @@ test("Mi cuenta: cambia la contraseña pidiendo la actual", async ({ page }) => 
   // La sesión actual sigue abierta.
   await page.goto("/admin");
   await expect(page).toHaveURL(/\/admin$/);
+});
+
+test("el admin vende un lote buscando a su residente y le asigna otro lote buscándolo desde Residentes", async ({
+  page,
+}) => {
+  await signIn(page, "admin", "Proyecto de prueba");
+  await expect(page).toHaveURL(/\/admin$/);
+  await importLots(page);
+  await page.getByRole("button", { name: "Importar 3 lotes" }).click();
+  await expect(page.getByText("3 lotes importados")).toBeVisible();
+
+  // Laura en la 2-1, buscando el lote por "2 1".
+  await page.goto("/admin/residentes");
+  await page.getByRole("button", { name: "Crear residente" }).click();
+  await page.getByLabel("Nombre completo").fill("Laura Gómez Ríos");
+  await page.getByLabel("Cédula").fill("1020304050");
+  await page.getByRole("combobox", { name: "Lote 1", exact: true }).click();
+  await page.getByPlaceholder("Buscar: 4-12, manzana 4…").fill("2 1");
+  const lotOptions = page.getByRole("listbox").getByRole("option");
+  await expect(lotOptions).toHaveText(["Manzana 2 · Lote 1"]);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("combobox", { name: "Lote 1", exact: true })).toHaveText("Manzana 2 · Lote 1");
+  await page.getByLabel("Fecha").fill("2026-12-01");
+  await page.getByLabel("Medio").selectOption("paper");
+  await page.getByRole("button", { name: "Guardar" }).click();
+  await expect(page.getByText("Laura Gómez Ríos").filter({ visible: true })).toBeVisible();
+
+  // Vender la 1-1 buscando a Laura por su nombre sin tildes y en otro orden.
+  await page.goto("/admin/lotes?q=1-1");
+  await page.getByRole("button", { name: "Editar manzana 1, lote 1" }).filter({ visible: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Editar lote" });
+  await dialog.getByLabel("Estado", { exact: true }).selectOption({ label: "Vendido" });
+  await expect(dialog.getByLabel("Elegir un residente existente")).toBeChecked();
+  const residentBox = dialog.getByRole("combobox", { name: "Residente", exact: true });
+  await residentBox.click();
+  const search = page.getByPlaceholder("Nombre o últimos 4 dígitos de la cédula");
+  await search.fill("zzz");
+  await expect(page.getByText("No hay residentes con esa búsqueda.")).toBeVisible();
+  await search.fill("rios laura");
+  const option = page.getByRole("listbox").getByRole("option");
+  await expect(option).toHaveCount(1);
+  // Nombre, últimos 4 dígitos y sus lotes, para distinguir homónimos; nunca la cédula completa.
+  await expect(option).toContainText("Laura Gómez Ríos");
+  await expect(option).toContainText("CC •••• 4050 · Lotes 2-1");
+  await option.click();
+  await expect(residentBox).toHaveText("Laura Gómez Ríos · CC •••• 4050");
+  await expect(page.locator("body")).not.toContainText("1020304050");
+  await dialog.getByRole("button", { name: "Guardar" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("Laura Gómez Ríos").filter({ visible: true })).toBeVisible();
+
+  // Desde Residentes, agregarle la 1-2 buscándola por "1-2".
+  await page.goto("/admin/residentes");
+  await page.getByRole("button", { name: "Editar a Laura Gómez Ríos" }).filter({ visible: true }).click();
+  await page.getByRole("button", { name: "Agregar otro lote" }).click();
+  await page.getByRole("combobox", { name: "Lote 3", exact: true }).click();
+  await page.getByPlaceholder("Buscar: 4-12, manzana 4…").fill("1-2");
+  await expect(lotOptions).toHaveText(["Manzana 1 · Lote 2"]);
+  await lotOptions.click();
+  await page.getByRole("button", { name: "Guardar" }).click();
+  await expect(page.getByRole("dialog", { name: "Editar residente" })).toBeHidden();
+
+  await page.goto("/admin/lotes?status=sold");
+  await expect(page.getByText("3 resultados")).toBeVisible();
 });

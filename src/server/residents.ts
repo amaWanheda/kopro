@@ -1,6 +1,7 @@
 import "server-only";
 
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, ne, notExists, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, like, ne, notExists, sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
 
 import type { ReviewNotice } from "@/lib/review-notice";
 
@@ -11,10 +12,11 @@ import { WRITE_ROLES } from "@/config/roles";
 import { lotResidents, lots, residents } from "@/db/schema";
 import type { CurrentFeeChoice } from "@/lib/current-fee";
 import { toBogotaDay } from "@/lib/dates";
-import type {
-  CreateResidentInput,
-  ResidentFilters,
-  UpdateResidentInput,
+import {
+  residentSearchTerm,
+  type CreateResidentInput,
+  type ResidentFilters,
+  type UpdateResidentInput,
 } from "@/lib/validation/resident";
 
 import { type AssignmentFeeOptions, createAssignmentFees } from "./assignment-fees";
@@ -132,18 +134,116 @@ export async function listFreeLots(db: Db, session: ProjectSession): Promise<Fre
   return db
     .select({ id: lots.id, blockNumber: lots.blockNumber, lotNumber: lots.lotNumber })
     .from(lots)
-    .where(
-      and(
-        eq(lots.projectId, session.projectId),
-        notExists(
-          db
-            .select({ one: sql`1` })
-            .from(lotResidents)
-            .where(and(eq(lotResidents.projectId, lots.projectId), eq(lotResidents.lotId, lots.id))),
-        ),
-      ),
-    )
+    .where(freeLotsOf(db, session.projectId))
     .orderBy(...naturalOrder);
+}
+
+/** Lotes del proyecto sin residente: la única definición de "lote que se puede asignar". */
+function freeLotsOf(db: Db, projectId: string): SQL | undefined {
+  return and(
+    eq(lots.projectId, projectId),
+    notExists(
+      db
+        .select({ one: sql`1` })
+        .from(lotResidents)
+        .where(and(eq(lotResidents.projectId, lots.projectId), eq(lotResidents.lotId, lots.id))),
+    ),
+  );
+}
+
+/** Máximo de resultados de los buscadores del panel. */
+export const SEARCH_LIMIT = 20;
+export type SearchPage<T> = { items: T[]; more: boolean };
+
+/** Texto de un buscador: corto, para que nadie mande consultas enormes. */
+const searchQuerySchema = z.string().trim().max(60, "La búsqueda es demasiado larga.");
+
+/** Escapa `%`, `_` y la barra invertida: lo que escribe la persona se busca tal cual. */
+const escapeLike = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/** Pide uno de más para saber si hay más resultados que los que se muestran. */
+function pageOf<T>(rows: T[]): SearchPage<T> {
+  return { items: rows.slice(0, SEARCH_LIMIT), more: rows.length > SEARCH_LIMIT };
+}
+
+/**
+ * Residente en un buscador: nombre, últimos 4 dígitos y sus lotes (`4-12`),
+ * para distinguir homónimos. Nada más de la cédula.
+ */
+export type ResidentSearchResult = { id: string; fullName: string; documentLast4: string; lots: string[] };
+
+/**
+ * Busca residentes activos del proyecto de la sesión: por los últimos dígitos
+ * de la cédula (si escribe solo números) o por nombre, con las palabras en
+ * cualquier orden (la intercalación ignora mayúsculas y tildes). Lo que se
+ * busca no se registra en ningún log.
+ */
+export async function searchResidents(
+  db: Db,
+  session: ProjectSession,
+  rawQuery: unknown,
+): Promise<SearchPage<ResidentSearchResult>> {
+  assertRole(session, WRITE_ROLES);
+  const query = searchQuerySchema.parse(rawQuery);
+  const { projectId } = session;
+  const conditions = [eq(residents.projectId, projectId), isNull(residents.deletedAt)];
+  // Con la cédula escrita completa (o con puntos) solo se usan sus últimos 4 dígitos.
+  const term = residentSearchTerm(query);
+  if (/^\d+$/.test(term)) {
+    conditions.push(sql`right(${residents.documentLast4}, ${term.length}) = ${term}`);
+  } else {
+    for (const word of term.split(/\s+/).filter(Boolean)) {
+      conditions.push(like(residents.fullName, `%${escapeLike(word)}%`));
+    }
+  }
+  const people = await db
+    .select({ id: residents.id, fullName: residents.fullName, documentLast4: residents.documentLast4 })
+    .from(residents)
+    .where(and(...conditions))
+    .orderBy(asc(residents.fullName), asc(residents.id))
+    .limit(SEARCH_LIMIT + 1);
+  const page = pageOf(people);
+  const held = await lotsOf(db, projectId, page.items.map((p) => p.id));
+  return {
+    more: page.more,
+    items: page.items.map((p) => ({
+      ...p,
+      lots: (held.get(p.id) ?? []).map((l) => `${l.blockNumber}-${l.lotNumber}`),
+    })),
+  };
+}
+
+/** Palabras que la persona puede escribir y no son parte del número: «mz 4 lote 12». */
+const LOT_WORDS = new Set(["MZ", "MANZANA", "LT", "LOTE"]);
+
+/**
+ * Busca lotes sin residente del proyecto de la sesión (los mismos de
+ * `listFreeLots`): «4-12» o «4 12» (manzana 4, lotes que empiezan por 12) o
+ * «4» (manzanas que empiezan por 4), en orden natural.
+ */
+export async function searchFreeLots(db: Db, session: ProjectSession, rawQuery: unknown): Promise<SearchPage<FreeLot>> {
+  assertRole(session, WRITE_ROLES);
+  const query = searchQuerySchema.parse(rawQuery).toUpperCase();
+  const parts = query
+    .split(/[\s\-/.,·]+/)
+    .filter((p) => p !== "" && !LOT_WORDS.has(p))
+    .map((p) => p.replace(/^0+(?=.)/, ""));
+  // Otros signos (p. ej. % o _) o más de dos números: no hay lote que coincida.
+  if (parts.length > 2 || parts.some((p) => !/^[0-9A-Z]+$/.test(p))) return { items: [], more: false };
+  const [block, lot] = parts;
+  const conditions = [freeLotsOf(db, session.projectId)];
+  if (block !== undefined && lot !== undefined) {
+    conditions.push(eq(lots.blockNumber, block), like(lots.lotNumber, `${escapeLike(lot)}%`));
+  } else if (block !== undefined) {
+    conditions.push(like(lots.blockNumber, `${escapeLike(block)}%`));
+  }
+  const rows = await db
+    .select({ id: lots.id, blockNumber: lots.blockNumber, lotNumber: lots.lotNumber })
+    .from(lots)
+    .where(and(...conditions))
+    .orderBy(...naturalOrder)
+    .limit(SEARCH_LIMIT + 1);
+  return pageOf(rows);
 }
 
 export const lotLabel = (l: { blockNumber: string; lotNumber: string }) =>
@@ -449,18 +549,6 @@ export async function addLotToResident(
     before: { fullName, lots: lotLabels(current) },
     after: { fullName, lots: lotLabels(assigned) },
   });
-}
-
-/** Residentes activos del proyecto, para elegir uno en el formulario de Lotes. Solo nombre y últimos 4 dígitos. */
-export type ResidentOption = { id: string; fullName: string; documentLast4: string };
-
-export async function listResidentOptions(db: Db, session: ProjectSession): Promise<ResidentOption[]> {
-  assertRole(session, WRITE_ROLES);
-  return db
-    .select({ id: residents.id, fullName: residents.fullName, documentLast4: residents.documentLast4 })
-    .from(residents)
-    .where(and(eq(residents.projectId, session.projectId), isNull(residents.deletedAt)))
-    .orderBy(asc(residents.fullName), asc(residents.id));
 }
 
 /** Aviso de los lotes que el residente deja: quedan sin residente y pasan a disponible, con su saldo. */

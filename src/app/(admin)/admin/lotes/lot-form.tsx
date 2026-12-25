@@ -3,6 +3,7 @@
 import { createContext, use, useState, type ReactNode } from "react";
 
 import { FormDialog, optionsOf, SelectField, TextField } from "@/components/admin/form-dialog";
+import { SearchCombobox, type SearchValue } from "@/components/admin/search-combobox";
 import { Button } from "@/components/ui/button";
 import {
   LOT_LOCATION_LABELS,
@@ -15,16 +16,16 @@ import {
 } from "@/config/lots";
 import { areaToInput } from "@/lib/area";
 import type { LotListRow } from "@/server/lots";
-import type { ResidentOption } from "@/server/residents";
+import type { ResidentSearchResult } from "@/server/residents";
 
 import { CurrentFeeChoice, useCurrentMonthFee } from "../residentes/current-fee-choice";
 import { ConsentFields, PersonFields } from "../residentes/resident-form";
-import { previewLotUpdateAction, saveLotAction } from "./actions";
+import { previewLotUpdateAction, saveLotAction, searchResidentsAction } from "./actions";
 
-/** Lo que el formulario necesita para asignar el residente: los residentes activos del proyecto y el día de hoy. */
-export type LotFormData = { residents: ResidentOption[]; today: string };
+/** Lo que el formulario necesita para asignar el residente. Los residentes se buscan en el servidor, no se cargan todos. */
+export type LotFormData = { projectId: string; today: string };
 
-const LotFormContext = createContext<LotFormData>({ residents: [], today: "" });
+const LotFormContext = createContext<LotFormData>({ projectId: "", today: "" });
 
 export function LotFormProvider({ value, children }: { value: LotFormData; children: ReactNode }) {
   return <LotFormContext value={value}>{children}</LotFormContext>;
@@ -120,8 +121,9 @@ const MODE_LABELS = { existing: "Elegir un residente existente", new: "Crear un 
  * proyecto o uno nuevo, con los mismos campos del formulario de Residentes.
  */
 function LotResidentFields({ missing, onKeep }: { missing: boolean; onKeep?: () => void }) {
-  const { residents, today } = use(LotFormContext);
-  const [mode, setMode] = useState<(typeof MODES)[number]>(residents.length > 0 ? "existing" : "new");
+  const { projectId, today } = use(LotFormContext);
+  const [mode, setMode] = useState<(typeof MODES)[number]>("existing");
+  const [resident, setResident] = useState<SearchValue | null>(null);
   const currentFee = useCurrentMonthFee();
 
   return (
@@ -140,7 +142,6 @@ function LotResidentFields({ missing, onKeep }: { missing: boolean; onKeep?: () 
               name="residentMode"
               value={value}
               checked={mode === value}
-              disabled={value === "existing" && residents.length === 0}
               onChange={() => setMode(value)}
               className="accent-primary"
             />
@@ -149,12 +150,24 @@ function LotResidentFields({ missing, onKeep }: { missing: boolean; onKeep?: () 
         ))}
       </div>
       {mode === "existing" ? (
-        <SelectField
-          label="Residente"
-          name="residentId"
-          placeholder="Elige"
-          options={residents.map((r) => ({ value: r.id, label: `${r.fullName} · CC •••• ${r.documentLast4}` }))}
-        />
+        <div className="flex flex-col gap-2">
+          <span className="text-sm leading-none font-medium" aria-hidden>
+            Residente
+          </span>
+          <SearchCombobox<ResidentSearchResult>
+            name="residentId"
+            label="Residente"
+            placeholder="Busca por nombre o cédula"
+            searchPlaceholder="Nombre o últimos 4 dígitos de la cédula"
+            emptyText="No hay residentes con esa búsqueda."
+            value={resident}
+            onChange={setResident}
+            search={(query) => searchResidentsAction(projectId, query)}
+            itemId={(r) => r.id}
+            itemLabel={residentLabel}
+            renderItem={(r) => <ResidentResult resident={r} />}
+          />
+        </div>
       ) : (
         <>
           <PersonFields />
@@ -174,5 +187,22 @@ function LotResidentFields({ missing, onKeep }: { missing: boolean; onKeep?: () 
         </Button>
       ) : null}
     </fieldset>
+  );
+}
+
+const residentLabel = (r: ResidentSearchResult) => `${r.fullName} · CC •••• ${r.documentLast4}`;
+
+/** Nombre, últimos 4 dígitos y sus lotes: así se distinguen los homónimos. */
+function ResidentResult({ resident }: { resident: ResidentSearchResult }) {
+  const shown = resident.lots.slice(0, 3).join(", ");
+  const rest = resident.lots.length - 3;
+  return (
+    <span className="flex flex-col">
+      <span className="font-medium">{resident.fullName}</span>
+      <span className="text-xs text-muted-foreground">
+        CC •••• {resident.documentLast4} ·{" "}
+        {resident.lots.length === 0 ? "Sin lotes" : `Lotes ${shown}${rest > 0 ? ` y ${rest} más` : ""}`}
+      </span>
+    </span>
   );
 }

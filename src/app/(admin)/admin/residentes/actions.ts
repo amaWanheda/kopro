@@ -28,6 +28,9 @@ import {
   previewResidentUpdate,
   reactivateResident,
   RELEASE_NOTICE,
+  searchFreeLots,
+  type FreeLot,
+  type SearchPage,
   updateResident,
   type ResidentDeletionPreview,
 } from "@/server/residents";
@@ -55,6 +58,13 @@ export async function saveResidentAction(
     }
     return null;
   });
+}
+
+/** Buscador de lotes sin residente del formulario: solo lectura, máximo 20. */
+export async function searchFreeLotsAction(projectId: unknown, query: unknown): Promise<ActionResult<SearchPage<FreeLot>>> {
+  return runProjectQuery("searchFreeLots", WRITE_ROLES, projectId, ({ db, session }) =>
+    searchFreeLots(db, session, query),
+  );
 }
 
 /** Avisos de una edición, sin guardar nada: los lotes que pasarán a disponible y su saldo. */

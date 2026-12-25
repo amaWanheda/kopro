@@ -8,7 +8,7 @@ import { serverColumns, ServerTable } from "@/components/admin/server-table";
 import { useUrlFilters } from "@/components/admin/use-url-filters";
 import { Button } from "@/components/ui/button";
 import { formatDate } from "@/lib/dates";
-import type { DeactivatedResidentRow, FreeLot } from "@/server/residents";
+import type { DeactivatedResidentRow } from "@/server/residents";
 
 import { reactivateResidentAction } from "./actions";
 import { LotFields, toInput } from "./resident-form";
@@ -25,14 +25,12 @@ export function DeactivatedResidentsTable({
   page,
   projectId,
   canEdit,
-  freeLots,
 }: {
   rows: DeactivatedResidentRow[];
   total: number;
   page: number;
   projectId: string;
   canEdit: boolean;
-  freeLots: FreeLot[];
 }) {
   const { pending, set } = useUrlFilters();
 
@@ -53,12 +51,12 @@ export function DeactivatedResidentsTable({
               helper.display({
                 id: "actions",
                 header: () => <span className="sr-only">Acciones</span>,
-                cell: (i) => <Reactivate projectId={projectId} freeLots={freeLots} resident={i.row.original} />,
+                cell: (i) => <Reactivate projectId={projectId} resident={i.row.original} />,
               }),
             ]
           : []),
       ]),
-    [canEdit, projectId, freeLots],
+    [canEdit, projectId],
   );
 
   return (
@@ -79,7 +77,7 @@ export function DeactivatedResidentsTable({
             </p>
             <p className="text-muted-foreground">Desactivado el {deletedOn(r.deletedOn)}</p>
           </div>
-          {canEdit ? <Reactivate projectId={projectId} freeLots={freeLots} resident={r} /> : null}
+          {canEdit ? <Reactivate projectId={projectId} resident={r} /> : null}
         </div>
       )}
     />
@@ -88,11 +86,9 @@ export function DeactivatedResidentsTable({
 
 function Reactivate({
   projectId,
-  freeLots,
   resident,
 }: {
   projectId: string;
-  freeLots: FreeLot[];
   resident: DeactivatedResidentRow;
 }) {
   return (
@@ -107,7 +103,7 @@ function Reactivate({
         </Button>
       }
     >
-      <LotFields initial={[]} freeLots={freeLots} />
+      <LotFields projectId={projectId} initial={[]} />
     </FormDialog>
   );
 }

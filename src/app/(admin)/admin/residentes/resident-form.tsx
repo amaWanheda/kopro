@@ -1,18 +1,19 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import Link from "next/link";
 import { Plus, Trash2 } from "lucide-react";
 
 import { FormDialog, optionsOf, SelectField, TextField } from "@/components/admin/form-dialog";
-import { LotCombobox, type LotOption } from "@/components/admin/lot-combobox";
+import { SearchCombobox, type SearchValue } from "@/components/admin/search-combobox";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { DATA_CONSENT_CHANNEL_LABELS, DATA_CONSENT_CHANNELS } from "@/config/consent";
 import { RESIDENT_RELATION_LABELS, RESIDENT_RELATIONS } from "@/config/lots";
 import type { FreeLot, ResidentLot, ResidentRow } from "@/server/residents";
 
-import { previewResidentUpdateAction, saveResidentAction } from "./actions";
+import { previewResidentUpdateAction, saveResidentAction, searchFreeLotsAction } from "./actions";
+
+const lotOptionLabel = (l: { blockNumber: string; lotNumber: string }) => `Manzana ${l.blockNumber} · Lote ${l.lotNumber}`;
 import { CurrentFeeChoice, useCurrentMonthFee } from "./current-fee-choice";
 
 /** Campos del formulario, con los lotes elegidos como `{ lotId, relation }[]`. */
@@ -27,14 +28,11 @@ export function toInput(data: FormData) {
 export function ResidentForm({
   projectId,
   resident,
-  freeLots,
   today,
   trigger,
 }: {
   projectId: string;
   resident?: ResidentRow;
-  /** Lotes sin residente del proyecto de la sesión. */
-  freeLots: FreeLot[];
   today: string;
   trigger: ReactNode;
 }) {
@@ -47,7 +45,7 @@ export function ResidentForm({
       review={resident ? (data) => previewResidentUpdateAction(projectId, resident.id, toInput(data)) : undefined}
     >
       <PersonFields resident={resident} />
-      <LotFields initial={resident?.lots ?? []} freeLots={freeLots} />
+      <LotFields projectId={projectId} initial={resident?.lots ?? []} />
       <ConsentFields resident={resident} today={today} />
     </FormDialog>
   );
@@ -111,52 +109,43 @@ export function ConsentFields({ resident, today }: { resident?: ResidentRow; tod
   );
 }
 
-export function LotFields({ initial, freeLots }: { initial: ResidentLot[]; freeLots: FreeLot[] }) {
-  // Al editar, sus propios lotes (ya vendidos) siguen siendo opciones válidas.
-  const options: LotOption[] = [
-    ...initial.map((l) => ({ id: l.lotId, blockNumber: l.blockNumber, lotNumber: l.lotNumber })),
-    ...freeLots,
-  ];
-  const [rows, setRows] = useState<{ key: number; lotId: string | null; relation: string }[]>(() =>
+export function LotFields({ projectId, initial }: { projectId: string; initial: ResidentLot[] }) {
+  const [rows, setRows] = useState<{ key: number; lot: SearchValue | null; relation: string }[]>(() =>
     initial.length > 0
-      ? initial.map((l, key) => ({ key, lotId: l.lotId, relation: l.relation }))
-      : [{ key: 0, lotId: null, relation: "owner" }],
+      ? initial.map((l, key) => ({ key, lot: { id: l.lotId, label: lotOptionLabel(l) }, relation: l.relation }))
+      : [{ key: 0, lot: null, relation: "owner" }],
   );
   const set = (key: number, change: Partial<(typeof rows)[number]>) =>
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...change } : r)));
-  const free = options.length - rows.filter((r) => r.lotId !== null).length;
   // Un lote nuevo para el residente, cuando el mes en curso ya tiene cuota generada: hay que elegir.
   const currentFee = useCurrentMonthFee();
   const owned = new Set(initial.map((l) => l.lotId));
-  const addsLot = rows.some((r) => r.lotId !== null && !owned.has(r.lotId));
+  const addsLot = rows.some((r) => r.lot !== null && !owned.has(r.lot.id));
 
   return (
     <fieldset className="rounded-xl border p-4">
       <legend className="px-1 text-sm font-semibold">Lotes</legend>
       <p className="mb-3 text-sm text-muted-foreground">
-        Solo aparecen los lotes sin residente. Al guardar, quedan como vendidos; el lote que quites queda
-        disponible.
+        Busca por manzana y lote: «4-12» o solo «4». Solo aparecen los lotes sin residente. Al guardar, quedan
+        como vendidos; el lote que quites queda disponible.
       </p>
-      {options.length === 0 ? (
-        <p role="status" className="mb-3 text-sm">
-          No hay lotes sin residente.{" "}
-          <Link href="/admin/lotes" className="font-semibold text-primary underline-offset-4 hover:underline">
-            Revisa los lotes
-          </Link>
-          .
-        </p>
-      ) : null}
       <div className="flex flex-col gap-3">
-        {rows.map(({ key, lotId, relation }, i) => {
-          const taken = new Set(rows.filter((r) => r.key !== key).map((r) => r.lotId));
+        {rows.map(({ key, lot, relation }, i) => {
+          const taken = new Set(rows.flatMap((r) => (r.key !== key && r.lot ? [r.lot.id] : [])));
           return (
             <div key={key} className="grid grid-cols-[1fr_auto] items-center gap-2 sm:grid-cols-[1fr_10rem_auto]">
-              <LotCombobox
+              <SearchCombobox<FreeLot>
                 name="lotId"
                 label={`Lote ${i + 1}`}
-                options={options.filter((o) => !taken.has(o.id))}
-                value={lotId}
-                onChange={(id) => set(key, { lotId: id })}
+                placeholder="Elige un lote"
+                searchPlaceholder="Buscar: 4-12, manzana 4…"
+                emptyText="No hay lotes sin residente con ese número."
+                value={lot}
+                onChange={(value) => set(key, { lot: value })}
+                search={(query) => searchFreeLotsAction(projectId, query)}
+                itemId={(l) => l.id}
+                itemLabel={lotOptionLabel}
+                exclude={taken}
               />
               <NativeSelect
                 name="relation"
@@ -191,11 +180,10 @@ export function LotFields({ initial, freeLots }: { initial: ResidentLot[]; freeL
         variant="ghost"
         size="sm"
         className="mt-3"
-        disabled={free <= 0}
         onClick={() =>
           setRows((prev) => [
             ...prev,
-            { key: Math.max(...prev.map((r) => r.key)) + 1, lotId: null, relation: "owner" },
+            { key: Math.max(...prev.map((r) => r.key)) + 1, lot: null, relation: "owner" },
           ])
         }
       >

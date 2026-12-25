@@ -10,7 +10,6 @@ import { lotFiltersSchema } from "@/lib/validation/lot";
 import { currentMonthFee } from "@/server/assignment-fees";
 import { requireProjectSession } from "@/server/auth/staff-session";
 import { listBlocks, listLots } from "@/server/lots";
-import { listResidentOptions } from "@/server/residents";
 
 import { CurrentFeeProvider } from "../residentes/current-fee-choice";
 import { LotForm, LotFormProvider } from "./lot-form";
@@ -30,9 +29,8 @@ export default async function LotsPage({ searchParams }: PageProps<"/admin/lotes
     listBlocks(db, session),
   ]);
   const canEdit = hasRole(session.role, WRITE_ROLES);
-  // Para el residente que exige un lote vendido: los residentes activos y la cuota del mes en curso.
+  // Para el residente que exige un lote vendido: la cuota del mes en curso (los residentes se buscan al escribir).
   const today = todayInBogota();
-  const residents = canEdit ? await listResidentOptions(db, session) : [];
   const reference = canEdit ? await currentMonthFee(db, session.projectId, today) : null;
   const currentFee = reference ? { period: reference.period, amount: reference.amount, today } : null;
 
@@ -43,7 +41,7 @@ export default async function LotsPage({ searchParams }: PageProps<"/admin/lotes
 
   return (
     <CurrentFeeProvider value={currentFee}>
-    <LotFormProvider value={{ residents, today }}>
+    <LotFormProvider value={{ projectId: session.projectId, today }}>
       <PageHeader
         title="Lotes"
         description={`Los lotes de ${session.projectName}.`}

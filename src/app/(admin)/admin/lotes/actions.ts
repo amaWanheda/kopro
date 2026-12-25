@@ -10,6 +10,7 @@ import { runProjectAction, runProjectQuery } from "@/server/admin-action";
 import { getAuthEnv } from "@/server/auth/env";
 import { UserError } from "@/server/errors";
 import { importLotFile, reviewLotFile, type ImportError } from "@/server/lot-import";
+import { searchResidents, type ResidentSearchResult, type SearchPage } from "@/server/residents";
 import {
   createLot,
   LOT_UPDATE_WARNING_KINDS,
@@ -68,6 +69,16 @@ export async function previewLotUpdateAction(
     const id = z.uuid().parse(lotId);
     return previewLotUpdate(db, session, id, lotSchema.parse(input));
   });
+}
+
+/** Buscador de residentes del formulario: solo lectura, máximo 20, sin datos de la cédula salvo los últimos 4 dígitos. */
+export async function searchResidentsAction(
+  projectId: unknown,
+  query: unknown,
+): Promise<ActionResult<SearchPage<ResidentSearchResult>>> {
+  return runProjectQuery("searchResidents", WRITE_ROLES, projectId, ({ db, session }) =>
+    searchResidents(db, session, query),
+  );
 }
 
 async function fileBytes(form: FormData): Promise<Uint8Array> {
