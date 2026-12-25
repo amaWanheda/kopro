@@ -60,22 +60,26 @@ afterAll(async () => {
 });
 
 describe("tipos de columna", () => {
-  it("el dinero es entero: los únicos decimales son el área y las tasas, y no hay float", async () => {
+  it("el dinero es entero: los únicos decimales son el área y las tasas (mora e IVA), y no hay float", async () => {
     const decimals = await rows<{ c: string }>(`
       select concat(table_name, '.', column_name) as c from information_schema.columns
       where table_schema = database() and data_type in ('decimal', 'float', 'double')
       order by c`);
     expect(decimals.map((r) => r.c)).toEqual([
+      "credit_note_lines.vat_rate_pct",
       "ibc_notices.official_pct",
       "ibc_notices.recorded_pct",
       "ibc_rates.rate_pct",
+      "invoice_lines.vat_rate_pct",
       "lots.area_m2",
       "rate_corrections.rate_pct",
+      "vat_rates.rate_pct",
     ]);
     const money = await rows<{ c: string; t: string }>(`
       select concat(table_name, '.', column_name) as c, data_type as t from information_schema.columns
       where table_schema = database()
-        and column_name in ('amount', 'balance', 'interest', 'capital', 'expected_amount', 'min_partial_payment')`);
+        and column_name in ('amount', 'balance', 'interest', 'capital', 'expected_amount', 'min_partial_payment',
+          'subtotal', 'vat', 'total', 'base')`);
     expect(money.length).toBeGreaterThan(0);
     expect(money.filter((r) => r.t !== "bigint")).toEqual([]);
   });
@@ -84,7 +88,8 @@ describe("tipos de columna", () => {
     const ids = await rows<{ t: string }>(`
       select distinct column_type as t from information_schema.columns
       where table_schema = database() and (column_name = 'id' or column_name like '%\\_id')
-        and column_name not in ('provider_transaction_id', 'entity_id')
+        -- \`track_id\`: el trackId que devuelve la DIAN, no un UUID de la app.
+        and column_name not in ('provider_transaction_id', 'entity_id', 'track_id')
         and table_name <> '__drizzle_migrations'
         -- Identificadores de la cuenta en Better Auth (\`credential\`), no UUID de la app.
         and concat(table_name, '.', column_name) not in ('accounts.account_id', 'accounts.provider_id')`);

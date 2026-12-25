@@ -30,6 +30,7 @@ const KIND: Record<PaymentAlertKind, { title: string; variant: "mint" | "rose" |
   unprocessable: { title: "Pago pendiente de aplicar", variant: "butter" },
   reversal: { title: "Pago anulado y revertido", variant: "rose" },
   missing_parameter: { title: "Falta un parámetro de mora", variant: "butter" },
+  invoice_failed: { title: "Factura electrónica no generada", variant: "rose" },
 };
 
 function detail(alert: PaymentAlertRow): string {
@@ -53,6 +54,8 @@ function detail(alert: PaymentAlertRow): string {
       return `Wompi anuló un pago de ${amount} que ya estaba aplicado. Se revirtió con un ajuste: el lote vuelve a deber lo que cubría.${alert.reason ? ` ${alert.reason}` : ""}`;
     case "missing_parameter":
       return `Un residente no pudo ver su saldo ni pagar. Motivo: ${alert.reason ?? "falta información de mora"} Regístralo en Mora.`;
+    case "invoice_failed":
+      return `${alert.reason ?? "Una factura electrónica no se pudo generar."} Los pagos del lote no se ven afectados. Corrige el dato y vuelve a intentarlo.`;
   }
 }
 

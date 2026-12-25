@@ -21,3 +21,10 @@ export function formatNit(value: string): string {
   const grouped = number.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
   return digit === undefined ? grouped : `${grouped}-${digit}`;
 }
+
+/** `902122046-4` → `{ number: "902122046", dv: "4" }` (NIT ya validado con `isValidNit`). */
+export function splitNit(value: string): { number: string; dv: string } {
+  const m = /^(\d{6,15})-(\d)$/.exec(value);
+  if (!m?.[1] || !m[2]) throw new RangeError("NIT inválido: se espera número y dígito de verificación.");
+  return { number: m[1], dv: m[2] };
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatNit, isValidNit, nitCheckDigit } from "./nit";
+import { formatNit, isValidNit, nitCheckDigit, splitNit } from "./nit";
 
 describe("NIT", () => {
   it("calcula el dígito de verificación de la DIAN", () => {
@@ -19,5 +19,10 @@ describe("NIT", () => {
   it("formatea con puntos de miles", () => {
     expect(formatNit("902122046-4")).toBe("902.122.046-4");
     expect(formatNit("900123456")).toBe("900.123.456");
+  });
+
+  it("separa el número y el dígito de verificación", () => {
+    expect(splitNit("902122046-4")).toEqual({ number: "902122046", dv: "4" });
+    expect(() => splitNit("902122046")).toThrow(RangeError);
   });
 });

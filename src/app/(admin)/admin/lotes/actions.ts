@@ -4,8 +4,10 @@ import { z } from "zod";
 
 import { WRITE_ROLES } from "@/config/roles";
 import type { ActionResult } from "@/lib/action-result";
-import { lotSchema, type LotInput } from "@/lib/validation/lot";
+import { currentFeeChoiceSchema } from "@/lib/current-fee";
+import { expectedResidentSchema, lotResidentSchema, lotSchema, type LotInput } from "@/lib/validation/lot";
 import { runProjectAction, runProjectQuery } from "@/server/admin-action";
+import { getAuthEnv } from "@/server/auth/env";
 import { UserError } from "@/server/errors";
 import { importLotFile, reviewLotFile, type ImportError } from "@/server/lot-import";
 import {
@@ -21,6 +23,8 @@ const acceptedSchema = z.array(z.enum(LOT_UPDATE_WARNING_KINDS)).max(LOT_UPDATE_
 /**
  * Crea (`lotId` null) o edita un lote. `projectId` solo se compara con la sesión.
  * `accepted`: avisos que la persona confirmó; el servidor los vuelve a calcular.
+ * Si el lote queda vendido sin residente, `input` trae el residente elegido
+ * (existente o nuevo): se guarda con el lote en una sola transacción.
  */
 export async function saveLotAction(
   projectId: unknown,
@@ -30,9 +34,26 @@ export async function saveLotAction(
 ): Promise<ActionResult> {
   return runProjectAction("saveLot", WRITE_ROLES, projectId, async ({ db, session }) => {
     const id = z.uuid().nullable().parse(lotId);
-    const data = lotSchema.parse(input);
-    if (id === null) await createLot(db, session, data);
-    else await updateLot(db, session, id, data, { accepted: acceptedSchema.parse(accepted) });
+    // Los errores del lote y los del residente se muestran juntos, cada uno en su campo.
+    const lot = lotSchema.safeParse(input);
+    const resident = lotResidentSchema.safeParse(input);
+    if (!lot.success || !resident.success) {
+      throw new z.ZodError([...(lot.error?.issues ?? []), ...(resident.error?.issues ?? [])]);
+    }
+    const options = {
+      resident: resident.data,
+      currentFee: currentFeeChoiceSchema.parse(input),
+      secret: getAuthEnv().DOCUMENT_HMAC_SECRET,
+      now: new Date(),
+    };
+    if (id === null) await createLot(db, session, lot.data, options);
+    else {
+      await updateLot(db, session, id, lot.data, {
+        ...options,
+        expectedResidentId: expectedResidentSchema.parse(input).currentResidentId,
+        accepted: acceptedSchema.parse(accepted),
+      });
+    }
     return null;
   });
 }
@@ -58,6 +79,8 @@ async function fileBytes(form: FormData): Promise<Uint8Array> {
 export type ImportPreview = {
   total: number;
   validCount: number;
+  /** Filas marcadas como vendidas que entran como disponibles: no traen residente. */
+  soldAsAvailable: number;
   errorCount: number;
   /** Primeras filas válidas y primeros errores, para mostrar. */
   valid: LotInput[];
@@ -73,6 +96,7 @@ export async function previewLotImportAction(
     return {
       total: review.total,
       validCount: review.valid.length,
+      soldAsAvailable: review.soldAsAvailable,
       errorCount: review.errors.length,
       valid: review.valid.slice(0, 50),
       errors: review.errors.slice(0, 500),
@@ -83,9 +107,9 @@ export async function previewLotImportAction(
 export async function confirmLotImportAction(
   projectId: unknown,
   form: FormData,
-): Promise<ActionResult<{ imported: number }>> {
+): Promise<ActionResult<{ imported: number; soldAsAvailable: number }>> {
   return runProjectAction("confirmLotImport", WRITE_ROLES, projectId, async ({ db, session }) => {
     const expected = z.coerce.number().int().min(0).parse(form.get("expectedValid"));
-    return { imported: await importLotFile(db, session, await fileBytes(form), expected) };
+    return importLotFile(db, session, await fileBytes(form), expected);
   });
 }

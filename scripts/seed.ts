@@ -17,10 +17,13 @@ import {
   residents,
   staffMembers,
   staffProjectAccess,
+  invoiceNumberingRanges,
   users,
+  vatRates,
 } from "@/db/schema";
 import { todayInBogota } from "@/lib/dates";
 import { documentLast4, hashDocument } from "@/server/auth/crypto";
+import { trySealResidentDocument } from "@/server/crypto/pii";
 import { createPaymentIntent } from "@/server/payments/intents";
 import { safeErrorDetail } from "@/server/errors";
 import { processFinalTransaction } from "@/server/payments/webhook";
@@ -249,6 +252,8 @@ async function main(): Promise<void> {
       fullName: r.name,
       documentHash: hashDocument(secret, r.cedula),
       documentLast4: documentLast4(r.cedula),
+      // Cifrada con PII_ENCRYPTION_KEY (si falta, queda vacía y se guarda en su primer ingreso).
+      documentEncrypted: trySealResidentDocument({ projectId: PROJECT_ID, residentId: r.id }, r.cedula),
       phone: r.phone,
     })),
   );
@@ -265,6 +270,29 @@ async function main(): Promise<void> {
       createdBy: SEED_ACTOR,
     })),
   );
+  // Tarifa del IVA de la facturación (parámetro por proyecto con vigencia; hoy 19 %).
+  await db.insert(vatRates).values(
+    [PROJECT_ID, SECOND_PROJECT_ID].map((projectId) => ({
+      projectId,
+      validFrom: "2026-01-01",
+      ratePct: "19.00",
+      createdBy: SEED_ACTOR,
+    })),
+  );
+  // Resolución de numeración del set de pruebas de la DIAN (habilitación), solo en el primer proyecto.
+  // Su clave técnica va en DIAN_TEST_TECHNICAL_KEY, nunca en la base.
+  await db.insert(invoiceNumberingRanges).values({
+    projectId: PROJECT_ID,
+    resolutionNumber: "18760000001",
+    resolutionDate: "2019-01-19",
+    prefix: "SETP",
+    rangeFrom: 990_000_000,
+    rangeTo: 995_000_000,
+    validFrom: "2019-01-19",
+    validTo: "2030-01-19",
+    nextNumber: 990_000_000,
+    createdBy: SEED_ACTOR,
+  });
   // Cada cuota se genera el día 1 de su periodo, como en la operación real.
   await db.insert(fees).values(
     sold.flatMap((l) =>

@@ -80,12 +80,14 @@ test("el admin entra, importa lotes y ve los totales en Inicio", async ({ page }
   await expect(errors).toContainText("Fila 4La manzana 1, lote 2 está repetida");
   await expect(errors).toContainText("Fila 5Falta el área.");
   await expect(errors).toContainText("Fila 6La ubicación debe ser esquinero o medianero.");
+  // La fila "vendido" no trae residente: entra como disponible y el resumen lo dice.
+  await expect(page.getByText("1 lote marcado como vendido entra como disponible")).toBeVisible();
   await page.getByRole("button", { name: "Importar 3 lotes" }).click();
   await expect(page.getByText("3 lotes importados")).toBeVisible();
 
   await page.getByRole("link", { name: "Inicio", exact: true }).filter({ visible: true }).click();
-  await expect(totals).toContainText("Lotes disponibles2");
-  await expect(totals).toContainText("Lotes vendidos1");
+  await expect(totals).toContainText("Lotes disponibles3");
+  await expect(totals).toContainText("Lotes vendidos0");
   await expect(totals).toContainText("1.468,75 m²");
 });
 
@@ -98,14 +100,9 @@ test("el admin filtra y edita lotes, y registra un residente con la cédula enma
   await page.getByRole("button", { name: "Importar 3 lotes" }).click();
   await page.getByRole("link", { name: "Ver lotes" }).click();
   await expect(page.getByText("3 resultados")).toBeVisible();
+  // La importación no crea lotes vendidos sin residente.
   await page.getByLabel("Filtrar por estado").selectOption("sold");
-  await expect(page.getByText("1 resultado")).toBeVisible();
-  const href = await page.getByRole("link", { name: "Exportar a Excel" }).getAttribute("href");
-  const exported = await page.request.get(href ?? "");
-  expect(await readSheet(await exported.body())).toEqual([
-    ["Manzana", "Lote", "Área m²", "Ubicación", "Estado", "Residente"],
-    ["1", "1", 120.5, "Esquinero", "Vendido", "Sin asignar"],
-  ]);
+  await expect(page.getByText("0 resultados")).toBeVisible();
   await page.getByLabel("Filtrar por estado").selectOption("");
   await page.getByLabel("Buscar lote").fill("2-1");
   await expect(page).toHaveURL(/q=2-1/);
@@ -124,10 +121,10 @@ test("el admin filtra y edita lotes, y registra un residente con la cédula enma
   await page.getByRole("button", { name: "Crear residente" }).click();
   await page.getByLabel("Nombre completo").fill("Laura Gómez");
   await page.getByLabel("Cédula").fill("1020304050");
-  // El selector solo ofrece lotes disponibles y sin residente: la 1-1 está vendida.
+  // El selector solo ofrece lotes sin residente.
   await page.getByRole("combobox", { name: "Lote 1", exact: true }).click();
   const lotOptions = page.getByRole("listbox").getByRole("option");
-  await expect(lotOptions).toHaveText(["Manzana 1 · Lote 2", "Manzana 2 · Lote 1"]);
+  await expect(lotOptions).toHaveText(["Manzana 1 · Lote 1", "Manzana 1 · Lote 2", "Manzana 2 · Lote 1"]);
   await page.getByPlaceholder("Buscar: 4-12, manzana 4…").fill("2-1");
   await expect(lotOptions).toHaveCount(1);
   await lotOptions.getByText("Manzana 2 · Lote 1").click();
@@ -144,7 +141,7 @@ test("el admin filtra y edita lotes, y registra un residente con la cédula enma
   // La 2-1 quedó vendida y ya no se ofrece a otro residente.
   await page.getByRole("button", { name: "Crear residente" }).click();
   await page.getByRole("combobox", { name: "Lote 1", exact: true }).click();
-  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["Manzana 1 · Lote 2"]);
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveText(["Manzana 1 · Lote 1", "Manzana 1 · Lote 2"]);
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await page.goto("/admin/lotes?q=2-1");
@@ -244,12 +241,11 @@ test("el admin importa residentes: ve los errores, descarga la plantilla e impor
   });
   await page.getByRole("button", { name: "Revisar archivo" }).click();
   const errors = page.getByRole("region", { name: "Errores del archivo" });
-  await expect(errors.getByRole("listitem")).toHaveCount(4);
-  await expect(errors).toContainText("Fila 4La manzana 1, lote 1 está vendido y no tiene residente.");
+  await expect(errors.getByRole("listitem")).toHaveCount(3);
   await expect(errors).toContainText("Fila 5La manzana 1, lote 2 está repetido: ya aparece en la fila 2.");
   await expect(errors).toContainText("Fila 6La manzana 9, lote 9 no existe en el proyecto.");
   await expect(errors).toContainText("Fila 7Escribe el nombre completo.");
-  await expect(page.getByRole("button", { name: "Importar 1 residente" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Importar 2 residentes" })).toBeDisabled();
 
   await file.setInputFiles({ name: "residentes.csv", mimeType: "text/csv", buffer: Buffer.from(RESIDENTS) });
   await page.getByRole("button", { name: "Revisar archivo" }).click();
@@ -263,8 +259,50 @@ test("el admin importa residentes: ve los errores, descarga la plantilla e impor
   await page.getByRole("link", { name: "Ver residentes" }).click();
   await expect(page.getByText("María Gómez").filter({ visible: true })).toBeVisible();
   await expect(page.getByText("Pendiente").filter({ visible: true })).toBeVisible();
+  // Pasan a vendido al importar su residente.
   await page.goto("/admin/lotes?status=sold");
-  await expect(page.getByText("3 resultados")).toBeVisible();
+  await expect(page.getByText("2 resultados")).toBeVisible();
+});
+
+test("el admin pasa un lote a vendido agregando su residente", async ({ page }) => {
+  await signIn(page, "admin", "Proyecto de prueba");
+  await expect(page).toHaveURL(/\/admin$/);
+  await importLots(page);
+  await page.getByRole("button", { name: "Importar 3 lotes" }).click();
+  await expect(page.getByText("3 lotes importados")).toBeVisible();
+
+  await page.goto("/admin/lotes?q=1-1");
+  await page.getByRole("button", { name: "Editar manzana 1, lote 1" }).filter({ visible: true }).click();
+  const dialog = page.getByRole("dialog");
+  const section = dialog.getByRole("group", { name: "Residente del lote" });
+  await expect(section).toHaveCount(0);
+
+  // Al elegir "Vendido" aparece la sección obligatoria; sin residentes en el proyecto, se crea uno.
+  await dialog.getByLabel("Estado", { exact: true }).selectOption({ label: "Vendido" });
+  await expect(section).toBeVisible();
+  await expect(section.getByLabel("Crear un residente nuevo")).toBeChecked();
+  await dialog.getByRole("button", { name: "Guardar" }).click();
+  await expect(dialog.getByLabel("Nombre completo")).toHaveAttribute("aria-invalid", "true");
+  await expect(dialog).toBeVisible();
+
+  await dialog.getByLabel("Nombre completo").fill("Pedro Ruiz");
+  await dialog.getByLabel("Cédula").fill("79000111");
+  await dialog.getByLabel("Fecha").fill("2026-12-01");
+  await dialog.getByLabel("Medio").selectOption("paper");
+  await dialog.getByRole("button", { name: "Guardar" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("Pedro Ruiz").filter({ visible: true })).toBeVisible();
+  await expect(page.locator("body")).not.toContainText("79000111");
+
+  // Queda vendido con su residente, también en la exportación.
+  await page.goto("/admin/lotes?status=sold");
+  await expect(page.getByText("1 resultado")).toBeVisible();
+  const href = await page.getByRole("link", { name: "Exportar a Excel" }).getAttribute("href");
+  const exported = await page.request.get(href ?? "");
+  expect(await readSheet(await exported.body())).toEqual([
+    ["Manzana", "Lote", "Área m²", "Ubicación", "Estado", "Residente"],
+    ["1", "1", 120.5, "Esquinero", "Vendido", "Pedro Ruiz"],
+  ]);
 });
 
 test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven bloqueadas", async ({ page }) => {

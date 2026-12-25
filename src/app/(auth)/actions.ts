@@ -44,6 +44,7 @@ export async function residentLoginAction(input: unknown): Promise<LoginActionRe
 
     const { token, expiresAt } = await recordResidentLogin(deps.db, {
       ...target,
+      cedula: parsed.data.cedula,
       now: deps.now(),
       limits: { maxHours: env.RESIDENT_SESSION_MAX_HOURS, idleMinutes: env.RESIDENT_SESSION_IDLE_MINUTES },
     });

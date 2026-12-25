@@ -26,7 +26,7 @@ const plural = (n: number, one: string, many: string) =>
 export function LotImport({ projectId }: { projectId: string }) {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
-  const [imported, setImported] = useState<number | null>(null);
+  const [imported, setImported] = useState<{ imported: number; soldAsAvailable: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const input = useRef<HTMLInputElement>(null);
@@ -62,7 +62,7 @@ export function LotImport({ projectId }: { projectId: string }) {
           setError(result.error);
           return;
         }
-        setImported(result.data.imported);
+        setImported(result.data);
         setFile(null);
         if (input.current) input.current.value = "";
       } catch {
@@ -79,7 +79,8 @@ export function LotImport({ projectId }: { projectId: string }) {
         <Label htmlFor="lot-file">Archivo de Excel (.xlsx) o CSV</Label>
         <p id="lot-file-hint" className="mt-1 text-sm text-muted-foreground">
           La primera fila lleva los títulos: manzana, lote, área m², ubicación (esquinero o
-          medianero) y estado (disponible o vendido). Las demás columnas se ignoran.
+          medianero) y estado (disponible o vendido). Las demás columnas se ignoran. Un lote vendido siempre
+          tiene residente: los vendidos entran como disponibles hasta que se les asigna.
         </p>
         <div className="mt-3 flex flex-col gap-3 sm:flex-row">
           <Input
@@ -111,10 +112,13 @@ export function LotImport({ projectId }: { projectId: string }) {
           role="status"
           className="flex flex-col items-start gap-3 rounded-2xl bg-mint p-5 text-mint-ink sm:flex-row sm:items-center sm:justify-between"
         >
-          <p className="flex items-center gap-2 font-semibold">
-            <CircleCheck className="size-5 shrink-0" />
-            {plural(imported, "lote importado", "lotes importados")}
-          </p>
+          <div>
+            <p className="flex items-center gap-2 font-semibold">
+              <CircleCheck className="size-5 shrink-0" />
+              {plural(imported.imported, "lote importado", "lotes importados")}
+            </p>
+            {imported.soldAsAvailable > 0 ? <SoldAsAvailable count={imported.soldAsAvailable} /> : null}
+          </div>
           <Button asChild variant="outline">
             <Link href="/admin/lotes">Ver lotes</Link>
           </Button>
@@ -129,6 +133,7 @@ export function LotImport({ projectId }: { projectId: string }) {
                 {plural(preview.validCount, "fila válida", "filas válidas")} de{" "}
                 {preview.total.toLocaleString("es-CO")}
               </p>
+              {preview.soldAsAvailable > 0 ? <SoldAsAvailable count={preview.soldAsAvailable} /> : null}
               {preview.errorCount > 0 ? (
                 <p className="text-sm text-muted-foreground">
                   {plural(
@@ -202,5 +207,17 @@ export function LotImport({ projectId }: { projectId: string }) {
         </>
       ) : null}
     </div>
+  );
+}
+
+/** Las filas "vendido" no traen residente: entran disponibles y pasan a vendido al asignarlo. */
+function SoldAsAvailable({ count }: { count: number }) {
+  return (
+    <p className="text-sm">
+      {count === 1
+        ? "1 lote marcado como vendido entra como disponible porque no tiene residente."
+        : `${count.toLocaleString("es-CO")} lotes marcados como vendidos entran como disponibles porque no tienen residente.`}{" "}
+      Pasan a vendido al importar o asignar su residente.
+    </p>
   );
 }

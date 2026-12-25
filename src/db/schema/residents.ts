@@ -38,6 +38,12 @@ export const residents = mysqlTable(
     documentHash: char("document_hash", { length: 64 }).notNull(),
     /** Últimos 4 dígitos, solo para mostrar (`•••• 4050`). */
     documentLast4: char("document_last4", { length: 4 }).notNull(),
+    /**
+     * Cédula cifrada con AES-256-GCM (`src/server/crypto/pii.ts`): versión de la
+     * llave, IV aleatorio, etiqueta y cifrado. Solo la abre la facturación. Null
+     * hasta que se importa, se edita o el residente ingresa al portal.
+     */
+    documentEncrypted: varchar("document_encrypted", { length: 255 }),
     /** Celular en formato E.164 (`+573001234567`). Opcional. */
     phone: varchar("phone", { length: 16 }),
     email: text("email"),

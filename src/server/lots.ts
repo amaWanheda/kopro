@@ -1,20 +1,29 @@
 import "server-only";
 
-import { and, count, eq, inArray, isNull, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 
-import { PAGE_SIZE } from "@/config/lots";
+import { PAGE_SIZE, type ResidentRelation } from "@/config/lots";
 import { EXPORT_ROLES, WRITE_ROLES } from "@/config/roles";
 import { adjustments, fees, lotResidents, lots, payments, residents } from "@/db/schema";
+import type { CurrentFeeChoice } from "@/lib/current-fee";
 import { toBogotaDay } from "@/lib/dates";
-import { formatCOP } from "@/lib/money";
-import type { LotFilters, LotInput } from "@/lib/validation/lot";
+import type { LotFilters, LotInput, LotResidentChoice } from "@/lib/validation/lot";
 
 import { recordAudit } from "./audit";
+import { revokeResidentSessions } from "./auth/resident-sessions";
 import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
 import { toSafeInteger } from "./db-values";
 import { uniqueViolation, UserError } from "./errors";
 import { balanceSnapshot, type LotBalanceSnapshot } from "./lot-balance";
+import { naturalKey, naturalOrder } from "./lot-order";
+import { balanceMessage, UNCONFIRMED } from "./lot-release";
+import {
+  addLotToResident,
+  createResidentInTx,
+  lockActiveResident,
+  rejectDuplicate as rejectResidentDuplicate,
+} from "./residents";
 import { assertRole } from "./session";
 import { inTransaction } from "./transaction";
 
@@ -31,15 +40,16 @@ export type LotRow = LotInput & { id: string };
 
 /**
  * Fila del listado y de la exportación. `residentName` solo viene en los lotes
- * vendidos: `null` en uno vendido significa "sin asignar". Solo el nombre:
- * nada de cédula ni teléfono.
+ * vendidos: `null` en uno vendido significa "falta residente" (datos viejos).
+ * Solo el nombre: nada de cédula ni teléfono. `residentId`: el residente del
+ * lote (para reemplazarlo desde el formulario), venga o no el nombre.
  */
-export type LotListRow = LotRow & { residentName: string | null };
+export type LotListRow = LotRow & { residentId: string | null; residentName: string | null };
 
 /** Nombre del residente asignado, solo si el lote está vendido. */
 const residentName = sql<string | null>`case when ${lots.status} = 'sold' then ${residents.fullName} end`;
 
-const listColumns = { ...columns, residentName };
+const listColumns = { ...columns, residentId: lotResidents.residentId, residentName };
 
 /** Joins del residente asignado (máximo uno por lote), siempre del mismo proyecto que el lote. */
 const lotResidentOn = and(eq(lotResidents.lotId, lots.id), eq(lotResidents.projectId, lots.projectId));
@@ -69,17 +79,7 @@ function likeContains(text: string): string {
   return `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 }
 
-/**
- * Orden natural de una columna de manzana o lote: 2 antes que 10, y las que
- * empiezan con letra al final (sin número inicial: `nulls last`, que MariaDB no tiene).
- */
-export function naturalKey(column: AnyColumn): SQL[] {
-  const leadingNumber = sql`cast(nullif(regexp_substr(${column}, '^[0-9]+'), '') as unsigned)`;
-  return [sql`${leadingNumber} is null`, leadingNumber, sql`${column}`];
-}
-
-/** Orden natural: 2 antes que 10, y las manzanas con letra al final. */
-export const naturalOrder = [lots.blockNumber, lots.lotNumber].flatMap(naturalKey);
+export { naturalKey, naturalOrder } from "./lot-order";
 
 function whereLots(
   projectId: string,
@@ -205,10 +205,117 @@ async function rejectDuplicate<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function createLot(db: Db, session: ProjectSession, input: LotInput): Promise<string> {
+/** Residente que se asigna al guardar el lote, y lo necesario para hacerlo. */
+export type LotResidentOptions = {
+  /** Sin él (o `none`), el lote no recibe residente: entonces no puede quedar vendido sin uno. */
+  resident?: LotResidentChoice;
+  /**
+   * Residente que el formulario vio en el lote (`null`: ninguno). Si al
+   * guardar es otro, no se reemplaza. Sin él no se compara.
+   */
+  expectedResidentId?: string | null;
+  /** Cuota del mes en curso del lote, si el mes ya está generado. */
+  currentFee?: CurrentFeeChoice;
+  /** Secreto del hash de la cédula: solo para un residente nuevo. */
+  secret?: string;
+  now?: Date;
+};
+
+const RESIDENT_REQUIRED = "Un lote vendido debe tener un residente. Agrega el residente para continuar.";
+const RESIDENT_ONLY_SOLD = "Para asignarle un residente, deja el lote como vendido.";
+const RESIDENT_CHANGED =
+  "El residente de este lote cambió mientras editabas. Cierra el formulario y vuelve a abrirlo.";
+
+type AssignChoice = Exclude<LotResidentChoice, { residentMode: "none" }>;
+type Holder = { residentId: string; relation: ResidentRelation };
+
+/** Residente del lote (como máximo uno), dentro del proyecto. */
+async function lotHolder(db: Db, projectId: string, lotId: string, lock: boolean): Promise<Holder | null> {
+  const query = db
+    .select({ residentId: lotResidents.residentId, relation: lotResidents.relation })
+    .from(lotResidents)
+    .where(and(eq(lotResidents.projectId, projectId), eq(lotResidents.lotId, lotId)));
+  const [holder] = await (lock ? query.for("update") : query);
+  return holder ?? null;
+}
+
+/**
+ * Asigna al lote ya guardado (y vendido) el residente elegido, en la
+ * transacción de quien llama. Si tenía otro, lo reemplaza: el lote sigue
+ * vendido, al anterior se le cierran las sesiones con ese lote y queda auditado.
+ */
+async function assignLotResident(
+  tx: Db,
+  session: ProjectSession,
+  lotId: string,
+  holder: Holder | null,
+  choice: AssignChoice,
+  { currentFee, secret, now = new Date() }: LotResidentOptions,
+): Promise<void> {
+  const { projectId } = session;
+  if (choice.residentMode === "existing" && holder?.residentId === choice.residentId) return;
+  if (holder) {
+    await revokeResidentSessions(tx, { projectId, residentId: holder.residentId, lotIds: [lotId] });
+    await tx.delete(lotResidents).where(and(eq(lotResidents.projectId, projectId), eq(lotResidents.lotId, lotId)));
+    await recordAudit(tx, session, {
+      projectId,
+      action: "lot.unassigned",
+      entityType: "lot",
+      entityId: lotId,
+      before: { status: "sold", residentId: holder.residentId, relation: holder.relation },
+      // Se reemplaza en la misma operación: el lote nunca queda vendido sin residente.
+      after: { status: "sold", residentId: null, replaced: true },
+    });
+  }
+  const feeOptions = { today: toBogotaDay(now), currentFee: () => currentFee };
+  if (choice.residentMode === "existing") {
+    await addLotToResident(tx, session, choice.residentId, { lotId, relation: choice.relation }, feeOptions);
+    return;
+  }
+  if (!secret) throw new Error("Falta el secreto de la cédula para crear el residente.");
+  const { fullName, cedula, phone, email, consentDate, consentChannel, relation } = choice;
+  await createResidentInTx(
+    tx,
+    { session, secret, now },
+    { fullName, cedula, phone, email, consentDate, consentChannel, lots: [{ lotId, relation }] },
+    currentFee,
+  );
+}
+
+/** Errores de unicidad del lote y del residente nuevo, con su mensaje. */
+const rejectDuplicates = <T>(work: () => Promise<T>) => rejectDuplicate(() => rejectResidentDuplicate(work));
+
+/**
+ * Comprueba la regla "un lote vendido siempre tiene residente" antes de
+ * escribir. Devuelve el residente que se asignará, o null.
+ */
+function residentToAssign(
+  status: LotInput["status"],
+  holder: Holder | null,
+  { resident, expectedResidentId }: LotResidentOptions,
+): AssignChoice | null {
+  const choice = resident && resident.residentMode !== "none" ? resident : null;
+  if (choice && status !== "sold") throw new UserError(RESIDENT_ONLY_SOLD, "status");
+  if (choice && expectedResidentId !== undefined && (holder?.residentId ?? null) !== expectedResidentId) {
+    throw new UserError(RESIDENT_CHANGED);
+  }
+  if (status === "sold" && !holder && !choice) throw new UserError(RESIDENT_REQUIRED, "residentMode");
+  return choice;
+}
+
+/** Crea un lote. Si queda vendido, con su residente, en la misma transacción. */
+export async function createLot(
+  db: Db,
+  session: ProjectSession,
+  input: LotInput,
+  options: LotResidentOptions = {},
+): Promise<string> {
   assertRole(session, WRITE_ROLES);
-  return rejectDuplicate(() =>
+  return rejectDuplicates(() =>
     inTransaction(db, async (tx) => {
+      const choice = residentToAssign(input.status, null, options);
+      // Primero el residente y luego el lote, como en Residentes: dos cambios a la vez no se bloquean.
+      if (choice?.residentMode === "existing") await lockActiveResident(tx, session.projectId, choice.residentId);
       // MariaDB no tiene `returning` en Drizzle: el id se genera aquí y se relee la fila
       // (con los valores tal como quedaron guardados, p. ej. el área con dos decimales).
       const newId = crypto.randomUUID();
@@ -223,6 +330,7 @@ export async function createLot(db: Db, session: ProjectSession, input: LotInput
         entityId: id,
         after,
       });
+      if (choice) await assignLotResident(tx, session, id, null, choice, options);
       return id;
     }),
   );
@@ -241,7 +349,6 @@ export type LotUpdateWarning =
 const WITH_RESIDENT =
   "Este lote tiene un residente asignado. Quítalo en Residentes antes de pasarlo a disponible.";
 const KEPT = "Las cuotas y los pagos se conservan.";
-const UNCONFIRMED = "Revisa los avisos de este cambio y confírmalos antes de guardar.";
 
 /** ¿Hay al menos una fila del lote en la tabla? Siempre dentro del proyecto. */
 async function hasRows(
@@ -258,21 +365,6 @@ async function hasRows(
   return rows.length > 0;
 }
 
-function balanceMessage(balance: LotBalanceSnapshot): string | null {
-  if (!balance.ok) {
-    return "No se pudo calcular el saldo del lote porque falta un parámetro de mora. El próximo residente asignado recibirá el saldo que tenga.";
-  }
-  const owed = balance.capital + balance.interest;
-  const debt = `una deuda de ${formatCOP(owed)} (capital ${formatCOP(balance.capital)}, mora ${formatCOP(balance.interest)})`;
-  const credit = `un saldo a favor de ${formatCOP(balance.credit)}`;
-  if (owed > 0 && balance.credit > 0) {
-    return `El lote queda disponible con ${debt} y ${credit}. El próximo residente asignado los recibirá.`;
-  }
-  if (owed > 0) return `El lote queda disponible con ${debt}. El próximo residente asignado la recibirá.`;
-  if (balance.credit > 0) return `El lote queda disponible con ${credit}. El próximo residente asignado lo recibirá.`;
-  return null;
-}
-
 /**
  * Revisa una edición sobre el lote tal como está (`current`) y devuelve sus
  * avisos. Lanza `UserError` (campo `status`) si un lote vendido con residente
@@ -285,13 +377,8 @@ async function lotUpdateWarnings(
   current: LotRow,
   input: LotInput,
   asOf: string,
-  { lockResident }: { lockResident: boolean },
+  hasResident: boolean,
 ): Promise<LotUpdateWarning[]> {
-  const holderQuery = db
-    .select({ residentId: lotResidents.residentId })
-    .from(lotResidents)
-    .where(and(eq(lotResidents.projectId, projectId), eq(lotResidents.lotId, current.id)));
-  const hasResident = (await (lockResident ? holderQuery.for("update") : holderQuery)).length > 0;
 
   const releases = current.status === "sold" && input.status === "available";
   if (releases && hasResident) throw new UserError(WITH_RESIDENT, "status");
@@ -336,54 +423,68 @@ export async function previewLotUpdate(
     .from(lots)
     .where(and(eq(lots.id, lotId), eq(lots.projectId, session.projectId)));
   if (!current) throw new UserError(NOT_IN_PROJECT);
-  return lotUpdateWarnings(db, session.projectId, current, input, toBogotaDay(now), { lockResident: false });
+  const holder = await lotHolder(db, session.projectId, lotId, false);
+  return lotUpdateWarnings(db, session.projectId, current, input, toBogotaDay(now), holder !== null);
 }
 
 /**
  * Edita un lote. Recalcula los avisos con el lote bloqueado: si alguno no
  * viene en `accepted`, no guarda nada (la regla no depende del formulario).
+ * Si queda vendido sin residente, exige el residente elegido y lo asigna (o
+ * reemplaza al que tenía) en la misma transacción: si algo falla, no cambia nada.
  */
 export async function updateLot(
   db: Db,
   session: ProjectSession,
   lotId: string,
   input: LotInput,
-  { accepted = [], now = new Date() }: { accepted?: readonly LotUpdateWarningKind[]; now?: Date } = {},
+  options: LotResidentOptions & { accepted?: readonly LotUpdateWarningKind[] } = {},
 ): Promise<void> {
   assertRole(session, WRITE_ROLES);
-  const where = and(eq(lots.id, lotId), eq(lots.projectId, session.projectId));
-  await rejectDuplicate(() =>
+  const { accepted = [], now = new Date() } = options;
+  const { projectId } = session;
+  const where = and(eq(lots.id, lotId), eq(lots.projectId, projectId));
+  await rejectDuplicates(() =>
     inTransaction(db, async (tx) => {
+      // Primero el residente y luego el lote, como en Residentes: dos cambios a la vez no se bloquean.
+      const chosen = options.resident;
+      if (chosen?.residentMode === "existing") await lockActiveResident(tx, projectId, chosen.residentId);
       const [current] = await tx.select(columns).from(lots).where(where).for("update");
       if (!current) throw new UserError(NOT_IN_PROJECT);
-      // Con el lote bloqueado, una asignación simultánea espera o ya se ve aquí.
-      const warnings = await lotUpdateWarnings(tx, session.projectId, current, input, toBogotaDay(now), {
-        lockResident: true,
-      });
+      // Con el lote bloqueado, una asignación o una retirada simultánea espera o ya se ve aquí.
+      const holder = await lotHolder(tx, projectId, lotId, true);
+      const choice = residentToAssign(input.status, holder, options);
+      const warnings = await lotUpdateWarnings(tx, projectId, current, input, toBogotaDay(now), holder !== null);
       if (warnings.some((w) => !accepted.includes(w.kind))) throw new UserError(UNCONFIRMED);
       // La fila está bloqueada: se actualiza y se relee (sin cambios, MariaDB informa 0 filas afectadas).
       await tx.update(lots).set(input).where(where);
       const [updated] = await tx.select(columns).from(lots).where(where);
       if (!updated) throw new Error("No se actualizó el lote.");
-      if (JSON.stringify(current) === JSON.stringify(updated)) return;
-      const { id, ...before } = current;
-      const after: Partial<LotRow> = { ...updated };
-      delete after.id;
-      await recordAudit(tx, session, {
-        projectId: session.projectId,
-        action: "lot.updated",
-        entityType: "lot",
-        entityId: id,
-        before,
-        after,
-      });
+      if (JSON.stringify(current) !== JSON.stringify(updated)) {
+        const { id, ...before } = current;
+        const after: Partial<LotRow> = { ...updated };
+        delete after.id;
+        await recordAudit(tx, session, {
+          projectId,
+          action: "lot.updated",
+          entityType: "lot",
+          entityId: id,
+          before,
+          after,
+        });
+      }
+      if (choice) await assignLotResident(tx, session, lotId, holder, choice, { ...options, now });
     }),
   );
 }
 
 const CHUNK = 500;
 
-/** Inserta todos los lotes o ninguno, cada uno con su registro en la bitácora. */
+/**
+ * Inserta todos los lotes o ninguno, cada uno con su registro en la bitácora.
+ * Siempre como disponibles: la importación no trae residentes y un lote
+ * vendido no puede quedar sin uno. Pasan a vendido al asignarles residente.
+ */
 export async function insertImportedLots(
   db: Db,
   session: ProjectSession,
@@ -395,6 +496,7 @@ export async function insertImportedLots(
       for (let i = 0; i < rows.length; i += CHUNK) {
         const chunk = rows.slice(i, i + CHUNK).map((r) => ({
           ...r,
+          status: "available" as const,
           id: crypto.randomUUID(),
           projectId: session.projectId,
         }));

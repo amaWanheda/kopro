@@ -24,11 +24,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import type { ActionResult } from "@/lib/action-result";
+import type { ReviewNotice } from "@/lib/review-notice";
 
 const FieldErrors = createContext<Record<string, string>>({});
 
-/** Aviso que hay que confirmar antes de guardar. `kind` se devuelve al servidor al confirmar. */
-export type ReviewNotice = { kind: string; message: string };
+export type { ReviewNotice };
 
 /**
  * Formulario en un diálogo: valida el servidor y muestra el mensaje en cada campo.
@@ -63,7 +63,7 @@ export function FormDialog<T>({
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
-    const accepted = notices?.map((n) => n.kind) ?? [];
+    const accepted = [...new Set(notices?.map((n) => n.kind))];
     const mustReview = review !== undefined && notices === null;
     setError(null);
     startTransition(async () => {
@@ -118,8 +118,9 @@ export function FormDialog<T>({
                 <TriangleAlert className="size-4 shrink-0" aria-hidden /> Revisa antes de guardar
               </p>
               <ul className="mt-1 flex flex-col gap-1">
-                {notices.map((n) => (
-                  <li key={n.kind}>{n.message}</li>
+                {notices.map((n, i) => (
+                  // Puede haber varios avisos del mismo tipo (p. ej. un lote por aviso).
+                  <li key={`${n.kind}-${i}`}>{n.message}</li>
                 ))}
               </ul>
             </div>

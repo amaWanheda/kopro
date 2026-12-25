@@ -3,6 +3,7 @@ import { z } from "zod";
 import { LOT_LOCATIONS, LOT_STATUSES } from "@/config/lots";
 
 import { lotPart } from "./login";
+import { newResidentSchema, relationSchema } from "./resident";
 
 /**
  * Área en m² como texto, con coma o punto decimal y sin separador de miles:
@@ -29,6 +30,39 @@ export const lotSchema = z.object({
 });
 
 export type LotInput = z.infer<typeof lotSchema>;
+
+/**
+ * Residente que el formulario de Lotes asigna al lote vendido: ninguno, uno
+ * existente del proyecto (el servidor comprueba que lo sea) o uno nuevo, con
+ * los mismos campos y validaciones del formulario de Residentes.
+ */
+export const lotResidentSchema = z.preprocess(
+  (v) => {
+    // Sin la sección (o sin elegir): ninguno. El servidor decide si hacía falta.
+    const data: Record<string, unknown> = typeof v === "object" && v !== null ? { ...v } : {};
+    return data.residentMode ? data : { ...data, residentMode: "none" };
+  },
+  z.discriminatedUnion(
+    "residentMode",
+    [
+      z.object({ residentMode: z.literal("none") }),
+      z.object({
+        residentMode: z.literal("existing"),
+        residentId: z.uuid("Elige el residente de la lista."),
+        relation: relationSchema,
+      }),
+      newResidentSchema.extend({ residentMode: z.literal("new"), relation: relationSchema }),
+    ],
+    "Elige si el residente ya existe o es nuevo.",
+  ),
+);
+
+export type LotResidentChoice = z.infer<typeof lotResidentSchema>;
+
+/** Residente que el formulario vio en el lote (vacío: ninguno). Si cambió al guardar, no se reemplaza. */
+export const expectedResidentSchema = z.object({
+  currentResidentId: z.preprocess((v) => (v === "" || v === undefined ? null : v), z.uuid().nullable()),
+});
 
 /** Filtros de la URL: un valor inválido se ignora en vez de romper la página. */
 export const lotFiltersSchema = z.object({

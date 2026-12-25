@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Esquema envoltorio de Kopro (no es de la DIAN): junta el esquema UBL 2.1 de la
+  factura con el de las extensiones DIAN, para que la validación (contenido lax de
+  ext:ExtensionContent) también compruebe sts:DianExtensions.
+-->
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">
+  <xsd:import namespace="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" schemaLocation="maindoc/UBL-Invoice-2.1.xsd"/>
+  <xsd:import namespace="dian:gov:co:facturaelectronica:Structures-2-1" schemaLocation="maindoc/DIAN_UBL_Structures.xsd"/>
+</xsd:schema>

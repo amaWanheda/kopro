@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createResidentSchema,
@@ -9,13 +9,14 @@ import {
 import { sharedPanelDb, LOT_1, LOT_OTHER_PROJECT, P1, P2, panelSession } from "@/test/panel";
 
 import { createResidentSession, findResidentSession } from "./auth/resident-sessions";
-import { createResident, listFreeLots, listResidents, updateResident } from "./residents";
+import { openResidentDocument } from "./crypto/pii";
+import { createResident, listFreeLots, listResidents, previewResidentUpdate, updateResident } from "./residents";
 import { ForbiddenError } from "./session";
 
 const panelDb = sharedPanelDb();
 
 const CEDULA = "1020304050";
-/** En P1: la 4-12 (LOT_1) está vendida sin residente; la 10-2 y la 4-2 están disponibles. */
+/** En P1: la 4-12 (LOT_1) está vendida sin residente (datos viejos); la 10-2 y la 4-2 están disponibles. */
 const LOT_10_2 = "20000000-0000-4000-8000-000000000002";
 const LOT_4_2 = "20000000-0000-4000-8000-000000000003";
 const form = {
@@ -127,12 +128,15 @@ describe("createResident", () => {
     expect(await ctx.audit()).toEqual(before);
   });
 
-  it("rechaza un lote vendido sin residente con un mensaje claro", async () => {
+  it("asigna un lote vendido sin residente (datos viejos) para corregirlo", async () => {
     const lots = [{ lotId: LOT_1, relation: "owner" }];
-    await expect(createResident(deps(), create({ lots }))).rejects.toThrow(
-      "La manzana 4, lote 12 está vendido y no tiene residente. Revisa su estado en Lotes antes de asignarlo.",
-    );
-    expect((await ctx.sql.query(`select 1 from residents`)).rows).toHaveLength(0);
+    const id = await createResident(deps(), create({ lots }));
+    expect(await status(LOT_1)).toBe("sold");
+    expect((await ctx.audit()).find((a) => a.action === "lot.assigned")).toMatchObject({
+      entity_id: LOT_1,
+      before: { status: "sold", residentId: null },
+      after: { status: "sold", residentId: id },
+    });
   });
 
   it("la base impide dos residentes en el mismo lote aunque falle la validación", async () => {
@@ -195,12 +199,35 @@ describe("updateResident", () => {
       ).token;
     const removedLot = await open(LOT_10_2);
     const keptLot = await open(LOT_4_2);
-    await updateResident(deps(), id, update({ lots: [{ lotId: LOT_4_2, relation: "owner" }] }));
+    await updateResident(deps(), id, update({ lots: [{ lotId: LOT_4_2, relation: "owner" }] }), undefined, ["release"]);
     const lotsWithSession = (await ctx.sql.query<{ lot_id: string }>(`select lot_id from resident_sessions`)).rows;
     expect(lotsWithSession).toEqual([{ lot_id: LOT_4_2 }]);
     const find = (token: string) => findResidentSession(ctx.db, { token, now: new Date(), idleMinutes: 480 });
     expect(await find(removedLot)).toBeNull();
     expect(await find(keptLot)).not.toBeNull();
+  });
+
+  it("guarda la cédula cifrada al crear y la reemplaza al cambiar la cédula", async () => {
+    const key = Buffer.alloc(32, 6);
+    const keyring = new Map([[1, key]]);
+    vi.stubEnv("PII_ENCRYPTION_KEY", key.toString("base64"));
+    try {
+      const id = await createResident(deps(), create());
+      const sealed = async () =>
+        (await ctx.sql.query<{ s: string }>(`select document_encrypted s from residents where id = ?`, [id])).rows[0]?.s ?? "";
+      const open = async () => openResidentDocument({ projectId: P1, residentId: id }, await sealed(), keyring);
+      expect(await open()).toBe(CEDULA);
+
+      const first = await sealed();
+      await updateResident(deps(), id, update({ phone: "" }));
+      expect(await sealed()).toBe(first);
+
+      await updateResident(deps(), id, update({ cedula: "79000111" }));
+      expect(await open()).toBe("79000111");
+      expect(JSON.stringify(await ctx.audit())).not.toMatch(/1020304050|79000111/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("conserva la cédula en blanco, cambia lotes y audita antes/después", async () => {
@@ -253,26 +280,64 @@ describe("updateResident", () => {
     ]);
   });
 
-  it("al editar rechaza un lote vendido sin residente, pero conserva los que ya tenía", async () => {
+  it("al editar asigna un lote vendido sin residente y conserva los que ya tenía", async () => {
     const id = await createResident(deps(), create());
     // La 10-2 ya está vendida (es suya): seguir teniéndola no es un error.
     await updateResident(deps(), id, update({ fullName: "María G." }));
     const lots = [...form.lots, { lotId: LOT_1, relation: "owner" }];
-    await expect(updateResident(deps(), id, update({ lots }))).rejects.toThrow(/está vendido y no tiene residente/);
+    await updateResident(deps(), id, update({ lots }));
+    expect(await status(LOT_1)).toBe("sold");
+    expect((await listResidents(ctx.db, panelSession("admin"), filters())).rows[0]?.lots).toHaveLength(2);
   });
 
-  it("quitar un lote lo audita; el lote sigue vendido", async () => {
+  it("quitarle a un lote su último residente lo pasa a disponible en la misma operación, auditado", async () => {
     const id = await createResident(
       deps(),
       create({ lots: [...form.lots, { lotId: LOT_4_2, relation: "owner" }] }),
     );
-    await updateResident(deps(), id, update());
+    await updateResident(deps(), id, update(), undefined, ["release"]);
     const log = await ctx.audit();
     expect(log.find((a) => a.action === "lot.unassigned")).toMatchObject({
       entity_id: LOT_4_2,
-      before: { status: "sold", residentId: id, relation: "owner" },
-      after: { status: "sold", residentId: null },
+      before: { status: "sold", residentId: id, relation: "owner", balance: { ok: true } },
+      after: { status: "available", residentId: null },
     });
+    expect(await status(LOT_4_2)).toBe("available");
+    expect(await status(LOT_10_2)).toBe("sold");
+    expect(JSON.stringify(log)).not.toMatch(/1020304050/);
+  });
+
+  it("avisa antes qué lotes pasarán a disponible y con qué saldo; sin confirmarlo no guarda nada", async () => {
+    const id = await createResident(
+      deps(),
+      create({ lots: [...form.lots, { lotId: LOT_4_2, relation: "owner" }] }),
+    );
+    await ctx.sql.exec(`
+      insert into ibc_rates (month, rate_pct, recorded_by) values ('2026-12-01', 16.6667, '90000000-0000-4000-8000-000000000001');
+      insert into fees (id, project_id, lot_id, period, kind, amount, assembly_reference, created_by, created_at) values
+        (uuid(), '${P1}', '${LOT_4_2}', '2026-12-01', 'ordinary', 348000, 'Acta 12', '90000000-0000-4000-8000-000000000001', '2026-12-01 12:00:00');
+    `);
+    const before = await ctx.audit();
+    expect(await previewResidentUpdate(ctx.db, panelSession("admin"), id, update(), "2026-12-18")).toEqual([
+      {
+        kind: "release",
+        message:
+          "La manzana 4, lote 2 quedará sin residente y pasará a disponible. El lote queda disponible con una deuda de $351.618 (capital $348.000, mora $3.618). El próximo residente asignado la recibirá.",
+      },
+    ]);
+    // Sin cambios de lotes no hay aviso.
+    expect(
+      await previewResidentUpdate(ctx.db, panelSession("admin"), id, update({ lots: [...form.lots, { lotId: LOT_4_2, relation: "owner" }] }), "2026-12-18"),
+    ).toEqual([]);
+    await expect(updateResident(deps(), id, update())).rejects.toThrow(/Revisa los avisos/);
+    expect(await status(LOT_4_2)).toBe("sold");
+    expect(await ctx.audit()).toEqual(before);
+  });
+
+  it("cambiar un lote por otro: el que deja pasa a disponible y el nuevo a vendido", async () => {
+    const id = await createResident(deps(), create());
+    await updateResident(deps(), id, update({ lots: [{ lotId: LOT_4_2, relation: "owner" }] }), undefined, ["release"]);
+    expect(await status(LOT_10_2)).toBe("available");
     expect(await status(LOT_4_2)).toBe("sold");
   });
 
@@ -308,14 +373,16 @@ it.each(["consejo", "contador"] as const)("%s solo lee residentes", async (role)
 });
 
 describe("listFreeLots", () => {
-  it("solo lista los lotes disponibles y sin residente del proyecto de la sesión", async () => {
+  it("solo lista los lotes sin residente del proyecto de la sesión (también los vendidos sin él)", async () => {
     expect(await listFreeLots(ctx.db, panelSession("admin"))).toEqual([
       { id: LOT_4_2, blockNumber: "4", lotNumber: "2" },
+      { id: LOT_1, blockNumber: "4", lotNumber: "12" },
       { id: LOT_10_2, blockNumber: "10", lotNumber: "2" },
     ]);
     await createResident(deps(), create());
     expect(await listFreeLots(ctx.db, panelSession("admin"))).toEqual([
       { id: LOT_4_2, blockNumber: "4", lotNumber: "2" },
+      { id: LOT_1, blockNumber: "4", lotNumber: "12" },
     ]);
     expect(await listFreeLots(ctx.db, panelSession("admin", P2))).toEqual([
       { id: LOT_OTHER_PROJECT, blockNumber: "4", lotNumber: "12" },
@@ -325,7 +392,7 @@ describe("listFreeLots", () => {
   it("no lista un lote disponible que ya tiene residente (datos viejos)", async () => {
     const id = await createResident(deps(), create());
     await ctx.sql.exec(`update lots set status = 'available' where id = '${LOT_10_2}'`);
-    expect((await listFreeLots(ctx.db, panelSession("admin"))).map((l) => l.id)).toEqual([LOT_4_2]);
+    expect((await listFreeLots(ctx.db, panelSession("admin"))).map((l) => l.id)).toEqual([LOT_4_2, LOT_1]);
     // Y si se lo asigna a otro, sigue rechazado.
     await expect(
       createResident(deps(), create({ cedula: "79000111" })),

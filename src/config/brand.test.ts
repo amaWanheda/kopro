@@ -34,8 +34,8 @@ describe("marca", () => {
     expect(brandSchema.safeParse(brand).success).toBe(true);
     expect(brand).toMatchObject({
       name: "SERVIGESTION PROCAMPESTRE",
-      legalName: "SERVIGESTION PROCAMPESTRE S.A.S.",
-      copyrightHolder: "SERVIGESTION PROCAMPESTRE S.A.S.",
+      legalName: "SERVIGESTIÓN PROCAMPESTRE S.A.S.",
+      copyrightHolder: "SERVIGESTIÓN PROCAMPESTRE S.A.S.",
       developer: "Juan Rodríguez",
       slogan: "Solución Integral 360°",
       colors: { primary: "#29795E", accent: "#173250" },

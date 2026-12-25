@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { sharedTestDb, type TestSql } from "@/test/mariadb";
+
+import { openResidentDocument } from "../crypto/pii";
 
 import { hashDocument } from "./crypto";
 import type { LoginDeps } from "./login-attempts";
@@ -175,6 +177,48 @@ describe("recordResidentLogin", () => {
     }
     expect(JSON.stringify(audit.rows)).not.toContain(laura.cedula);
     expect(JSON.stringify(audit.rows)).not.toContain(token);
+  });
+
+  it("guarda la cédula cifrada si aún no estaba, una sola vez y sin el valor en audit_log", async () => {
+    const key = Buffer.alloc(32, 5);
+    vi.stubEnv("PII_ENCRYPTION_KEY", key.toString("base64"));
+    try {
+      await recordResidentLogin(deps.db, { ...input(), cedula: laura.cedula });
+      const stored = await sql.query<{ sealed: string }>("select document_encrypted as sealed from residents where id = ?", [R1]);
+      const sealed = stored.rows[0]?.sealed ?? "";
+      expect(sealed).toMatch(/^v1\./);
+      expect(sealed).not.toContain(laura.cedula);
+      expect(openResidentDocument({ projectId: P1, residentId: R1 }, sealed, new Map([[1, key]]))).toBe(laura.cedula);
+
+      // El segundo ingreso no la vuelve a cifrar.
+      await recordResidentLogin(deps.db, { ...input(), cedula: laura.cedula });
+      const again = await sql.query<{ sealed: string }>("select document_encrypted as sealed from residents where id = ?", [R1]);
+      expect(again.rows[0]?.sealed).toBe(sealed);
+
+      const audit = await sql.query<Record<string, unknown>>(
+        "select actor_type, actor_resident_id, `after` from audit_log where action = 'resident.document_encrypted'",
+      );
+      expect(audit.rows).toHaveLength(1);
+      expect(audit.rows[0]).toMatchObject({ actor_type: "resident", actor_resident_id: R1 });
+      expect(JSON.stringify(audit.rows)).not.toContain(laura.cedula);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("sin la llave PII el ingreso funciona igual y la cédula queda sin guardar", async () => {
+    vi.stubEnv("PII_ENCRYPTION_KEY", "");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { token } = await recordResidentLogin(deps.db, { ...input(), cedula: laura.cedula });
+      expect(token).toBeTruthy();
+      const stored = await sql.query<{ sealed: string | null }>("select document_encrypted as sealed from residents where id = ?", [R1]);
+      expect(stored.rows[0]?.sealed).toBeNull();
+      expect(JSON.stringify(log.mock.calls)).not.toContain(laura.cedula);
+    } finally {
+      log.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("en ingresos siguientes no reescribe la autorización", async () => {

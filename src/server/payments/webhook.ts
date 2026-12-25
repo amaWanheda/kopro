@@ -25,6 +25,7 @@ import { type AuditActor, type AuditEntry, recordAudit, recordSystemAudit } from
 import type { Db } from "../auth/types";
 import { sumInt } from "../db-values";
 import { insertUnlessDuplicate, safeErrorDetail } from "../errors";
+import { enqueueInvoiceRequest } from "../invoicing/requests";
 import { inTransaction } from "../transaction";
 
 import { type AllocationLine, allocatePayment } from "./allocation";
@@ -678,6 +679,10 @@ export async function writeApprovedPayment(
     blockNumber: lot.blockNumber,
     lotNumber: lot.lotNumber,
   });
+
+  // Factura electrónica del pago: aquí solo la solicitud pendiente (sin numeración ni
+  // validación fiscal); se crea aparte, así un fallo de facturación nunca toca el pago.
+  await enqueueInvoiceRequest(db, { ...scope, paymentId: payment.id });
 
   await audit(db, actor, {
     projectId: scope.projectId,

@@ -29,8 +29,10 @@ describe("reviewRows", () => {
     expect(review).toEqual({
       total: 2,
       errors: [],
+      // "Vendido" sin residente entra como disponible y se cuenta para el resumen.
+      soldAsAvailable: 1,
       valid: [
-        { blockNumber: "4", lotNumber: "B1", areaM2: "120.5", location: "corner", status: "sold" },
+        { blockNumber: "4", lotNumber: "B1", areaM2: "120.5", location: "corner", status: "available" },
         { blockNumber: "5", lotNumber: "7", areaM2: "98.3", location: "middle", status: "available" },
       ],
     });
@@ -128,7 +130,7 @@ describe("importLotFile", () => {
     const { sql, db, audit } = await panelDb.fresh();
     const review = await reviewLotFile(db, panelSession("admin"), file);
     expect(review.errors).toHaveLength(1);
-    expect(await importLotFile(db, panelSession("admin"), file, 2)).toBe(2);
+    expect(await importLotFile(db, panelSession("admin"), file, 2)).toEqual({ imported: 2, soldAsAvailable: 1 });
 
     const created = await sql.query<{ project_id: string }>(
       `select project_id from lots where block_number = '7'`,
@@ -138,6 +140,10 @@ describe("importLotFile", () => {
     expect(log).toHaveLength(2);
     expect(log[0]).toMatchObject({ project_id: P1, action: "lot.created", actor_user_id: ACTOR });
     expect(log.map((l) => l.after?.areaM2).sort()).toEqual(["10.25", "20.00"]);
+    // Ningún lote importado queda vendido sin residente.
+    expect(log.map((l) => l.after?.status)).toEqual(["available", "available"]);
+    const sold = await sql.query(`select 1 from lots where block_number = '7' and status = 'sold'`);
+    expect(sold.rows).toEqual([]);
 
     // En el otro proyecto la 7-1 sigue libre: los duplicados se miran por proyecto.
     const other = await reviewLotFile(db, panelSession("admin", P2), file);

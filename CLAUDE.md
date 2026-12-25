@@ -10,7 +10,7 @@ Primer proyecto: MONTELUZ (el listado de lotes está en el PDF del proyecto; se 
 
 ## Cliente y marca (configuración actual)
 
-Cliente: SERVIGESTION PROCAMPESTRE S.A.S. (razón social según su RUT). Lema: "Solución Integral 360°". Servicios: Inmobiliaria, Administración, Mantenimiento y Gestión Tributaria.
+Cliente: SERVIGESTIÓN PROCAMPESTRE S.A.S. (razón social según su RUT, con tilde; la marca visible se escribe SERVIGESTION PROCAMPESTRE). Lema: "Solución Integral 360°". Servicios: Inmobiliaria, Administración, Mantenimiento y Gestión Tributaria.
 
 Colores de marca (los únicos de la identidad; úsalos en toda la UI como variables de tema de Tailwind/shadcn alimentadas por la configuración de marca, nunca repetidos a mano):
 
@@ -38,6 +38,7 @@ Quién fija las reglas de negocio: el cliente, como administrador. El software s
 
 - **Proyecto** (antes "conjunto"): agrupa los lotes. Lo crea un `superadmin` y la lista crece con cada proyecto nuevo.
 - **Lote** (antes "unidad"/"apartamento"): pertenece a un proyecto y tiene número de manzana, número de lote, área en m², ubicación (`esquinero` o `medianero`) y estado (`disponible` o `vendido`). Único por proyecto + manzana + lote.
+- Un lote vendido siempre tiene al menos un residente; solo los disponibles pueden estar sin él. Al pasar un lote a vendido se le asigna su residente en la misma operación. Si un lote vendido se queda sin su último residente, pasa a disponible en esa misma operación. Se valida en el servidor en todas las vías (panel, importación y residentes).
 - **Residente/cliente**: persona asociada a uno o más lotes de un proyecto.
 
 ### Ingreso del residente al portal
@@ -77,7 +78,9 @@ Antes de dar una tarea por terminada: `pnpm typecheck && pnpm lint && pnpm test`
 
 Decidido: MariaDB en Hostinger como base de datos de producción, pasarela Wompi. Ingreso del residente: proyecto + manzana + lote + cédula, sin OTP, con sesión propia en MariaDB (`resident_sessions`, solo el hash del token, cookie httpOnly). Ingreso de administración: correo y contraseña con Better Auth.
 
-POR DEFINIR (no elijas sin preguntar): tareas en segundo plano (Trigger.dev o Inngest); proveedor de WhatsApp/SMS. El correo lo dará Hostinger al contratar el plan de producción. Pendiente del cliente: las llaves de Wompi (Sandbox) y lo necesario para la facturación electrónica con la DIAN.
+Tareas en segundo plano: Inngest (se instala en la Fase 2 de la facturación).
+
+POR DEFINIR (no elijas sin preguntar): proveedor de WhatsApp/SMS. El correo lo dará Hostinger al contratar el plan de producción. Pendiente del cliente: las llaves de Wompi (Sandbox) y lo necesario para la facturación electrónica con la DIAN.
 
 ## Estructura
 
@@ -121,6 +124,27 @@ POR DEFINIR (no elijas sin preguntar): tareas en segundo plano (Trigger.dev o In
 
 - Se llama "Pagos" en el menú, tanto en móvil como en computador. No usar "Pagos en línea".
 - Al entrar muestra por defecto el mes en curso: del día 1 hasta hoy (`America/Bogota`), en las tarjetas y en la lista. El usuario puede filtrar para ver otras fechas.
+
+## Facturación electrónica DIAN
+
+Reglas decididas por el cliente, que no tiene contador; conviene que quien lleve su contabilidad las revise antes de producción. Hechas la Fase 0 (modelo de datos, IVA, numeración y borradores), la Fase 1 (XML UBL 2.1, CUFE y QR según el Anexo Técnico 1.9, Resolución 000165 de 2023), la Fase 2a (cédula cifrada y firma XAdES-EPES) y la Fase 2b (envío y consulta del estado, probados solo con un servidor simulado). Faltan el primer envío al entorno de pruebas de la DIAN, Inngest (Fase 2c) y las notas crédito (Fase 3).
+
+- El emisor (el cliente) factura al residente de cada lote. Todos los valores llevan el IVA INCLUIDO. La tarifa (hoy 19 %) es un parámetro por proyecto con fecha de vigencia (`vat_rates`), nunca fija en el código.
+- Datos fiscales del emisor (los del RUT) en `src/config/fiscal.ts`, junto a la marca. Sin datos completos no se crea ningún borrador ni XML.
+- Variables `DIAN_*` (ambiente `habilitacion` | `produccion`, software, PIN, set de pruebas, claves técnicas, certificado) validadas con Zod solo en `src/server/invoicing/dian-env.ts`. En habilitación se usa `DIAN_TEST_TECHNICAL_KEY`; en producción, `DIAN_TECHNICAL_KEY`. Nunca van en la base, en logs ni en errores (los errores nombran la variable, no su valor).
+- El XML sigue el Anexo Técnico vigente sin inventar elementos, códigos ni listas.
+- Cédula del residente: se guarda cifrada en la base (AES-256-GCM, con la llave en la variable de entorno `PII_ENCRYPTION_KEY`), además del hash y los últimos 4 dígitos que usa el ingreso. Solo la descifra el código de facturación, nunca aparece en logs, errores ni respuestas al cliente, y cada uso queda en `audit_log` sin el valor. Si falta, la factura no se genera y se alerta a la administración, sin bloquear pagos.
+- Factura por pago: cada pago aprobado genera una sola factura con exactamente lo que ese pago imputa (primero intereses de mora y luego capital, desde la cuota más antigua): intereses, cuotas ordinarias, extraordinarias y multas, cada línea con su periodo de origen. No hay factura mensual ni factura de intereses aparte. Las cuotas no pagadas no se facturan. Nada se factura dos veces.
+- Saldo a favor: se factura en el mismo pago, en una línea «Anticipo cuota de administración». Cuando después se aplica a una cuota, no genera otra factura.
+- Forma de pago contado y medio de pago siempre PSE. La fecha de emisión se fija al firmar y el vencimiento es ese mismo día.
+- La transacción del pago solo deja una solicitud de factura pendiente (`invoice_requests`); otra transacción crea la factura.
+- Un pago revertido ya facturado se corrige con una nota crédito.
+- Códigos de los conceptos: propios (estándar 999), por ejemplo `KP-CUOTA-ORD`. No se usa UNSPSC.
+- Residente como consumidor final: responsabilidad `R-99-PN` y tributo `ZZ` «No aplica».
+- Separación del IVA: base = valor / (1 + tarifa) con precisión decimal exacta, redondeada al peso más cercano (mitad hacia arriba); IVA = valor − base. El valor nunca cambia.
+- Numeración de la resolución DIAN con `SELECT … FOR UPDATE` dentro de la transacción de la factura, sin huecos. Error si el rango se agota o la resolución venció.
+- Un fallo de facturación (rango ausente, agotado o vencido, datos fiscales incompletos) NUNCA impide ni deshace el registro de un pago: se guarda el error, se suman los intentos y se alerta a la administración.
+- Facturas, notas crédito y envíos a la DIAN son inmutables: en facturas y notas solo cambian el estado DIAN, el CUFE/CUDE y las fechas de emisión y vencimiento, que se fijan una sola vez al firmar.
 
 ## Multi-proyecto y seguridad
 

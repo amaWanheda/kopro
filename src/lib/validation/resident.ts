@@ -36,12 +36,14 @@ export const fullNameSchema = z
 
 export const optionalEmailSchema = z.preprocess(emptyToNull, staffEmailSchema.nullable());
 
+export const relationSchema = z.enum(RESIDENT_RELATIONS, "Elige si es propietario o arrendatario.");
+
 /** Lotes elegidos en el selector: el servidor vuelve a comprobar que existan y estén libres. */
 export const residentLotsSchema = z
   .array(
     z.object({
       lotId: z.uuid("Elige el lote de la lista."),
-      relation: z.enum(RESIDENT_RELATIONS, "Elige si es propietario o arrendatario."),
+      relation: relationSchema,
     }),
     "Asigna al menos un lote.",
   )
@@ -49,7 +51,8 @@ export const residentLotsSchema = z
   .max(50, "Son demasiados lotes para un residente.")
   .refine((items) => new Set(items.map((l) => l.lotId)).size === items.length, "Hay un lote repetido.");
 
-const residentBase = z.object({
+/** Datos de la persona y su autorización de datos, sin los lotes. */
+const residentDetails = z.object({
   fullName: fullNameSchema,
   phone: phoneSchema,
   email: optionalEmailSchema,
@@ -59,13 +62,17 @@ const residentBase = z.object({
     .refine((d) => d >= "2000-01-01", "Revisa la fecha de la autorización.")
     .refine((d) => d <= todayInBogota(), "La fecha de la autorización no puede ser futura."),
   consentChannel: z.enum(DATA_CONSENT_CHANNELS, "Indica el medio de la autorización de datos."),
-  lots: residentLotsSchema,
 });
+
+const residentBase = residentDetails.extend({ lots: residentLotsSchema });
+
+/** Residente nuevo creado desde otro formulario (p. ej. el de Lotes): los mismos campos, sin los lotes. */
+export const newResidentSchema = residentDetails.extend({ cedula: cedulaSchema });
 
 /** Reactivar a un residente dado de baja: vuelve con al menos un lote disponible. */
 export const reactivateResidentSchema = z.object({ lots: residentLotsSchema });
 
-export const createResidentSchema = residentBase.extend({ cedula: cedulaSchema });
+export const createResidentSchema = newResidentSchema.extend({ lots: residentLotsSchema });
 
 /** Al editar, la cédula en blanco deja la que ya estaba (no se puede mostrar: solo hay un hash). */
 export const updateResidentSchema = residentBase.extend({
@@ -73,6 +80,7 @@ export const updateResidentSchema = residentBase.extend({
 });
 
 export type CreateResidentInput = z.infer<typeof createResidentSchema>;
+export type NewResidentInput = z.infer<typeof newResidentSchema>;
 export type UpdateResidentInput = z.infer<typeof updateResidentSchema>;
 
 /** De una cédula (o parte) solo quedan los últimos 4 dígitos: nunca viaja completa en la URL. */

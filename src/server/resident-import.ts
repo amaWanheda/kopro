@@ -29,6 +29,7 @@ import { UserError } from "./errors";
 import { lotLabel, rejectDuplicate, syncResidentLots } from "./residents";
 import { assertRole } from "./session";
 import { cellText, isBlank, normalize, readTable, type Cell } from "./table-file";
+import { trySealResidentDocument } from "./crypto/pii";
 import { inTransaction } from "./transaction";
 
 export type ImportError = { row: number; message: string };
@@ -186,10 +187,8 @@ export function reviewResidentRows(
     } else {
       lotRows.set(key, row);
       if (!lot) messages.push(`${label} no existe en el proyecto.`);
+      // Un vendido sin residente (datos viejos) sí se asigna: así se corrige.
       else if (lot.hasResident) messages.push(`${label} ya está asignado a otro residente.`);
-      else if (lot.status !== "available") {
-        messages.push(`${label} está vendido y no tiene residente. Revisa su estado en Lotes.`);
-      }
     }
 
     const person = people.get(data.cedula);
@@ -307,6 +306,7 @@ export async function importResidentFile(
           fullName: r.fullName,
           documentHash: hashDocument(secret, r.cedula),
           documentLast4: documentLast4(r.cedula),
+          documentEncrypted: trySealResidentDocument({ projectId, residentId: created.id }, r.cedula),
           phone: r.phone,
           email: r.email,
         });

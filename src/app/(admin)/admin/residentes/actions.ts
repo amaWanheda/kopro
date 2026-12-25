@@ -25,16 +25,23 @@ import {
   createResident,
   deleteResident,
   previewResidentDeletion,
+  previewResidentUpdate,
   reactivateResident,
+  RELEASE_NOTICE,
   updateResident,
   type ResidentDeletionPreview,
 } from "@/server/residents";
+import type { ReviewNotice } from "@/lib/review-notice";
 
-/** Crea (`residentId` null) o edita un residente. `projectId` solo se compara con la sesión. */
+/**
+ * Crea (`residentId` null) o edita un residente. `projectId` solo se compara con la sesión.
+ * `accepted`: avisos que la persona confirmó; el servidor vuelve a revisar los lotes que deja.
+ */
 export async function saveResidentAction(
   projectId: unknown,
   residentId: unknown,
   input: unknown,
+  accepted: unknown = [],
 ): Promise<ActionResult> {
   return runProjectAction("saveResident", WRITE_ROLES, projectId, async ({ db, session }) => {
     const deps = { db, session, secret: getAuthEnv().DOCUMENT_HMAC_SECRET, now: new Date() };
@@ -42,9 +49,23 @@ export async function saveResidentAction(
     // Cuota del mes en curso de los lotes nuevos, si el mes ya está generado (el servidor decide si hace falta).
     const currentFee = currentFeeChoiceSchema.parse(input);
     if (id === null) await createResident(deps, createResidentSchema.parse(input), currentFee);
-    else await updateResident(deps, id, updateResidentSchema.parse(input), currentFee);
+    else {
+      const confirmed = z.array(z.literal(RELEASE_NOTICE)).max(1).parse(accepted);
+      await updateResident(deps, id, updateResidentSchema.parse(input), currentFee, confirmed);
+    }
     return null;
   });
+}
+
+/** Avisos de una edición, sin guardar nada: los lotes que pasarán a disponible y su saldo. */
+export async function previewResidentUpdateAction(
+  projectId: unknown,
+  residentId: unknown,
+  input: unknown,
+): Promise<ActionResult<ReviewNotice[]>> {
+  return runProjectQuery("previewResidentUpdate", WRITE_ROLES, projectId, async ({ db, session }) =>
+    previewResidentUpdate(db, session, z.uuid().parse(residentId), updateResidentSchema.parse(input), todayInBogota()),
+  );
 }
 
 async function fileBytes(form: FormData): Promise<Uint8Array> {

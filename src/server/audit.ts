@@ -23,7 +23,8 @@ export type AuditEntry = {
     | "fee_generation"
     | "fee_month"
     | "adjustment"
-    | "resident_import";
+    | "resident_import"
+    | "invoice";
   entityId: string;
   /** Sin cédulas, teléfonos, correos ni tokens (Ley 1581). */
   before?: Record<string, unknown>;

@@ -12,7 +12,7 @@ import { DATA_CONSENT_CHANNEL_LABELS, DATA_CONSENT_CHANNELS } from "@/config/con
 import { RESIDENT_RELATION_LABELS, RESIDENT_RELATIONS } from "@/config/lots";
 import type { FreeLot, ResidentLot, ResidentRow } from "@/server/residents";
 
-import { saveResidentAction } from "./actions";
+import { previewResidentUpdateAction, saveResidentAction } from "./actions";
 import { CurrentFeeChoice, useCurrentMonthFee } from "./current-fee-choice";
 
 /** Campos del formulario, con los lotes elegidos como `{ lotId, relation }[]`. */
@@ -33,21 +33,30 @@ export function ResidentForm({
 }: {
   projectId: string;
   resident?: ResidentRow;
-  /** Lotes disponibles y sin residente del proyecto de la sesión. */
+  /** Lotes sin residente del proyecto de la sesión. */
   freeLots: FreeLot[];
   today: string;
   trigger: ReactNode;
 }) {
-  // "Portal" solo lo registra el residente: se ofrece únicamente si ya es el actual.
-  const channels = DATA_CONSENT_CHANNELS.filter(
-    (c) => c !== "portal" || resident?.consentChannel === "portal",
-  );
   return (
     <FormDialog
       trigger={trigger}
       title={resident ? "Editar residente" : "Crear residente"}
-      action={(data) => saveResidentAction(projectId, resident?.id ?? null, toInput(data))}
+      action={(data, accepted) => saveResidentAction(projectId, resident?.id ?? null, toInput(data), accepted)}
+      // Al editar, el servidor avisa primero qué lotes pasarán a disponible y con qué saldo.
+      review={resident ? (data) => previewResidentUpdateAction(projectId, resident.id, toInput(data)) : undefined}
     >
+      <PersonFields resident={resident} />
+      <LotFields initial={resident?.lots ?? []} freeLots={freeLots} />
+      <ConsentFields resident={resident} today={today} />
+    </FormDialog>
+  );
+}
+
+/** Nombre, cédula, celular y correo. Los usa también el formulario de Lotes para un residente nuevo. */
+export function PersonFields({ resident }: { resident?: ResidentRow }) {
+  return (
+    <>
       <TextField label="Nombre completo" name="fullName" defaultValue={resident?.fullName} />
       <TextField
         label="Cédula"
@@ -70,27 +79,35 @@ export function ResidentForm({
           defaultValue={resident?.email ?? undefined}
         />
       </div>
-      <LotFields initial={resident?.lots ?? []} freeLots={freeLots} />
-      <fieldset className="rounded-xl border p-4">
-        <legend className="px-1 text-sm font-semibold">Autorización de datos (Ley 1581)</legend>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <TextField
-            label="Fecha"
-            name="consentDate"
-            type="date"
-            max={today}
-            defaultValue={resident?.consentDate ?? undefined}
-          />
-          <SelectField
-            label="Medio"
-            name="consentChannel"
-            placeholder="Elige"
-            options={optionsOf(channels, DATA_CONSENT_CHANNEL_LABELS)}
-            defaultValue={resident?.consentChannel ?? undefined}
-          />
-        </div>
-      </fieldset>
-    </FormDialog>
+    </>
+  );
+}
+
+/** Autorización de datos (Ley 1581). "Portal" solo lo registra el residente: se ofrece únicamente si ya es el actual. */
+export function ConsentFields({ resident, today }: { resident?: ResidentRow; today: string }) {
+  const channels = DATA_CONSENT_CHANNELS.filter(
+    (c) => c !== "portal" || resident?.consentChannel === "portal",
+  );
+  return (
+    <fieldset className="rounded-xl border p-4">
+      <legend className="px-1 text-sm font-semibold">Autorización de datos (Ley 1581)</legend>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <TextField
+          label="Fecha"
+          name="consentDate"
+          type="date"
+          max={today}
+          defaultValue={resident?.consentDate ?? undefined}
+        />
+        <SelectField
+          label="Medio"
+          name="consentChannel"
+          placeholder="Elige"
+          options={optionsOf(channels, DATA_CONSENT_CHANNEL_LABELS)}
+          defaultValue={resident?.consentChannel ?? undefined}
+        />
+      </div>
+    </fieldset>
   );
 }
 
@@ -117,11 +134,12 @@ export function LotFields({ initial, freeLots }: { initial: ResidentLot[]; freeL
     <fieldset className="rounded-xl border p-4">
       <legend className="px-1 text-sm font-semibold">Lotes</legend>
       <p className="mb-3 text-sm text-muted-foreground">
-        Solo aparecen los lotes disponibles y sin residente. Al guardar, quedan como vendidos.
+        Solo aparecen los lotes sin residente. Al guardar, quedan como vendidos; el lote que quites queda
+        disponible.
       </p>
       {options.length === 0 ? (
         <p role="status" className="mb-3 text-sm">
-          No hay lotes disponibles sin residente.{" "}
+          No hay lotes sin residente.{" "}
           <Link href="/admin/lotes" className="font-semibold text-primary underline-offset-4 hover:underline">
             Revisa los lotes
           </Link>

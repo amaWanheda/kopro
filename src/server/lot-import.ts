@@ -17,8 +17,11 @@ export type ImportError = { row: number; message: string };
 export type ImportReview = {
   /** Filas con datos, sin contar el encabezado. */
   total: number;
+  /** Siempre disponibles: la importación no crea lotes vendidos sin residente. */
   valid: LotInput[];
   errors: ImportError[];
+  /** Filas marcadas como vendidas que entran como disponibles (el resumen lo indica). */
+  soldAsAvailable: number;
 };
 
 const REQUIRED = { blockNumber: "manzana", lotNumber: "lote", areaM2: "área m²", location: "ubicación", status: "estado" } as const;
@@ -66,7 +69,7 @@ export function reviewRows(matrix: readonly (readonly Cell[])[], existing: Reado
     throw new UserError(`Faltan columnas en la primera fila: ${missing.map((c) => REQUIRED[c]).join(", ")}.`);
   }
 
-  const review: ImportReview = { total: 0, valid: [], errors: [] };
+  const review: ImportReview = { total: 0, valid: [], errors: [], soldAsAvailable: 0 };
   const seen = new Map<string, number>();
   for (let i = headerIndex + 1; i < matrix.length; i++) {
     const cells = matrix[i];
@@ -102,7 +105,9 @@ export function reviewRows(matrix: readonly (readonly Cell[])[], existing: Reado
       review.errors.push({ row, message: `${label} ya existe en el proyecto.` });
       continue;
     }
-    review.valid.push(parsed.data);
+    // Un lote vendido siempre tiene residente: entra disponible y pasa a vendido al asignárselo.
+    if (parsed.data.status === "sold") review.soldAsAvailable++;
+    review.valid.push({ ...parsed.data, status: "available" });
   }
   if (review.total === 0) throw new UserError("El archivo no tiene filas de lotes.");
   return review;
@@ -126,12 +131,12 @@ export async function importLotFile(
   session: ProjectSession,
   bytes: Uint8Array,
   expectedValid: number,
-): Promise<number> {
+): Promise<{ imported: number; soldAsAvailable: number }> {
   const review = await reviewLotFile(db, session, bytes);
   if (review.valid.length !== expectedValid) {
     throw new UserError("El resultado cambió desde la vista previa. Vuelve a revisar el archivo.");
   }
   if (review.valid.length === 0) throw new UserError("No hay filas válidas para importar.");
   await insertImportedLots(db, session, review.valid);
-  return review.valid.length;
+  return { imported: review.valid.length, soldAsAvailable: review.soldAsAvailable };
 }

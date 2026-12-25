@@ -60,13 +60,13 @@ export type LogoVariant = keyof Brand["logos"];
  */
 export const brand: Brand = brandSchema.parse({
   name: "SERVIGESTION PROCAMPESTRE",
-  legalName: "SERVIGESTION PROCAMPESTRE S.A.S.",
+  legalName: "SERVIGESTIÓN PROCAMPESTRE S.A.S.",
   nit: "902122046-4",
   contact: {
     phone: "+573228947812",
     address: { street: "URB EL EMPEDRADO CS 20", city: "Acacias", department: "Meta", country: "Colombia" },
   },
-  copyrightHolder: "SERVIGESTION PROCAMPESTRE S.A.S.",
+  copyrightHolder: "SERVIGESTIÓN PROCAMPESTRE S.A.S.",
   developer: "Juan Rodríguez",
   slogan: "Solución Integral 360°",
   services: ["Inmobiliaria", "Administración", "Mantenimiento", "Gestión Tributaria"],

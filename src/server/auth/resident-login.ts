@@ -1,10 +1,12 @@
 import "server-only";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { DATA_CONSENT_VERSION } from "@/config/auth";
 import { auditLog, lotResidents, lots, projects, residents } from "@/db/schema";
 import type { ResidentLoginInput } from "@/lib/validation/login";
+
+import { trySealResidentDocument } from "../crypto/pii";
 
 import { hashDocument } from "./crypto";
 import { releaseAttempt, reserveAttempt, type LoginDeps } from "./login-attempts";
@@ -84,6 +86,8 @@ export async function recordResidentLogin(
     lotId: string;
     now: Date;
     limits: ResidentSessionLimits;
+    /** La cédula con la que acaba de ingresar (ya comprobada): se guarda cifrada si aún no estaba. */
+    cedula?: string;
   },
 ): Promise<{ token: string; expiresAt: Date }> {
   return db.transaction(async (tx) => {
@@ -91,6 +95,7 @@ export async function recordResidentLogin(
       .select({
         dataConsentAt: residents.dataConsentAt,
         dataConsentVersion: residents.dataConsentVersion,
+        hasEncryptedDocument: sql<boolean>`${residents.documentEncrypted} is not null`.mapWith(Boolean),
       })
       .from(residents)
       .where(
@@ -136,7 +141,35 @@ export async function recordResidentLogin(
       });
     }
 
-    const session = await createResidentSession(tx, input);
+    const documentEncrypted =
+      input.cedula && !resident.hasEncryptedDocument
+        ? trySealResidentDocument({ projectId: input.projectId, residentId: input.residentId }, input.cedula)
+        : null;
+    if (documentEncrypted) {
+      await tx
+        .update(residents)
+        .set({ documentEncrypted })
+        .where(and(eq(residents.id, input.residentId), eq(residents.projectId, input.projectId)));
+      // Sin el valor: solo que ya está guardada.
+      await tx.insert(auditLog).values({
+        projectId: input.projectId,
+        ...actor,
+        action: "resident.document_encrypted",
+        entityType: "resident",
+        entityId: input.residentId,
+        before: { documentEncrypted: false },
+        after: { documentEncrypted: true, source: "portal_login" },
+        createdAt: input.now,
+      });
+    }
+
+    const session = await createResidentSession(tx, {
+      projectId: input.projectId,
+      residentId: input.residentId,
+      lotId: input.lotId,
+      now: input.now,
+      limits: input.limits,
+    });
 
     await tx.insert(auditLog).values({
       projectId: input.projectId,

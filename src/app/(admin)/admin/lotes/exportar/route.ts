@@ -34,7 +34,7 @@ export async function GET(request: NextRequest): Promise<Response> {
           { value: Number(r.areaM2), format: "#,##0.00" },
           { value: LOT_LOCATION_LABELS[r.location] },
           { value: LOT_STATUS_LABELS[r.status] },
-          r.status === "sold" ? { value: r.residentName ?? "Sin asignar" } : null,
+          r.status === "sold" ? { value: r.residentName ?? "Falta residente" } : null,
         ]),
       ],
       {

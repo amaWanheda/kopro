@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import writeXlsxFile from "write-excel-file/node";
 
 import { sharedPanelDb, LOT_1, LOT_OTHER_PROJECT, P1, P2, panelSession } from "@/test/panel";
@@ -11,6 +11,7 @@ import {
   TEMPLATE_HEADERS,
   type ImportContext,
 } from "./resident-import";
+import { openResidentDocument } from "./crypto/pii";
 import { createResident } from "./residents";
 import { ForbiddenError } from "./session";
 import { readTable } from "./table-file";
@@ -76,7 +77,7 @@ describe("reviewResidentRows", () => {
     expect(review.residents).toMatchObject([{ fullName: "Pedro Ruiz", phone: null, email: null }]);
   });
 
-  it("da el error de cada fila: faltan datos, no existe, ya asignado, vendido o repetido", () => {
+  it("da el error de cada fila: faltan datos, no existe, ya asignado o repetido; un vendido sin residente sí se asigna", () => {
     expect(
       errorsOf(
         ["", "1020304050", "", "", "10", "2"],
@@ -93,7 +94,6 @@ describe("reviewResidentRows", () => {
       { row: 3, message: expect.stringMatching(/cédula.*Falta la manzana/) },
       { row: 4, message: "La manzana 99, lote 1 no existe en el proyecto." },
       { row: 5, message: "La manzana 7, lote 7 ya está asignado a otro residente." },
-      { row: 6, message: "La manzana 4, lote 12 está vendido y no tiene residente. Revisa su estado en Lotes." },
       { row: 8, message: "La manzana 4, lote 2 está repetido: ya aparece en la fila 7." },
       { row: 9, message: expect.stringMatching(/celular.*correo/i) },
     ]);
@@ -133,7 +133,7 @@ describe("importResidentFile", () => {
     "nombre;cedula;telefono;correo;manzana;lote\n" +
       "María Gómez;1020304050;3001234567;maria@correo.co;10;2\n" +
       "María Gómez;1020304050;3001234567;maria@correo.co;4;2\n" +
-      "Pedro Ruiz;79000111;;;4;12\n",
+      "Pedro Ruiz;79000111;;;99;1\n",
   );
   const valid = csv(
     "nombre;cedula;telefono;correo;manzana;lote\n" +
@@ -175,13 +175,43 @@ describe("importResidentFile", () => {
     expect(JSON.stringify(log)).not.toMatch(/1020304050|4050|3001234567|maria@/);
   });
 
+  it("guarda la cédula cifrada de cada residente importado", async () => {
+    const key = Buffer.alloc(32, 4);
+    vi.stubEnv("PII_ENCRYPTION_KEY", key.toString("base64"));
+    try {
+      const { ctx, deps: d } = await deps();
+      await importResidentFile(d, valid, { residents: 1, lots: 2 });
+      const stored = await ctx.sql.query<{ id: string; project_id: string; sealed: string }>(
+        "select id, project_id, document_encrypted as sealed from residents",
+      );
+      const [resident] = stored.rows;
+      expect(resident?.sealed).toMatch(/^v1\./);
+      expect(resident?.sealed).not.toContain("1020304050");
+      expect(
+        openResidentDocument({ projectId: resident?.project_id ?? "", residentId: resident?.id ?? "" }, resident?.sealed ?? "", new Map([[1, key]])),
+      ).toBe("1020304050");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("con cualquier error no importa nada", async () => {
     const { ctx, deps: d } = await deps();
     const review = await reviewResidentFile(d, file);
-    expect(review.errors).toEqual([{ row: 4, message: expect.stringMatching(/4, lote 12 está vendido/) }]);
+    expect(review.errors).toEqual([{ row: 4, message: "La manzana 99, lote 1 no existe en el proyecto." }]);
     await expect(importResidentFile(d, file, { residents: 1, lots: 2 })).rejects.toThrow(/errores/);
     expect((await ctx.sql.query(`select 1 from residents`)).rows).toHaveLength(0);
     expect(await ctx.audit()).toEqual([]);
+  });
+
+  it("asigna su residente a un lote vendido sin residente (datos viejos): queda corregido", async () => {
+    const { ctx, deps: d } = await deps();
+    const fix = csv("nombre;cedula;telefono;correo;manzana;lote\nPedro Ruiz;79000111;;;4;12\n");
+    expect(await importResidentFile(d, fix, { residents: 1, lots: 1 })).toEqual({ residents: 1, lots: 1 });
+    const { rows } = await ctx.sql.query(
+      `select l.status from lots l join lot_residents lr on lr.lot_id = l.id where l.id = '${LOT_1}'`,
+    );
+    expect(rows).toEqual([{ status: "sold" }]);
   });
 
   it("no importa si el resultado cambió desde la vista previa", async () => {

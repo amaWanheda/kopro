@@ -171,11 +171,11 @@ export function LotsTable({
   );
 }
 
-/** Vendido: nombre o "Sin asignar". Disponible: vacío. */
+/** Vendido: nombre o "Falta residente" (datos viejos: se exige al editarlo). Disponible: vacío. */
 function ResidentName({ lot }: { lot: LotListRow }) {
   if (lot.status !== "sold") return null;
   if (lot.residentName) return <span>{lot.residentName}</span>;
-  return <span className="text-muted-foreground">Sin asignar</span>;
+  return <Badge variant="butter">Falta residente</Badge>;
 }
 
 function AccountLink({ lot }: { lot: LotListRow }) {

@@ -196,6 +196,8 @@ export const paymentAllocations = mysqlTable(
   },
   (t) => [
     primaryKey({ columns: [t.paymentId, t.feeId] }),
+    // Destino de la línea de intereses de una factura (mismo proyecto).
+    unique("payment_allocations_project_payment_fee_unique").on(t.projectId, t.paymentId, t.feeId),
     foreignKey({
       name: "payment_allocations_payment_fk",
       columns: [t.projectId, t.lotId, t.paymentId],
@@ -475,6 +477,8 @@ export const PAYMENT_ALERT_KINDS = [
   "reversal",
   /** Un residente no pudo pagar porque falta un parámetro de mora (IBC o tasa). */
   "missing_parameter",
+  /** No se pudo generar o firmar una factura electrónica (p. ej. falta la cédula del residente). Nunca bloquea pagos. */
+  "invoice_failed",
 ] as const;
 
 /**

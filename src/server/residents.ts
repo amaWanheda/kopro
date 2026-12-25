@@ -2,6 +2,8 @@ import "server-only";
 
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, ne, notExists, sql } from "drizzle-orm";
 
+import type { ReviewNotice } from "@/lib/review-notice";
+
 import { ADMIN_CONSENT_VERSION } from "@/config/auth";
 import type { DataConsentChannel } from "@/config/consent";
 import { PAGE_SIZE, type ResidentRelation } from "@/config/lots";
@@ -23,8 +25,10 @@ import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
 import { uniqueViolation, UserError } from "./errors";
 import { balanceSnapshot, type LotBalanceSnapshot } from "./lot-balance";
-import { naturalOrder } from "./lots";
+import { naturalOrder } from "./lot-order";
+import { balanceMessage, UNCONFIRMED } from "./lot-release";
 import { assertRole } from "./session";
+import { trySealResidentDocument } from "./crypto/pii";
 import { inTransaction } from "./transaction";
 
 export type ResidentLot = {
@@ -118,7 +122,11 @@ async function lotsOf(db: Db, projectId: string, ids: string[]): Promise<Map<str
   return result;
 }
 
-/** Lotes que se pueden asignar: del proyecto de la sesión, disponibles y sin residente. */
+/**
+ * Lotes que se pueden asignar: del proyecto de la sesión y sin residente. Casi
+ * siempre disponibles; también los vendidos que quedaron sin residente (datos
+ * viejos), para poder corregirlos.
+ */
 export async function listFreeLots(db: Db, session: ProjectSession): Promise<FreeLot[]> {
   assertRole(session, WRITE_ROLES);
   return db
@@ -127,7 +135,6 @@ export async function listFreeLots(db: Db, session: ProjectSession): Promise<Fre
     .where(
       and(
         eq(lots.projectId, session.projectId),
-        eq(lots.status, "available"),
         notExists(
           db
             .select({ one: sql`1` })
@@ -146,11 +153,14 @@ const TAKEN = "ya está asignado a otro residente.";
 const RACE = `Uno de los lotes ${TAKEN} Alguien lo asignó mientras guardabas: revisa la lista.`;
 
 /**
- * Deja al residente con exactamente los lotes pedidos. Bloquea los lotes,
- * comprueba que sean del proyecto, que nadie más los tenga y que los nuevos
- * estén disponibles; los nuevos pasan a vendido y reciben las cuotas ya
- * generadas para el resto de lotes (`createAssignmentFees`). Todo con su
- * auditoría, en la transacción de quien llama. Devuelve los lotes que quedaron.
+ * Deja al residente con exactamente los lotes pedidos. Bloquea los lotes que
+ * recibe y los que deja (siempre en el mismo orden), comprueba que sean del
+ * proyecto y que nadie más los tenga. Los nuevos pasan a vendido (también un
+ * vendido que había quedado sin residente) y reciben las cuotas ya generadas
+ * para el resto de lotes (`createAssignmentFees`). Los que deja se quedan sin
+ * residente (como máximo hay uno por lote) y pasan a disponible, con su saldo
+ * en la auditoría. Todo en la transacción de quien llama. Devuelve los lotes
+ * que quedaron.
  */
 export async function syncResidentLots(
   tx: Db,
@@ -162,13 +172,18 @@ export async function syncResidentLots(
 ): Promise<ResidentLot[]> {
   const { projectId } = session;
   const ids = wanted.map((w) => w.lotId);
-  const found = await tx
-    .select({ id: lots.id, blockNumber: lots.blockNumber, lotNumber: lots.lotNumber, status: lots.status })
-    .from(lots)
-    .where(and(eq(lots.projectId, projectId), inArray(lots.id, ids)))
-    // Siempre en el mismo orden, para que dos altas a la vez no se bloqueen entre sí.
-    .orderBy(asc(lots.id))
-    .for("update");
+  const leaving = current.filter((l) => !ids.includes(l.lotId));
+  const lockIds = [...new Set([...ids, ...leaving.map((l) => l.lotId)])];
+  const found =
+    lockIds.length === 0
+      ? []
+      : await tx
+          .select({ id: lots.id, blockNumber: lots.blockNumber, lotNumber: lots.lotNumber, status: lots.status })
+          .from(lots)
+          .where(and(eq(lots.projectId, projectId), inArray(lots.id, lockIds)))
+          // Siempre en el mismo orden, para que dos cambios a la vez no se bloqueen entre sí.
+          .orderBy(asc(lots.id))
+          .for("update");
   const byId = new Map(found.map((l) => [l.id, l]));
   const chosen = wanted.map((w) => {
     const lot = byId.get(w.lotId);
@@ -176,35 +191,52 @@ export async function syncResidentLots(
     return { ...w, lot };
   });
 
-  const holders = await tx
-    .select({ lotId: lotResidents.lotId })
-    .from(lotResidents)
-    .where(
-      and(
-        eq(lotResidents.projectId, projectId),
-        inArray(lotResidents.lotId, ids),
-        ne(lotResidents.residentId, residentId),
-      ),
-    );
+  const holders =
+    ids.length === 0
+      ? []
+      : await tx
+          .select({ lotId: lotResidents.lotId })
+          .from(lotResidents)
+          .where(
+            and(
+              eq(lotResidents.projectId, projectId),
+              inArray(lotResidents.lotId, ids),
+              ne(lotResidents.residentId, residentId),
+            ),
+          );
   const taken = new Set(holders.map((h) => h.lotId));
-  const owned = new Set(current.map((l) => l.lotId));
   for (const { lot } of chosen) {
     if (taken.has(lot.id)) throw new UserError(`${lotLabel(lot)} ${TAKEN}`, "lots");
-    if (!owned.has(lot.id) && lot.status !== "available") {
-      throw new UserError(
-        `${lotLabel(lot)} está vendido y no tiene residente. Revisa su estado en Lotes antes de asignarlo.`,
-        "lots",
-      );
-    }
   }
 
+  // Con los lotes bloqueados: solo se liberan los que aún son suyos (otro pudo reemplazarlo).
+  const stillHeld =
+    leaving.length === 0
+      ? new Set<string>()
+      : new Set(
+          (
+            await tx
+              .select({ lotId: lotResidents.lotId })
+              .from(lotResidents)
+              .where(
+                and(
+                  eq(lotResidents.projectId, projectId),
+                  eq(lotResidents.residentId, residentId),
+                  inArray(lotResidents.lotId, leaving.map((l) => l.lotId)),
+                ),
+              )
+          ).map((h) => h.lotId),
+        );
+  const removed = leaving.filter((l) => stillHeld.has(l.lotId));
+  const owned = new Set(current.map((l) => l.lotId));
   const added = chosen.filter((c) => !owned.has(c.lotId));
-  const removed = current.filter((l) => !ids.includes(l.lotId));
   const changed = chosen.filter((c) => {
     const before = current.find((l) => l.lotId === c.lotId);
     return before !== undefined && before.relation !== c.relation;
   });
 
+  const balances = new Map<string, LotBalanceSnapshot>();
+  for (const l of removed) balances.set(l.lotId, await balanceSnapshot(tx, projectId, l.lotId, feeOptions.today));
   if (removed.length > 0) {
     const removedIds = removed.map((l) => l.lotId);
     // Sus sesiones abiertas con esos lotes se cierran ya, no en la siguiente petición.
@@ -216,6 +248,11 @@ export async function syncResidentLots(
         inArray(lotResidents.lotId, removedIds),
       ),
     );
+    // Era su único residente (como máximo hay uno por lote): un vendido sin residente no puede quedar.
+    await tx
+      .update(lots)
+      .set({ status: "available" })
+      .where(and(eq(lots.projectId, projectId), inArray(lots.id, removedIds)));
   }
   for (const c of changed) {
     await tx
@@ -239,16 +276,6 @@ export async function syncResidentLots(
       .where(and(eq(lots.projectId, projectId), inArray(lots.id, added.map((a) => a.lotId))));
   }
 
-  const removedStatus = new Map(
-    removed.length === 0
-      ? []
-      : (
-          await tx
-            .select({ id: lots.id, status: lots.status })
-            .from(lots)
-            .where(and(eq(lots.projectId, projectId), inArray(lots.id, removed.map((l) => l.lotId))))
-        ).map((l) => [l.id, l.status]),
-  );
   const entries = [
     ...added.map((a) => ({
       projectId,
@@ -263,9 +290,15 @@ export async function syncResidentLots(
       action: "lot.unassigned",
       entityType: "lot" as const,
       entityId: l.lotId,
-      before: { status: removedStatus.get(l.lotId), residentId, relation: l.relation },
-      // Quitarle el residente no deshace la venta: el estado se cambia en Lotes.
-      after: { status: removedStatus.get(l.lotId), residentId: null },
+      before: {
+        status: byId.get(l.lotId)?.status,
+        residentId,
+        relation: l.relation,
+        // Saldo al momento de quitarlo; sigue en el lote.
+        balance: balances.get(l.lotId),
+        balanceAsOf: feeOptions.today,
+      },
+      after: { status: "available", residentId: null },
     })),
   ];
   if (entries.length > 0) await recordAudit(tx, session, ...entries);
@@ -313,8 +346,13 @@ type Deps = { db: Db; session: ProjectSession; secret: string; now: Date };
 
 const PORTAL_ONLY = "El medio “Portal del residente” solo lo registra el propio residente al ingresar.";
 
-export async function createResident(
-  { db, session, secret, now }: Deps,
+/**
+ * Alta del residente con sus lotes, en la transacción de quien llama (el
+ * formulario de Residentes o el de Lotes). Devuelve su id.
+ */
+export async function createResidentInTx(
+  tx: Db,
+  { session, secret, now }: Omit<Deps, "db">,
   input: CreateResidentInput,
   currentFee?: CurrentFeeChoice,
 ): Promise<string> {
@@ -322,45 +360,138 @@ export async function createResident(
   if (input.consentChannel === "portal") throw new UserError(PORTAL_ONLY, "consentChannel");
   const { projectId } = session;
   const consentAt = consentInstant(input.consentDate, now);
+  // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
+  const created = { id: crypto.randomUUID() };
+  await tx.insert(residents).values({
+    id: created.id,
+    projectId,
+    fullName: input.fullName,
+    documentHash: hashDocument(secret, input.cedula),
+    documentLast4: documentLast4(input.cedula),
+    documentEncrypted: trySealResidentDocument({ projectId, residentId: created.id }, input.cedula),
+    phone: input.phone,
+    email: input.email,
+    dataConsentAt: consentAt,
+    dataConsentVersion: ADMIN_CONSENT_VERSION,
+    dataConsentChannel: input.consentChannel,
+  });
+  const assigned = await syncResidentLots(tx, session, created.id, input.lots, [], {
+    today: toBogotaDay(now),
+    currentFee: () => currentFee,
+  });
+  await recordAudit(tx, session, {
+    projectId,
+    action: "resident.created",
+    entityType: "resident",
+    entityId: created.id,
+    after: {
+      fullName: input.fullName,
+      hasPhone: input.phone !== null,
+      hasEmail: input.email !== null,
+      lots: lotLabels(assigned),
+      dataConsentAt: consentAt.toISOString(),
+      dataConsentVersion: ADMIN_CONSENT_VERSION,
+      dataConsentChannel: input.consentChannel,
+    },
+  });
+  return created.id;
+}
 
+export async function createResident(
+  { db, session, secret, now }: Deps,
+  input: CreateResidentInput,
+  currentFee?: CurrentFeeChoice,
+): Promise<string> {
+  assertRole(session, WRITE_ROLES);
+  if (input.consentChannel === "portal") throw new UserError(PORTAL_ONLY, "consentChannel");
   return rejectDuplicate(() =>
-    inTransaction(db, async (tx) => {
-      // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
-      const created = { id: crypto.randomUUID() };
-      await tx.insert(residents).values({
-        id: created.id,
-        projectId,
-        fullName: input.fullName,
-        documentHash: hashDocument(secret, input.cedula),
-        documentLast4: documentLast4(input.cedula),
-        phone: input.phone,
-        email: input.email,
-        dataConsentAt: consentAt,
-        dataConsentVersion: ADMIN_CONSENT_VERSION,
-        dataConsentChannel: input.consentChannel,
-      });
-      const assigned = await syncResidentLots(tx, session, created.id, input.lots, [], {
-        today: toBogotaDay(now),
-        currentFee: () => currentFee,
-      });
-      await recordAudit(tx, session, {
-        projectId,
-        action: "resident.created",
-        entityType: "resident",
-        entityId: created.id,
-        after: {
-          fullName: input.fullName,
-          hasPhone: input.phone !== null,
-          hasEmail: input.email !== null,
-          lots: lotLabels(assigned),
-          dataConsentAt: consentAt.toISOString(),
-          dataConsentVersion: ADMIN_CONSENT_VERSION,
-          dataConsentChannel: input.consentChannel,
-        },
-      });
-      return created.id;
-    }),
+    inTransaction(db, (tx) => createResidentInTx(tx, { session, secret, now }, input, currentFee)),
   );
+}
+
+const NOT_ACTIVE = "El residente elegido no existe en este proyecto.";
+
+/** Bloquea al residente activo del proyecto. Lanza `UserError` si no existe, es de otro proyecto o está dado de baja. */
+export async function lockActiveResident(tx: Db, projectId: string, residentId: string): Promise<{ fullName: string }> {
+  const [resident] = await tx
+    .select({ fullName: residents.fullName })
+    .from(residents)
+    .where(and(eq(residents.id, residentId), eq(residents.projectId, projectId), isNull(residents.deletedAt)))
+    .for("update");
+  if (!resident) throw new UserError(NOT_ACTIVE, "residentId");
+  return resident;
+}
+
+/**
+ * Agrega un lote a los que ya tiene un residente activo del proyecto (desde
+ * el formulario de Lotes), en la transacción de quien llama: el lote pasa a
+ * vendido y queda auditado, también en el residente.
+ */
+export async function addLotToResident(
+  tx: Db,
+  session: ProjectSession,
+  residentId: string,
+  lot: WantedLot,
+  feeOptions: AssignmentFeeOptions,
+): Promise<void> {
+  assertRole(session, WRITE_ROLES);
+  const { projectId } = session;
+  const { fullName } = await lockActiveResident(tx, projectId, residentId);
+  const current = (await lotsOf(tx, projectId, [residentId])).get(residentId) ?? [];
+  if (current.some((l) => l.lotId === lot.lotId)) return;
+  const wanted = [...current.map((l) => ({ lotId: l.lotId, relation: l.relation })), lot];
+  const assigned = await syncResidentLots(tx, session, residentId, wanted, current, feeOptions);
+  await recordAudit(tx, session, {
+    projectId,
+    action: "resident.updated",
+    entityType: "resident",
+    entityId: residentId,
+    before: { fullName, lots: lotLabels(current) },
+    after: { fullName, lots: lotLabels(assigned) },
+  });
+}
+
+/** Residentes activos del proyecto, para elegir uno en el formulario de Lotes. Solo nombre y últimos 4 dígitos. */
+export type ResidentOption = { id: string; fullName: string; documentLast4: string };
+
+export async function listResidentOptions(db: Db, session: ProjectSession): Promise<ResidentOption[]> {
+  assertRole(session, WRITE_ROLES);
+  return db
+    .select({ id: residents.id, fullName: residents.fullName, documentLast4: residents.documentLast4 })
+    .from(residents)
+    .where(and(eq(residents.projectId, session.projectId), isNull(residents.deletedAt)))
+    .orderBy(asc(residents.fullName), asc(residents.id));
+}
+
+/** Aviso de los lotes que el residente deja: quedan sin residente y pasan a disponible, con su saldo. */
+export const RELEASE_NOTICE = "release";
+
+/** Avisos de una edición del residente, sin escribir nada: los lotes que pasarán a disponible y su saldo. */
+export async function previewResidentUpdate(
+  db: Db,
+  session: ProjectSession,
+  residentId: string,
+  input: Pick<UpdateResidentInput, "lots">,
+  asOf: string,
+): Promise<ReviewNotice[]> {
+  assertRole(session, WRITE_ROLES);
+  const { projectId } = session;
+  const [resident] = await db
+    .select({ id: residents.id })
+    .from(residents)
+    .where(and(eq(residents.id, residentId), eq(residents.projectId, projectId), isNull(residents.deletedAt)));
+  if (!resident) throw new UserError(NOT_FOUND);
+  const held = (await lotsOf(db, projectId, [residentId])).get(residentId) ?? [];
+  const leaving = held.filter((l) => !input.lots.some((w) => w.lotId === l.lotId));
+  const notices: ReviewNotice[] = [];
+  for (const l of leaving) {
+    const balance = balanceMessage(await balanceSnapshot(db, projectId, l.lotId, asOf));
+    notices.push({
+      kind: RELEASE_NOTICE,
+      message: `${lotLabel(l)} quedará sin residente y pasará a disponible.${balance ? ` ${balance}` : ""}`,
+    });
+  }
+  return notices;
 }
 
 export async function updateResident(
@@ -368,6 +499,8 @@ export async function updateResident(
   residentId: string,
   input: UpdateResidentInput,
   currentFee?: CurrentFeeChoice,
+  /** Avisos confirmados: dejar un lote (pasa a disponible) exige `release`. */
+  accepted: readonly string[] = [],
 ): Promise<void> {
   assertRole(session, WRITE_ROLES);
   const { projectId } = session;
@@ -382,6 +515,8 @@ export async function updateResident(
       const [current] = await tx.select().from(residents).where(where).for("update");
       if (!current) throw new UserError("El residente no existe en este proyecto.");
       const currentLots = (await lotsOf(tx, projectId, [residentId])).get(residentId) ?? [];
+      const leaves = currentLots.some((l) => !input.lots.some((w) => w.lotId === l.lotId));
+      if (leaves && !accepted.includes(RELEASE_NOTICE)) throw new UserError(UNCONFIRMED);
 
       const sameConsent =
         current.dataConsentAt !== null &&
@@ -412,6 +547,10 @@ export async function updateResident(
           email: input.email,
           documentHash,
           documentLast4: input.cedula ? documentLast4(input.cedula) : current.documentLast4,
+          // Cédula nueva: se cifra la nueva (o queda vacía si no hay llave, nunca la anterior).
+          documentEncrypted: input.cedula
+            ? trySealResidentDocument({ projectId, residentId }, input.cedula)
+            : current.documentEncrypted,
         })
         .where(where);
       const assigned = await syncResidentLots(tx, session, residentId, input.lots, currentLots, {

@@ -1,18 +1,34 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { createContext, use, useState, type ReactNode } from "react";
 
 import { FormDialog, optionsOf, SelectField, TextField } from "@/components/admin/form-dialog";
+import { Button } from "@/components/ui/button";
 import {
   LOT_LOCATION_LABELS,
   LOT_LOCATIONS,
   LOT_STATUS_LABELS,
   LOT_STATUSES,
+  RESIDENT_RELATION_LABELS,
+  RESIDENT_RELATIONS,
+  type LotStatus,
 } from "@/config/lots";
 import { areaToInput } from "@/lib/area";
-import type { LotRow } from "@/server/lots";
+import type { LotListRow } from "@/server/lots";
+import type { ResidentOption } from "@/server/residents";
 
+import { CurrentFeeChoice, useCurrentMonthFee } from "../residentes/current-fee-choice";
+import { ConsentFields, PersonFields } from "../residentes/resident-form";
 import { previewLotUpdateAction, saveLotAction } from "./actions";
+
+/** Lo que el formulario necesita para asignar el residente: los residentes activos del proyecto y el día de hoy. */
+export type LotFormData = { residents: ResidentOption[]; today: string };
+
+const LotFormContext = createContext<LotFormData>({ residents: [], today: "" });
+
+export function LotFormProvider({ value, children }: { value: LotFormData; children: ReactNode }) {
+  return <LotFormContext value={value}>{children}</LotFormContext>;
+}
 
 export function LotForm({
   projectId,
@@ -20,7 +36,7 @@ export function LotForm({
   trigger,
 }: {
   projectId: string;
-  lot?: LotRow;
+  lot?: LotListRow;
   trigger: ReactNode;
 }) {
   return (
@@ -31,6 +47,21 @@ export function LotForm({
       // Al editar, el servidor revisa primero si el cambio tiene avisos que confirmar.
       review={lot ? (data) => previewLotUpdateAction(projectId, lot.id, Object.fromEntries(data)) : undefined}
     >
+      {/* Dentro del diálogo: al cerrarlo se descarta lo elegido. */}
+      <LotFields lot={lot} />
+    </FormDialog>
+  );
+}
+
+function LotFields({ lot }: { lot?: LotListRow }) {
+  const [status, setStatus] = useState<LotStatus>(lot?.status ?? "available");
+  const [replacing, setReplacing] = useState(false);
+  const holderId = lot?.residentId ?? null;
+  // Un lote vendido siempre tiene residente: se pide si no lo tiene o si se va a cambiar.
+  const asksResident = status === "sold" && (holderId === null || replacing);
+
+  return (
+    <>
       <div className="grid grid-cols-2 gap-4">
         <TextField label="Manzana" name="blockNumber" defaultValue={lot?.blockNumber} />
         <TextField label="Lote" name="lotNumber" defaultValue={lot?.lotNumber} />
@@ -55,8 +86,93 @@ export function LotForm({
           name="status"
           options={optionsOf(LOT_STATUSES, LOT_STATUS_LABELS)}
           defaultValue={lot?.status ?? "available"}
+          onValueChange={(value) => setStatus(LOT_STATUSES.find((s) => s === value) ?? "available")}
         />
       </div>
-    </FormDialog>
+      {/* El residente que este formulario vio: si cambió al guardar, el servidor no lo reemplaza. */}
+      {lot ? <input type="hidden" name="currentResidentId" value={holderId ?? ""} /> : null}
+      {status === "sold" && holderId !== null && !replacing ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-4 text-sm">
+          <p>
+            <span className="text-muted-foreground">Residente del lote: </span>
+            <span className="font-semibold">{lot?.residentName ?? "asignado"}</span>
+          </p>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setReplacing(true)}>
+            Cambiar residente
+          </Button>
+        </div>
+      ) : null}
+      {asksResident ? (
+        <LotResidentFields
+          missing={lot?.status === "sold" && holderId === null}
+          onKeep={replacing ? () => setReplacing(false) : undefined}
+        />
+      ) : null}
+    </>
+  );
+}
+
+const MODES = ["existing", "new"] as const;
+const MODE_LABELS = { existing: "Elegir un residente existente", new: "Crear un residente nuevo" } as const;
+
+/**
+ * Sección obligatoria "Residente del lote": un residente existente del
+ * proyecto o uno nuevo, con los mismos campos del formulario de Residentes.
+ */
+function LotResidentFields({ missing, onKeep }: { missing: boolean; onKeep?: () => void }) {
+  const { residents, today } = use(LotFormContext);
+  const [mode, setMode] = useState<(typeof MODES)[number]>(residents.length > 0 ? "existing" : "new");
+  const currentFee = useCurrentMonthFee();
+
+  return (
+    <fieldset className="flex flex-col gap-4 rounded-xl border p-4">
+      <legend className="px-1 text-sm font-semibold">Residente del lote</legend>
+      <p className="text-sm text-muted-foreground">
+        {missing
+          ? "Falta residente: un lote vendido debe tener uno. Agrégalo para guardar."
+          : "Un lote vendido debe tener un residente."}
+      </p>
+      <div role="radiogroup" aria-label="Residente del lote" className="flex flex-col gap-2 sm:flex-row sm:gap-6">
+        {MODES.map((value) => (
+          <label key={value} className="flex items-center gap-2 text-sm max-lg:min-h-11">
+            <input
+              type="radio"
+              name="residentMode"
+              value={value}
+              checked={mode === value}
+              disabled={value === "existing" && residents.length === 0}
+              onChange={() => setMode(value)}
+              className="accent-primary"
+            />
+            {MODE_LABELS[value]}
+          </label>
+        ))}
+      </div>
+      {mode === "existing" ? (
+        <SelectField
+          label="Residente"
+          name="residentId"
+          placeholder="Elige"
+          options={residents.map((r) => ({ value: r.id, label: `${r.fullName} · CC •••• ${r.documentLast4}` }))}
+        />
+      ) : (
+        <>
+          <PersonFields />
+          <ConsentFields today={today} />
+        </>
+      )}
+      <SelectField
+        label="Relación con el lote"
+        name="relation"
+        options={optionsOf(RESIDENT_RELATIONS, RESIDENT_RELATION_LABELS)}
+        defaultValue="owner"
+      />
+      {currentFee ? <CurrentFeeChoice info={currentFee} /> : null}
+      {onKeep ? (
+        <Button type="button" variant="ghost" size="sm" className="self-start" onClick={onKeep}>
+          Conservar el residente actual
+        </Button>
+      ) : null}
+    </fieldset>
   );
 }
