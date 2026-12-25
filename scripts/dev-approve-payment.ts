@@ -9,6 +9,7 @@ import { invoiceRequests, lotResidents, lots, payments, projects, residents } fr
 import { formatCOP } from "@/lib/money";
 import type { ResidentSession } from "@/server/auth/resident-sessions";
 import { safeErrorDetail } from "@/server/errors";
+import { notifyPaymentApproved } from "@/server/jobs/inngest";
 import { createPaymentIntent } from "@/server/payments/intents";
 import { handleWompiWebhook } from "@/server/payments/webhook";
 
@@ -116,6 +117,8 @@ async function main(): Promise<void> {
     eventsSecret: secret,
     environment: "sandbox",
     getTransaction: async (id) => (id === transaction.id ? transaction : null),
+    // Con el Inngest Dev Server en marcha, la función invoice-payment factura el pago.
+    onPaymentApproved: notifyPaymentApproved,
   });
   if (status !== 200) fail(`El webhook respondió ${status}.`);
 
@@ -127,7 +130,8 @@ async function main(): Promise<void> {
   if (!payment) fail("El pago no quedó registrado: revisa las alertas de pagos del panel (p. ej. falta el IBC de un mes).");
   console.log(`Pago aprobado: ${payment.id}`);
   console.log(`Solicitud de factura: ${payment.request ?? "ninguna"}`);
-  console.log(`\nSiguiente paso: pnpm dian:send-test --payment ${payment.id}`);
+  console.log("\nCon el Inngest Dev Server en marcha (http://localhost:8288), la función invoice-payment lo factura.");
+  console.log(`Envío manual al set de pruebas de la DIAN: pnpm dian:send-test --payment ${payment.id}`);
   process.exit(0);
 }
 

@@ -14,7 +14,7 @@ import { safeErrorDetail, UserError } from "../errors";
 import { assertRole } from "../session";
 import { inTransaction } from "../transaction";
 
-import { closeIntent, planApprovedPayment, writeApprovedPayment } from "./webhook";
+import { announceApprovedPayment, closeIntent, type PaymentApprovedHook, planApprovedPayment, writeApprovedPayment } from "./webhook";
 import type { WompiTransaction } from "./wompi/client";
 import { WOMPI_CURRENCY } from "./wompi/signature";
 
@@ -28,6 +28,8 @@ export type ReprocessResult =
 export type ReprocessDeps = {
   /** Consulta la transacción en la API de Wompi con la llave privada. */
   getTransaction: (id: string) => Promise<WompiTransaction | null>;
+  /** Aviso del pago aplicado, después de confirmar su transacción (el evento que lo factura). */
+  onPaymentApproved?: PaymentApprovedHook;
 };
 
 const NOT_REPROCESSABLE = "Esta alerta no es de un pago pendiente de aplicar.";
@@ -73,7 +75,9 @@ export async function reprocessUnappliedPayment(
   const confirmed = transaction;
 
   // Repetible ante un deadlock: la consulta a Wompi queda fuera de la transacción.
-  return inTransaction(db, async (tx): Promise<ReprocessResult> => {
+  let approved: { projectId: string; paymentId: string } | null = null;
+  const result = await inTransaction(db, async (tx): Promise<ReprocessResult> => {
+    approved = null;
     const [intent] = await tx
       .select()
       .from(paymentIntents)
@@ -112,8 +116,11 @@ export async function reprocessUnappliedPayment(
     if (!planned.ok) throw new UserError(`Aún no se puede aplicar: ${planned.reason}`);
     const { paymentId, receiptNumber } = await writeApprovedPayment(tx, intent, confirmed, paidAt, planned.plan, session);
     await closeAlert(tx, session, alert.id, { result: "applied", paymentId, receiptNumber });
+    approved = { projectId: intent.projectId, paymentId };
     return { status: "applied", receiptNumber };
   });
+  await announceApprovedPayment(deps.onPaymentApproved, approved);
+  return result;
 }
 
 async function paymentExists(db: Db, projectId: string, transactionId: string): Promise<boolean> {

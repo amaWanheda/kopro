@@ -1,5 +1,6 @@
 import { getDb } from "@/db/client";
 import { safeErrorDetail } from "@/server/errors";
+import { notifyCreditNoteRequested, notifyPaymentApproved } from "@/server/jobs/inngest";
 import { handleWompiWebhook } from "@/server/payments/webhook";
 import { getTransaction } from "@/server/payments/wompi/client";
 import { getWompiEnv } from "@/server/payments/wompi/env";
@@ -30,6 +31,10 @@ export async function POST(request: Request): Promise<Response> {
     eventsSecret: config.eventsSecret,
     environment: config.environment,
     getTransaction: (id) => getTransaction({ config }, id),
+    // Después de confirmar el pago: la facturación automática (Inngest). Nunca afecta al pago.
+    onPaymentApproved: notifyPaymentApproved,
+    // Después de confirmar la reversión de un pago: su nota crédito (Inngest).
+    onCreditNoteRequested: notifyCreditNoteRequested,
   });
   return new Response(null, { status });
 }

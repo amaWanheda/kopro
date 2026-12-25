@@ -78,7 +78,7 @@ Antes de dar una tarea por terminada: `pnpm typecheck && pnpm lint && pnpm test`
 
 Decidido: MariaDB en Hostinger como base de datos de producción, pasarela Wompi. Ingreso del residente: proyecto + manzana + lote + cédula, sin OTP, con sesión propia en MariaDB (`resident_sessions`, solo el hash del token, cookie httpOnly). Ingreso de administración: correo y contraseña con Better Auth.
 
-Tareas en segundo plano: Inngest (se instala en la Fase 2 de la facturación).
+Tareas en segundo plano: Inngest (instalado en la Fase 2c de la facturación).
 
 POR DEFINIR (no elijas sin preguntar): proveedor de WhatsApp/SMS. El correo lo dará Hostinger al contratar el plan de producción. Pendiente del cliente: las llaves de Wompi (Sandbox) y lo necesario para la facturación electrónica con la DIAN.
 
@@ -129,7 +129,7 @@ POR DEFINIR (no elijas sin preguntar): proveedor de WhatsApp/SMS. El correo lo d
 
 ## Facturación electrónica DIAN
 
-Reglas decididas por el cliente, que no tiene contador; conviene que quien lleve su contabilidad las revise antes de producción. Hechas la Fase 0 (modelo de datos, IVA, numeración y borradores), la Fase 1 (XML UBL 2.1, CUFE y QR según el Anexo Técnico 1.9, Resolución 000165 de 2023), la Fase 2a (cédula cifrada y firma XAdES-EPES) y la Fase 2b (envío y consulta del estado; la DIAN aceptó la primera factura en habilitación). Faltan Inngest (Fase 2c) y las notas crédito (Fase 3).
+Reglas decididas por el cliente, que no tiene contador; conviene que quien lleve su contabilidad las revise antes de producción. Hechas la Fase 0 (modelo de datos, IVA, numeración y borradores), la Fase 1 (XML UBL 2.1, CUFE y QR según el Anexo Técnico 1.9, Resolución 000165 de 2023), la Fase 2a (cédula cifrada y firma XAdES-EPES), la Fase 2b (envío y consulta del estado; set de pruebas de la DIAN superado), la Fase 2c (Inngest: factura automática de cada pago y barrido cada hora) y la Fase 3 (notas crédito y factura al aplicar un saldo a favor de rebaja; falta probar una nota crédito contra la DIAN y anular la factura de aplicación cuando se revierte el pago original). Falta el PDF y envío al residente (Fase 4).
 
 - El emisor (el cliente) factura al residente de cada lote. Todos los valores llevan el IVA INCLUIDO. La tarifa (hoy 19 %) es un parámetro por proyecto con fecha de vigencia (`vat_rates`), nunca fija en el código.
 - Datos fiscales del emisor (los del RUT) en `src/config/fiscal.ts`, junto a la marca. Sin datos completos no se crea ningún borrador ni XML.
@@ -137,10 +137,13 @@ Reglas decididas por el cliente, que no tiene contador; conviene que quien lleve
 - El XML sigue el Anexo Técnico vigente sin inventar elementos, códigos ni listas.
 - Cédula del residente: se guarda cifrada en la base (AES-256-GCM, con la llave en la variable de entorno `PII_ENCRYPTION_KEY`), además del hash y los últimos 4 dígitos que usa el ingreso. Solo la descifra el código de facturación, nunca aparece en logs, errores ni respuestas al cliente, y cada uso queda en `audit_log` sin el valor. Si falta, la factura no se genera y se alerta a la administración, sin bloquear pagos.
 - Factura por pago: cada pago aprobado genera una sola factura con exactamente lo que ese pago imputa (primero intereses de mora y luego capital, desde la cuota más antigua): intereses, cuotas ordinarias, extraordinarias y multas, cada línea con su periodo de origen. No hay factura mensual ni factura de intereses aparte. Las cuotas no pagadas no se facturan. Nada se factura dos veces.
-- Saldo a favor: se factura en el mismo pago, en una línea «Anticipo cuota de administración». Cuando después se aplica a una cuota, no genera otra factura.
-- Forma de pago contado y medio de pago siempre PSE. La fecha de emisión se fija al firmar y el vencimiento es ese mismo día.
+- Saldo a favor: el que nace de pagar de más se factura en el mismo pago, en una línea «Anticipo cuota de administración», y cuando después se aplica a una cuota no genera otra factura. El que nace de una rebaja ya tuvo su nota crédito: cuando se aplica a una cuota, se emite en ese momento una factura por lo aplicado.
+- Forma de pago contado y medio de pago PSE, salvo en la factura por aplicar un saldo a favor de rebaja, que lleva el código del anexo para «Instrumento no definido» porque no entra dinero. La fecha de emisión se fija al firmar y el vencimiento es ese mismo día.
 - La transacción del pago solo deja una solicitud de factura pendiente (`invoice_requests`); otra transacción crea la factura.
-- Un pago revertido ya facturado se corrige con una nota crédito.
+- Pago revertido ya facturado: se emite automáticamente una nota crédito por el total de esa factura y la deuda del lote vuelve a quedar pendiente. Si una rebaja de ese pago dejó un saldo a favor que ya se aplicó y se facturó, se emite también una nota crédito de anulación por cada factura de aplicación afectada, y esas cuotas vuelven a deberse.
+- Devolución de un saldo a favor ya facturado como anticipo: nota crédito parcial por lo devuelto, sobre la línea de anticipo.
+- Rebaja de algo ya pagado y facturado (cuota corregida o multa anulada): el admin crea desde el panel una nota crédito parcial, con motivo obligatorio. Lo pagado de más queda como saldo a favor del lote.
+- Notas débito: por ahora no se usan. Un cobro adicional sale en el siguiente pago.
 - Códigos de los conceptos: propios (estándar 999), por ejemplo `KP-CUOTA-ORD`. No se usa UNSPSC.
 - Residente como consumidor final: responsabilidad `R-99-PN` y tributo `ZZ` «No aplica».
 - Separación del IVA: base = valor / (1 + tarifa) con precisión decimal exacta, redondeada al peso más cercano (mitad hacia arriba); IVA = valor − base. El valor nunca cambia.

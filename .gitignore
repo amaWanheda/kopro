@@ -51,5 +51,8 @@ next-env.d.ts
 # correos de desarrollo (pueden llevar enlaces de acceso)
 /.mail-outbox/
 
+# entregas de facturas de desarrollo (ZIP con datos del adquiriente)
+/.deliveries/
+
 # capturas de la revisión móvil (antes/después)
 /.capturas-movil/

@@ -78,6 +78,41 @@
       "when": 1798166884098,
       "tag": "0010_extraordinary_fee_definitions",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "5",
+      "when": 1798172733609,
+      "tag": "0011_invoicing_sweep_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "5",
+      "when": 1798174103216,
+      "tag": "0012_credit_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "5",
+      "when": 1798222134202,
+      "tag": "0013_credit_application_invoices",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "5",
+      "when": 1798223439399,
+      "tag": "0014_document_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "5",
+      "when": 1798225387353,
+      "tag": "0015_application_reversal_credit_notes",
+      "breakpoints": true
     }
   ]
 }

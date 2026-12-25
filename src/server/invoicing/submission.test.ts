@@ -25,7 +25,7 @@ import { WSA_NS, WSSE_NS, WSU_NS } from "./dian/endpoints";
 import { type DianConfig, loadDianConfig } from "./dian-env";
 import { DianServiceError, InvoicingError } from "./errors";
 import { signInvoice } from "./signing";
-import { checkInvoiceStatus, type DianSubmissionOptions, sendInvoice } from "./submission";
+import { checkInvoiceStatus, type DianSubmissionOptions, MAX_DIAN_RESENDS, sendInvoice } from "./submission";
 
 /**
  * Envío y consulta contra un servidor SOAP SIMULADO en localhost (nunca la DIAN
@@ -49,6 +49,7 @@ const APPLICATION_RESPONSE = `<?xml version="1.0" encoding="UTF-8"?><Application
 
 let cert: TestCertificate;
 let habilitacion: DianConfig;
+let habilitacionSync: DianConfig;
 let produccion: DianConfig;
 let mock: MockDian | null = null;
 let handler: MockHandler;
@@ -57,7 +58,9 @@ let output: string[];
 beforeAll(() => {
   cert = testSigningCertificate();
   const certificate = { DIAN_CERT_P12_BASE64: cert.p12Base64, DIAN_CERT_PASSWORD: cert.password };
-  habilitacion = loadDianConfig({ ...TEST_DIAN_ENV, ...certificate, DIAN_TEST_SET_ID: TEST_SET_ID });
+  // Las pruebas del set de pruebas fijan el método `set`; el de por defecto (`sync`) va en `habilitacionSync`.
+  habilitacion = loadDianConfig({ ...TEST_DIAN_ENV, ...certificate, DIAN_TEST_SET_ID: TEST_SET_ID, DIAN_HABILITACION_METHOD: "set" });
+  habilitacionSync = loadDianConfig({ ...TEST_DIAN_ENV, ...certificate });
   produccion = loadDianConfig({
     ...TEST_DIAN_ENV,
     ...certificate,
@@ -215,7 +218,7 @@ describe("sendInvoice y checkInvoiceStatus en habilitación (SendTestSetAsync + 
     handler = (request) =>
       request.operation === "SendTestSetAsync"
         ? mockReplies.uploaded(ZIP_KEY)
-        : mockReplies.statusZip([{ isValid: false, statusCode: "66", description: "NSU no encontrado" }]);
+        : mockReplies.statusZip([{ isValid: false, statusCode: "2", description: "En proceso de validación" }]);
     await sendInvoice(db, staff, invoiceId, options());
 
     expect(await checkInvoiceStatus(db, staff, invoiceId, options())).toEqual({ invoiceId, status: "sent", changed: false, messages: [] });
@@ -223,7 +226,7 @@ describe("sendInvoice y checkInvoiceStatus en habilitación (SendTestSetAsync + 
     expect(await alerts()).toEqual([]);
     expect((await submissions()).map((s) => [s.operation, s.response_code])).toEqual([
       ["SendTestSetAsync", null],
-      ["GetStatusZip", "66"],
+      ["GetStatusZip", "2"],
     ]);
   });
 
@@ -292,9 +295,14 @@ describe("sendInvoice y checkInvoiceStatus en habilitación (SendTestSetAsync + 
     await expect(checkInvoiceStatus(db, staff, invoiceId, options())).rejects.toMatchObject({ code: "inconsistent_data" });
   });
 
-  it("sin DIAN_TEST_SET_ID falla con un error claro que nombra la variable", async () => {
+  it("con el método set y sin DIAN_TEST_SET_ID falla con un error claro que nombra la variable", async () => {
     const { invoiceId } = await signedInvoice();
-    const noTestSet = loadDianConfig({ ...TEST_DIAN_ENV, DIAN_CERT_P12_BASE64: cert.p12Base64, DIAN_CERT_PASSWORD: cert.password });
+    const noTestSet = loadDianConfig({
+      ...TEST_DIAN_ENV,
+      DIAN_CERT_P12_BASE64: cert.p12Base64,
+      DIAN_CERT_PASSWORD: cert.password,
+      DIAN_HABILITACION_METHOD: "set",
+    });
     await expect(sendInvoice(db, staff, invoiceId, options(noTestSet))).rejects.toThrow("faltan DIAN_TEST_SET_ID");
     expect(await status()).toBe("signed");
     expect(requests()).toHaveLength(0);
@@ -336,6 +344,163 @@ describe("producción (SendBillSync)", () => {
     handler = () => mockReplies.billSync({ isValid: false, statusCode: "99", errors: ["Regla: FAU04, Rechazo: el total no cuadra"] });
     expect(await sendInvoice(db, staff, invoiceId, options(produccion))).toMatchObject({ status: "rejected" });
     expect((await alerts())[0]?.reason).toContain("Regla: FAU04, Rechazo: el total no cuadra");
+  });
+});
+
+describe("habilitación con SendBillSync (--sync, set ya superado)", () => {
+  it("envía con SendBillSync en lugar del set de pruebas y consulta por CUFE, aunque el documento se enviara antes al set", async () => {
+    const { invoiceId, cufe } = await signedInvoice();
+    handler = () => mockReplies.billSync({ isValid: true, statusCode: "00", documentKey: cufe, applicationResponse: APPLICATION_RESPONSE });
+    const sync = { ...options(), habilitacionMethod: "sync" as const, statusByDocumentKey: true };
+    expect(await sendInvoice(db, staff, invoiceId, sync)).toMatchObject({ status: "accepted", changed: true });
+    expect(requests().map((r) => r.operation)).toEqual(["SendBillSync"]);
+    expect(await status()).toBe("accepted");
+  });
+
+  it("una factura enviada al set que sigue sin respuesta se consulta con GetStatus por CUFE", async () => {
+    const { invoiceId, cufe } = await signedInvoice();
+    handler = () => mockReplies.uploaded(ZIP_KEY);
+    expect(await sendInvoice(db, staff, invoiceId, options())).toMatchObject({ status: "sent" });
+    handler = () => mockReplies.status({ isValid: true, statusCode: "00", documentKey: cufe, applicationResponse: APPLICATION_RESPONSE });
+    expect(await checkInvoiceStatus(db, staff, invoiceId, { ...options(), statusByDocumentKey: true })).toMatchObject({ status: "accepted" });
+    expect(requests().map((r) => r.operation)).toEqual(["SendTestSetAsync", "GetStatus"]);
+    expect(textOf(parse(requests()[1]?.body ?? ""), WCF, "trackId")).toBe(cufe);
+  });
+});
+
+describe("DIAN_HABILITACION_METHOD", () => {
+  it("sin la variable, habilitación envía con SendBillSync (sync por defecto), sin necesitar DIAN_TEST_SET_ID", async () => {
+    expect(habilitacionSync.habilitacionMethod).toBe("sync");
+    expect(habilitacionSync.testSetId).toBeNull();
+    const { invoiceId, cufe } = await signedInvoice();
+    handler = () => mockReplies.billSync({ isValid: true, statusCode: "00", documentKey: cufe, applicationResponse: APPLICATION_RESPONSE });
+    expect(await sendInvoice(db, staff, invoiceId, options(habilitacionSync))).toMatchObject({ status: "accepted" });
+    expect(requests().map((r) => r.operation)).toEqual(["SendBillSync"]);
+  });
+
+  it("con set, el envío va al set de pruebas", async () => {
+    const { invoiceId } = await signedInvoice();
+    handler = () => mockReplies.uploaded(ZIP_KEY);
+    expect(await sendInvoice(db, staff, invoiceId, options(habilitacion))).toMatchObject({ status: "sent" });
+    expect(requests().map((r) => r.operation)).toEqual(["SendTestSetAsync"]);
+  });
+});
+
+describe("reenvío cuando la DIAN no tiene el documento (código 66)", () => {
+  const NOT_FOUND = { isValid: false, statusCode: "66", description: "TrackId no existe en los registros de la DIAN." };
+  const signedXml = async () =>
+    (await rows<{ content: string; sha256: string }>("select content, sha256 from invoice_documents where kind = 'signed_xml'"))[0];
+  const sha256 = async (text: string) => (await import("node:crypto")).createHash("sha256").update(text, "utf8").digest("hex");
+  const resentAudits = () =>
+    rows<{ after: { attempt: number; fileName: string } }>("select `after` from audit_log where action = 'invoice.resent' order by created_at, id");
+
+  /** Factura enviada al set que la DIAN perdió (como SETP990000001). */
+  async function lostInvoice(): Promise<{ invoiceId: string; cufe: string }> {
+    const signed = await signedInvoice();
+    handler = () => mockReplies.uploaded(ZIP_KEY);
+    await sendInvoice(db, staff, signed.invoiceId, options(habilitacion));
+    return signed;
+  }
+
+  it("documento perdido: GetStatus por CUFE responde 66, se reenvía el MISMO XML firmado, byte a byte, y queda aceptado", async () => {
+    const { invoiceId, cufe } = await lostInvoice();
+    const stored = await signedXml();
+    handler = (request) =>
+      request.operation === "GetStatus"
+        ? mockReplies.status({ ...NOT_FOUND, documentKey: cufe })
+        : mockReplies.billSync({ isValid: true, statusCode: "00", documentKey: cufe, applicationResponse: APPLICATION_RESPONSE });
+
+    expect(await checkInvoiceStatus(db, staff, invoiceId, options(habilitacionSync))).toMatchObject({ status: "accepted", changed: true });
+    expect(requests().map((r) => r.operation)).toEqual(["SendTestSetAsync", "GetStatus", "SendBillSync"]);
+    expect(textOf(parse(requests()[1]?.body ?? ""), WCF, "trackId")).toBe(cufe);
+
+    const [first, resent] = [requests()[0], requests()[2]].map((r) => sentZip(r as MockRequest));
+    // Byte a byte: el XML reenviado es el firmado guardado, igual al del primer envío (mismo CUFE, fecha y número).
+    expect(Buffer.from(resent?.content ?? "", "utf8").equals(Buffer.from(stored?.content ?? "", "utf8"))).toBe(true);
+    expect(Buffer.from(resent?.content ?? "", "utf8").equals(Buffer.from(first?.content ?? "", "utf8"))).toBe(true);
+    expect(await sha256(resent?.content ?? "")).toBe(stored?.sha256);
+    // Nombre nuevo: el consecutivo del archivo es por envío del .zip (anexo 6.5.8).
+    expect(first?.name).toBe("fv09001234560002600000001.xml");
+    expect(resent?.name).toBe("fv09001234560002600000002.xml");
+
+    expect(await status()).toBe("accepted");
+    expect((await submissions()).map((r) => [r.operation, r.response_code])).toEqual([
+      ["SendTestSetAsync", null],
+      ["GetStatus", "66"],
+      ["SendBillSync", "00"],
+    ]);
+    expect(await resentAudits()).toEqual([{ after: expect.objectContaining({ attempt: 1, fileName: "z09001234560002600000002.zip" }) }]);
+    expect(await rows("select kind from invoice_documents where kind = 'application_response'")).toHaveLength(1);
+    expect(await rows("select id from invoice_documents where kind = 'signed_xml'")).toHaveLength(1);
+    expect(await alerts()).toEqual([]);
+    expectNoSecretsInOutput();
+  });
+
+  it("con el método set, el 66 llega por GetStatusZip (trackId) y el reenvío va al set con un ZipKey nuevo", async () => {
+    const { invoiceId, cufe } = await lostInvoice();
+    const NEW_ZIP_KEY = "8a1f2b3c-0000-4000-8000-00000000ef01";
+    handler = (request) =>
+      request.operation === "GetStatusZip" ? mockReplies.statusZip([{ ...NOT_FOUND, documentKey: cufe }]) : mockReplies.uploaded(NEW_ZIP_KEY);
+    expect(await checkInvoiceStatus(db, staff, invoiceId, options(habilitacion))).toMatchObject({ status: "sent", changed: true });
+    expect(requests().map((r) => r.operation)).toEqual(["SendTestSetAsync", "GetStatusZip", "SendTestSetAsync"]);
+    expect(sentZip(requests()[2] as MockRequest).content).toBe((await signedXml())?.content);
+
+    // La consulta siguiente usa el ZipKey del reenvío.
+    handler = () => mockReplies.statusZip([{ isValid: true, statusCode: "00", documentKey: cufe, applicationResponse: APPLICATION_RESPONSE }]);
+    expect(await checkInvoiceStatus(db, staff, invoiceId, options(habilitacion, { now: new Date(SENT_AT.getTime() + 60_000) }))).toMatchObject({
+      status: "accepted",
+    });
+    expect(textOf(parse(requests()[3]?.body ?? ""), WCF, "trackId")).toBe(NEW_ZIP_KEY);
+  });
+
+  it("reenvío con respuesta de regla 90 (ya procesado): se consulta por CUFE como siempre", async () => {
+    const { invoiceId, cufe } = await lostInvoice();
+    let statusCalls = 0;
+    handler = (request) => {
+      if (request.operation === "SendBillSync") {
+        return mockReplies.billSync({ isValid: false, statusCode: "99", errors: [`Regla: 90, Rechazo: Documento con CUFE ${cufe} procesado anteriormente.`] });
+      }
+      statusCalls += 1;
+      return statusCalls === 1
+        ? mockReplies.status({ ...NOT_FOUND, documentKey: cufe })
+        : mockReplies.status({ isValid: true, statusCode: "00", documentKey: cufe, applicationResponse: APPLICATION_RESPONSE });
+    };
+    expect(await checkInvoiceStatus(db, staff, invoiceId, options(habilitacionSync))).toMatchObject({ status: "accepted" });
+    expect(requests().map((r) => r.operation)).toEqual(["SendTestSetAsync", "GetStatus", "SendBillSync", "GetStatus"]);
+    expect(textOf(parse(requests()[3]?.body ?? ""), WCF, "trackId")).toBe(cufe);
+    expect(await status()).toBe("accepted");
+    expect(await alerts()).toEqual([]);
+  });
+
+  it(`tope de ${MAX_DIAN_RESENDS} reenvíos: después no se reenvía más, error definitivo y una sola alerta invoice_failed`, async () => {
+    const { invoiceId, cufe } = await lostInvoice();
+    // La DIAN nunca lo registra: los reenvíos quedan «en proceso» y la consulta siguiente vuelve a dar 66.
+    handler = (request) =>
+      request.operation === "GetStatus"
+        ? mockReplies.status({ ...NOT_FOUND, documentKey: cufe })
+        : mockReplies.billSync({ isValid: false, statusCode: "2", documentKey: cufe, description: "En proceso de validación" });
+
+    for (let attempt = 1; attempt <= MAX_DIAN_RESENDS; attempt += 1) {
+      expect(await checkInvoiceStatus(db, staff, invoiceId, options(habilitacionSync))).toMatchObject({ status: "sent", changed: true });
+    }
+    for (let extra = 0; extra < 2; extra += 1) {
+      const error = await checkInvoiceStatus(db, staff, invoiceId, options(habilitacionSync)).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(InvoicingError);
+      expect(error).not.toBeInstanceOf(DianServiceError);
+      expect(error).toMatchObject({ code: "dian_not_found" });
+    }
+
+    const operations = requests().map((r) => r.operation);
+    expect(operations.filter((o) => o === "SendBillSync")).toHaveLength(MAX_DIAN_RESENDS);
+    expect(operations.filter((o) => o === "GetStatus")).toHaveLength(MAX_DIAN_RESENDS + 2);
+    expect((await resentAudits()).map((a) => a.after.attempt)).toEqual([1, 2, 3]);
+    expect(await status()).toBe("sent");
+    expect(await alerts()).toEqual([
+      { kind: "invoice_failed", reason: "Factura SETP990000000: La DIAN no la tiene registrada (código 66) después de 3 reenvíos del mismo XML firmado." },
+    ]);
+    // Cada consulta y cada reenvío quedan registrados, también los que ya no reenvían.
+    expect((await submissions()).filter((r) => r.operation === "GetStatus")).toHaveLength(MAX_DIAN_RESENDS + 2);
+    expectNoSecretsInOutput();
   });
 });
 

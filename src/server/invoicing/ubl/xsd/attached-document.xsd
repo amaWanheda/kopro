@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Esquema envoltorio de Kopro (no es de la DIAN): el esquema UBL 2.1 del
+  AttachedDocument (contenedor electrónico, anexo 6.4), con el mismo patrón que
+  los de la factura y la nota crédito. La firma va en ext:ExtensionContent (lax).
+-->
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">
+  <xsd:import namespace="urn:oasis:names:specification:ubl:schema:xsd:AttachedDocument-2" schemaLocation="maindoc/UBL-AttachedDocument-2.1.xsd"/>
+</xsd:schema>

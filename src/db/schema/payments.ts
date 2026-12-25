@@ -479,6 +479,8 @@ export const PAYMENT_ALERT_KINDS = [
   "missing_parameter",
   /** No se pudo generar o firmar una factura electrónica (p. ej. falta la cédula del residente). Nunca bloquea pagos. */
   "invoice_failed",
+  /** Una factura o nota crédito lleva más de 24 horas enviada sin que la DIAN la acepte ni la rechace. */
+  "dian_stale",
 ] as const;
 
 /**

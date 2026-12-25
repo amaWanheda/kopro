@@ -31,6 +31,8 @@ import { recordAudit } from "./audit";
 import type { ProjectSession } from "./auth/staff-session";
 import type { Db } from "./auth/types";
 import { uniqueViolation, UserError } from "./errors";
+import { enqueueRefundCreditNote, refundHasCreditNote } from "./invoicing/credit-notes";
+import { applicationHasInvoice, enqueueApplicationInvoiceRequest, isRebateCredit } from "./invoicing/requests";
 import { allocatePayment } from "./payments/allocation";
 import { type FeeBalance, lotStatement } from "./payments/balance";
 import { residentView } from "./payments/fee-visibility";
@@ -86,6 +88,9 @@ export type CreditApplicationPreview = {
 };
 
 export type CreditDecisionResult = { movementId: string; available: number };
+
+/** Devolución registrada: con la solicitud de nota crédito si el saldo salió de un pago (null si no lleva nota). */
+export type CreditRefundResult = CreditDecisionResult & { creditNoteRequestId: string | null };
 
 async function lockLot(tx: Db, scope: Scope): Promise<void> {
   // Antes de cualquier lectura sin bloqueo: en REPEATABLE READ la instantánea se fija en la
@@ -199,14 +204,16 @@ const sameLines = (a: readonly CreditApplicationLine[], b: CreditApplicationInpu
 /**
  * Aplica un saldo a favor a las cuotas, ya confirmado con su vista previa.
  * Cuenta como pagado desde hoy; lo que no se aplica sigue disponible. Si lo que
- * se aplicaría ya no es lo que mostró la vista previa, no registra nada.
+ * se aplicaría ya no es lo que mostró la vista previa, no registra nada. Si el
+ * saldo es de origen rebaja, deja en la misma transacción la solicitud de la
+ * factura de lo aplicado (el de origen anticipo ya se facturó en su pago).
  */
 export async function applyLotCredit(
   db: Db,
   session: ProjectSession,
   input: CreditApplicationInput,
   now: Date = new Date(),
-): Promise<CreditApplicationPreview & { movementId: string }> {
+): Promise<CreditApplicationPreview & { movementId: string; invoiceRequestId: string | null }> {
   assertRole(session, WRITE_ROLES);
   const scope = { projectId: session.projectId, lotId: input.lotId };
   return inTransaction(db, async (tx) => {
@@ -235,6 +242,10 @@ export async function applyLotCredit(
     await tx.insert(lotCreditApplications).values(
       plan.lines.map((l) => ({ ...scope, movementId: movement.id, feeId: l.feeId, interest: l.interest, capital: l.capital })),
     );
+    // Factura de lo aplicado, solo si el saldo es de una rebaja: aquí solo la solicitud (se factura aparte).
+    const invoiceRequestId = (await isRebateCredit(tx, scope, plan.creditId))
+      ? await enqueueApplicationInvoiceRequest(tx, { ...scope, movementId: movement.id })
+      : null;
     // Los IBC y los días con que se liquidó la mora quedan bloqueados, como tras un pago.
     const usages = [
       ...[...usage.ibcMonths].map((month) => ({ kind: "ibc" as const, month: `${month}-01` })),
@@ -257,23 +268,25 @@ export async function applyLotCredit(
         available: plan.remaining,
         lines: plan.lines.map((l) => ({ feeId: l.feeId, period: l.period, interest: l.interest, capital: l.capital, owed: l.owedAfter })),
         ratesUsed: usages.map((u) => (u.kind === "ibc" ? `ibc:${u.month.slice(0, 7)}` : u.kind)),
+        invoiceRequestId,
       },
     });
-    return { ...plan, movementId: movement.id };
+    return { ...plan, movementId: movement.id, invoiceRequestId };
   });
 }
 
 /**
  * Registra una devolución ya hecha por fuera de Kopro (no llama a Wompi ni
  * guarda números de cuenta). Si lo disponible cambió desde que se abrió el
- * formulario, no registra nada.
+ * formulario, no registra nada. Si el saldo salió de un pago, deja en la misma
+ * transacción la solicitud de su nota crédito (el anticipo ya se facturó).
  */
 export async function recordCreditRefund(
   db: Db,
   session: ProjectSession,
   input: CreditRefundInput,
   now: Date = new Date(),
-): Promise<CreditDecisionResult> {
+): Promise<CreditRefundResult> {
   assertRole(session, WRITE_ROLES);
   const scope = { projectId: session.projectId, lotId: input.lotId };
   return inTransaction(db, async (tx) => {
@@ -308,6 +321,8 @@ export async function recordCreditRefund(
       createdBy: session.authUserId,
       createdAt: now,
     });
+    // Nota crédito por lo devuelto, si el saldo salió de un pago (anticipo facturado): solo la solicitud.
+    const creditNoteRequestId = await enqueueRefundCreditNote(tx, session, { lotId: scope.lotId, lotCreditId: credit.id, movementId: movement.id });
     const available = credit.available - input.amount;
     await recordAudit(tx, session, {
       projectId: scope.projectId,
@@ -323,15 +338,17 @@ export async function recordCreditRefund(
         refundedOn: input.refundedOn,
         method: input.method,
         reference: input.reference,
+        creditNoteRequestId,
       },
     });
-    return { movementId: movement.id, available };
+    return { movementId: movement.id, available, creditNoteRequestId };
   });
 }
 
 /**
  * Anula una aplicación o una devolución, una sola vez y con motivo: el importe
  * vuelve a estar disponible y, si era una aplicación, sus cuotas vuelven a deberlo.
+ * Una devolución con nota crédito no se anula: la nota electrónica no se deshace.
  */
 export async function cancelCreditMovement(
   db: Db,
@@ -350,6 +367,12 @@ export async function cancelCreditMovement(
     if (target.kind === "cancellation") throw new UserError("Una anulación no se puede anular.");
     if (target.cancelledBy) throw new UserError("Este movimiento ya fue anulado.");
     if (credit.reversed) throw new UserError(REVERSED);
+    if (target.kind === "refund" && (await refundHasCreditNote(tx, scope.projectId, target.id))) {
+      throw new UserError("Esta devolución ya tiene su nota crédito electrónica: no se puede anular.");
+    }
+    if (target.kind === "application" && (await applicationHasInvoice(tx, scope.projectId, target.id))) {
+      throw new UserError("Esta aplicación ya tiene su factura electrónica: no se puede anular.");
+    }
 
     const movement = { id: crypto.randomUUID() };
     try {

@@ -36,7 +36,7 @@ describe("medición del aislamiento (MariaDB local)", () => {
 
   beforeAll(async () => {
     testDb = await createTestDb();
-  }, 60_000);
+  }, 120_000); // como `sharedTestDb`: crear la base con todas las migraciones tarda bajo carga
   afterAll(async () => {
     await testDb.dispose();
   });

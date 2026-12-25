@@ -168,12 +168,23 @@ function qualifyingProperties(signatureId: string, credentials: SigningCredentia
   );
 }
 
-/** Añade el segundo `ext:UBLExtension`, vacío, donde va la firma (DC01: una sola firma). */
-function withSignatureExtension(xml: string): string {
+/**
+ * Añade un `ext:UBLExtension` vacío después de los `existing` que ya trae el
+ * documento: ahí va la firma (DC01: una sola firma). Solo cuenta las extensiones
+ * hijas directas de `ext:UBLExtensions` (el contenido en CDATA de un
+ * AttachedDocument no son nodos).
+ */
+function withSignatureExtension(xml: string, existing: number): string {
   const doc = new DOMParser().parseFromString(xml, "text/xml");
-  const extensions = doc.getElementsByTagNameNS(NS.ext, "UBLExtensions")[0];
-  if (!extensions || extensions.getElementsByTagNameNS(NS.ext, "UBLExtension").length !== 1) {
-    throw new InvoicingError("inconsistent_data", "El XML debe traer solo la extensión DIAN antes de firmarse.");
+  const root = doc.documentElement;
+  const extensions = root
+    ? Array.from(root.childNodes).find((n) => n.namespaceURI === NS.ext && n.localName === "UBLExtensions")
+    : undefined;
+  const children = extensions
+    ? Array.from(extensions.childNodes).filter((n) => n.namespaceURI === NS.ext && n.localName === "UBLExtension")
+    : [];
+  if (!extensions || children.length !== existing) {
+    throw new InvoicingError("inconsistent_data", "El XML no trae las extensiones esperadas antes de firmarse.");
   }
   const extension = doc.createElementNS(NS.ext, "ext:UBLExtension");
   extension.appendChild(doc.createElementNS(NS.ext, "ext:ExtensionContent"));
@@ -186,6 +197,17 @@ function withSignatureExtension(xml: string): string {
  * emisión (FAD09e) y estar dentro de la vigencia del certificado.
  */
 export function signInvoiceXml(xml: string, credentials: SigningCredentials, signingTime: Date): string {
+  // Factura y nota crédito: la primera extensión es la de la DIAN; la firma va en la segunda.
+  return signUblXml(xml, credentials, signingTime, 1);
+}
+
+/**
+ * Firma XAdES-EPES de un documento UBL (misma política, algoritmos y
+ * referencias que la factura) en un `ext:UBLExtension` nuevo, después de los
+ * `existingExtensions` que ya trae. El AttachedDocument no trae ninguno: su
+ * única extensión es la firma (anexo 6.4).
+ */
+export function signUblXml(xml: string, credentials: SigningCredentials, signingTime: Date, existingExtensions: number): string {
   const signer = credentials.chain[0];
   if (!signer) throw invalidCertificate("no trae el certificado del firmante.");
   if (signingTime < signer.notBefore || signingTime > signer.notAfter) {
@@ -221,11 +243,11 @@ export function signInvoiceXml(xml: string, credentials: SigningCredentials, sig
     transforms: [XMLDSIG.c14n],
     digestAlgorithm: XMLDSIG.sha256,
   });
-  signature.computeSignature(withSignatureExtension(xml), {
+  signature.computeSignature(withSignatureExtension(xml, existingExtensions), {
     prefix: "ds",
     attrs: { Id: signatureId },
     location: {
-      reference: `(//*[local-name()='UBLExtension'])[2]/*[local-name()='ExtensionContent']`,
+      reference: `(/*/*[local-name()='UBLExtensions']/*[local-name()='UBLExtension'])[${existingExtensions + 1}]/*[local-name()='ExtensionContent']`,
       action: "append",
     },
   });

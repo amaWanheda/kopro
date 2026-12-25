@@ -53,6 +53,11 @@ export const invoiceIssuerSchema = z.object({
     countryCode: z.literal("CO", "El país del emisor debe ser CO."),
     countryName: z.literal("Colombia", "El nombre del país debe ser Colombia."),
   }),
+  /**
+   * Prefijo de las notas crédito (CAD05: prefijo + consecutivo, sin resolución de
+   * numeración). Hasta 4 letras mayúsculas o dígitos; distinto del de las facturas.
+   */
+  creditNotePrefix: z.string().regex(/^[A-Z0-9]{1,4}$/, "Falta el prefijo de las notas crédito (1 a 4 letras mayúsculas o dígitos)."),
   /** Correo del RUT (opcional en el anexo, `cac:Contact`). Vacío: no se envía. */
   email: z.email("El correo del emisor no es válido.").optional(),
 });
@@ -77,6 +82,7 @@ export const invoiceIssuerConfig: Record<keyof InvoiceIssuer, unknown> = {
     countryCode: "CO",
     countryName: "Colombia",
   },
+  creditNotePrefix: "NC",
   // El del RUT: va en el contacto del emisor del XML (cac:Contact/cbc:ElectronicMail).
   email: "SERVIGESTIONPROCAMPESTRE@GMAIL.COM",
 };

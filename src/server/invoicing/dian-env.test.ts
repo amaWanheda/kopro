@@ -2,7 +2,7 @@ import { inspect } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import { DianConfigError, loadDianConfig } from "./dian-env";
+import { DianConfigError, isDianConfigured, loadDianConfig } from "./dian-env";
 
 const SECRETS = {
   pin: "PIN-SECRETO-7731",
@@ -88,5 +88,41 @@ describe("variables de entorno DIAN", () => {
       for (const secret of Object.values(SECRETS)) expect(text).not.toContain(secret);
     }
     expect(JSON.stringify({ config })).toBe('{"config":"[DianConfig: oculto]"}');
+  });
+});
+
+describe("facturación configurada en el entorno", () => {
+  const CERT = { DIAN_CERT_P12_BASE64: "QUJDRA==", DIAN_CERT_PASSWORD: SECRETS.certPassword };
+
+  it("sin ninguna variable DIAN no está configurada (app de pruebas en Vercel)", () => {
+    expect(isDianConfigured({})).toBe(false);
+  });
+
+  it("sin certificado, o sin set de pruebas en habilitación con el método set, no está configurada", () => {
+    expect(isDianConfigured(ENV)).toBe(false);
+    expect(isDianConfigured({ ...ENV, ...CERT, DIAN_HABILITACION_METHOD: "set", DIAN_TEST_SET_ID: "" })).toBe(false);
+  });
+
+  it("en habilitación con SendBillSync (por defecto) no hace falta el set de pruebas", () => {
+    expect(isDianConfigured({ ...ENV, ...CERT, DIAN_TEST_SET_ID: "" })).toBe(true);
+    expect(isDianConfigured({ ...ENV, ...CERT, DIAN_HABILITACION_METHOD: "sync", DIAN_TEST_SET_ID: "" })).toBe(true);
+  });
+
+  it("con todo lo necesario para firmar y enviar está configurada", () => {
+    expect(isDianConfigured({ ...ENV, ...CERT })).toBe(true);
+    expect(isDianConfigured({ ...ENV, ...CERT, DIAN_ENVIRONMENT: "produccion", DIAN_TEST_SET_ID: "" })).toBe(true);
+  });
+
+  it("DIAN_HABILITACION_METHOD: sync por defecto, set si se indica, y cualquier otro valor no es válido", () => {
+    expect(loadDianConfig(ENV).habilitacionMethod).toBe("sync");
+    expect(loadDianConfig({ ...ENV, DIAN_HABILITACION_METHOD: "" }).habilitacionMethod).toBe("sync");
+    expect(loadDianConfig({ ...ENV, DIAN_HABILITACION_METHOD: "set" }).habilitacionMethod).toBe("set");
+    expect(() => loadDianConfig({ ...ENV, DIAN_HABILITACION_METHOD: "async" })).toThrow(
+      "Configuración DIAN incompleta: no son válidas DIAN_HABILITACION_METHOD.",
+    );
+  });
+
+  it("una variable presente pero inválida cuenta como configurada: el fallo se alerta al facturar", () => {
+    expect(isDianConfigured({ ...ENV, ...CERT, DIAN_SOFTWARE_ID: "no-es-uuid" })).toBe(true);
   });
 });

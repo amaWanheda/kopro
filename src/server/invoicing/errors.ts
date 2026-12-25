@@ -23,6 +23,8 @@ export type InvoicingErrorCode =
   | "dian_unavailable"
   /** La DIAN respondió con un error que no se arregla reintentando (falla SOAP, respuesta inesperada). */
   | "dian_fault"
+  /** La DIAN sigue sin registro del documento (código 66) tras los reenvíos permitidos. */
+  | "dian_not_found"
   /** La DIAN rechazó la factura (reglas de validación). */
   | "dian_rejected";
 

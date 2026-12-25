@@ -2,6 +2,7 @@ import "server-only";
 
 import writeXlsxFile, { type Cell, type Row } from "write-excel-file/node";
 
+import { ADJUSTMENT_KIND_LABELS } from "@/config/adjustments";
 import { FEE_CONCEPT_LABELS } from "@/config/fees";
 import { PAYMENT_RECORD_STATUS_LABELS } from "@/config/payments";
 
@@ -74,7 +75,7 @@ export async function buildPaymentsWorkbook(data: PaymentsExport): Promise<Buffe
     bogotaDate(a.createdAt),
     text(a.blockNumber),
     text(a.lotNumber),
-    text(a.kind === "payment_reversal" ? "Anulación de pago" : "Ajuste manual"),
+    text(a.kind === "payment_reversal" ? "Anulación de pago" : ADJUSTMENT_KIND_LABELS[a.kind]),
     text(a.reference),
     a.receiptNumber === null ? null : { value: a.receiptNumber, type: Number },
     text(a.reason),

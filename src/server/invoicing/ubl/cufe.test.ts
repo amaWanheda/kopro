@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { computeCufe, cufeSource, documentSearchUrl, formatAmount, qrContent, softwareSecurityCode } from "./cufe";
+import { computeCude, computeCufe, cudeSource, cufeSource, documentSearchUrl, formatAmount, qrContent, softwareSecurityCode } from "./cufe";
 
 /** Ejemplo del numeral 11.2 del Anexo Técnico 1.9, con su resultado. */
 const ANNEX_EXAMPLE = {
@@ -91,5 +91,39 @@ describe("QR y URL de consulta", () => {
         `https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=${cufe}`,
       ].join("\n"),
     );
+  });
+});
+
+/** Ejemplo del numeral 11.4.3 del Anexo Técnico 1.9 (CUDE de la nota crédito), con su resultado. */
+const ANNEX_CUDE_EXAMPLE = {
+  number: "8110007871",
+  issueDate: "2019-01-12",
+  issueTime: "07:00:00-05:00",
+  lineExtension: 5_000,
+  vat: 950,
+  inc: 0,
+  ica: 0,
+  payable: 5_950,
+  issuerNit: "900373076",
+  customerId: "8355990",
+  softwarePin: "12301",
+  ambient: "1",
+} as const;
+
+describe("CUDE de la nota crédito", () => {
+  it("reproduce el ejemplo del anexo (cadena y SHA-384), con el PIN del software y no la clave técnica", () => {
+    expect(cudeSource(ANNEX_CUDE_EXAMPLE)).toBe(
+      "81100078712019-01-1207:00:00-05:005000.0001950.00040.00030.005950.009003730768355990123011",
+    );
+    expect(computeCude(ANNEX_CUDE_EXAMPLE)).toBe(
+      "907e4444decc9e59c160a2fb3b6659b33dc5b632a5008922b9a62f83f757b1c448e47f5867f2b50dbdb96f48c7681168",
+    );
+  });
+
+  it("cambia con el ambiente, el PIN y cualquier valor", () => {
+    const base = computeCude(ANNEX_CUDE_EXAMPLE);
+    expect(computeCude({ ...ANNEX_CUDE_EXAMPLE, ambient: "2" })).not.toBe(base);
+    expect(computeCude({ ...ANNEX_CUDE_EXAMPLE, softwarePin: "12302" })).not.toBe(base);
+    expect(computeCude({ ...ANNEX_CUDE_EXAMPLE, vat: 951 })).not.toBe(base);
   });
 });

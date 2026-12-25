@@ -1,4 +1,4 @@
-import { ArrowLeft, ReceiptText } from "lucide-react";
+import { ArrowLeft, FileText, ReceiptText } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
@@ -7,11 +7,13 @@ import { PaymentStatusBadge } from "@/components/payments/payment-status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ADJUSTMENT_KIND_LABELS } from "@/config/adjustments";
 import { FEE_CONCEPT_LABELS } from "@/config/fees";
 import { getDb } from "@/db/client";
 import { formatDateTime, formatPeriodDay } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
 import { requireProjectSession } from "@/server/auth/staff-session";
+import { findPaymentInvoice } from "@/server/invoicing/invoice-detail";
 import { getPaymentDetail } from "@/server/payments/records";
 
 // La sesión se lee en cada petición (cookies): no hay shell estático útil.
@@ -46,8 +48,10 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 export default async function PaymentDetailPage({ params }: PageProps<"/admin/pagos/[id]">) {
   const session = await requireProjectSession();
   const { id } = await params;
-  const detail = await getPaymentDetail(getDb(), session, id);
+  const db = getDb();
+  const detail = await getPaymentDetail(db, session, id);
   if (!detail) notFound();
+  const invoice = await findPaymentInvoice(db, session, detail.record.id);
   const { record, allocations, adjustments, audit } = detail;
   const reversal = adjustments.find((a) => a.kind === "payment_reversal");
 
@@ -67,6 +71,14 @@ export default async function PaymentDetailPage({ params }: PageProps<"/admin/pa
               <Button asChild>
                 <Link href={`/admin/pagos/${record.id}/comprobante`}>
                   <ReceiptText /> Ver comprobante
+                </Link>
+              </Button>
+            ) : null}
+            {invoice ? (
+              <Button asChild variant="outline">
+                <Link href={`/admin/pagos/facturas/${invoice.id}`}>
+                  <FileText /> Factura {invoice.prefix}
+                  {invoice.number}
                 </Link>
               </Button>
             ) : null}
@@ -162,7 +174,7 @@ export default async function PaymentDetailPage({ params }: PageProps<"/admin/pa
                 {adjustments.map((a) => (
                   <li key={a.id} id={`ajuste-${a.id}`} className="rounded-xl bg-muted/70 p-3">
                     <p className="font-semibold">
-                      {a.kind === "payment_reversal" ? "Reversión por anulación" : "Ajuste manual"} · {formatCOP(a.amount)}
+                      {ADJUSTMENT_KIND_LABELS[a.kind]} · {formatCOP(a.amount)}
                     </p>
                     <p className="text-muted-foreground">{a.reason}</p>
                     {a.kind === "payment_reversal" ? (

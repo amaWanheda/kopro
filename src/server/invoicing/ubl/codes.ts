@@ -31,6 +31,31 @@ export const PROFILE_ID = "DIAN 2.1: Factura Electrónica de Venta";
 export const CUFE_SCHEME_NAME = "CUFE-SHA384";
 /** FAD12, tabla 13.1.3: 01 = Factura electrónica de venta. */
 export const INVOICE_TYPE_SALE = "01";
+/** CAD02, tabla 13.1.5.2: 20 = Nota Crédito que referencia una factura electrónica. */
+export const CREDIT_NOTE_CUSTOMIZATION_WITH_INVOICE = "20";
+/** CAD03. */
+export const CREDIT_NOTE_PROFILE_ID = "DIAN 2.1: Nota Crédito de Factura Electrónica de Venta";
+/** CAD08, lista AlgoritmoCUDE. */
+export const CUDE_SCHEME_NAME = "CUDE-SHA384";
+/** CAD12, tabla 13.1.3: 91 = Nota Crédito. */
+export const CREDIT_NOTE_TYPE = "91";
+
+/**
+ * Tabla 13.2.4 (concepto de corrección de la nota crédito, CBF03-CBF04). La
+ * descripción debe ser exactamente la de la tabla (regla CBF04), con su doble
+ * espacio en el código 3.
+ */
+export const CORRECTION_CONCEPTS = {
+  "1": "Devolución parcial de los bienes y/o no aceptación parcial del servicio",
+  "2": "Anulación de factura electrónica",
+  "3": "Rebaja  o descuento parcial o total",
+  "4": "Ajuste de precio",
+  "5": "Descuento comercial por pronto pago",
+  "6": "Descuento comercial por volumen de ventas",
+} as const;
+
+export type CorrectionCode = keyof typeof CORRECTION_CONCEPTS;
+
 /** FAD15, ISO 4217. */
 export const CURRENCY = "COP";
 
@@ -55,8 +80,21 @@ export const VAT_TAX = { id: "01", name: "IVA" } as const;
 /** Tabla 13.3.4.1 (formas de pago, FAN02): 1 = contado. */
 export const PAYMENT_FORM = { cash: "1" } as const;
 
-/** Tabla 13.3.4.2 (medios de pago, FAN03): 47 = transferencia débito bancaria (PSE). */
-export const PAYMENT_MEANS = { bankDebitTransfer: "47" } as const;
+/**
+ * Tabla 13.3.4.2 (medios de pago, FAN03; en el anexo 1.9 está en la Caja de
+ * Herramientas, lista `MediosPago-2.1`): 47 = transferencia débito bancaria (PSE);
+ * 1 = instrumento no definido (la aplicación de un saldo a favor: no entra dinero).
+ */
+export const PAYMENT_MEANS = { bankDebitTransfer: "47", undefinedInstrument: "1" } as const;
+
+/** Nombres de las formas de pago (13.3.4.1) que usa Kopro, para la representación gráfica. */
+export const PAYMENT_FORM_NAMES: Readonly<Record<string, string>> = { "1": "Contado", "2": "Crédito" };
+
+/** Nombres de los medios de pago (MediosPago-2.1) que usa Kopro, para la representación gráfica. */
+export const PAYMENT_MEANS_NAMES: Readonly<Record<string, string>> = {
+  "1": "Instrumento no definido",
+  "47": "Transferencia débito bancaria (PSE)",
+};
 
 /** Tabla 13.3.6 (unidades de cantidad): 94 = unidad. */
 export const UNIT_CODE = "94";
@@ -86,6 +124,8 @@ export const SEARCH_QR_URL = {
 /** Espacios de nombres del XML (UBL 2.1 y extensiones DIAN). */
 export const NS = {
   invoice: "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2",
+  creditNote: "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2",
+  attachedDocument: "urn:oasis:names:specification:ubl:schema:xsd:AttachedDocument-2",
   cac: "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2",
   cbc: "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2",
   ext: "urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2",
@@ -94,4 +134,18 @@ export const NS = {
   xades: "http://uri.etsi.org/01903/v1.3.2#",
   xades141: "http://uri.etsi.org/01903/v1.4.1#",
   xsi: "http://www.w3.org/2001/XMLSchema-instance",
+} as const;
+
+/**
+ * AttachedDocument (contenedor electrónico, anexo 6.4): literales de AE03, AE04,
+ * AE08, AE45 y AE52.
+ */
+export const ATTACHED_DOCUMENT = {
+  customizationId: "Documentos adjuntos",
+  profileId: "Factura Electrónica de Venta",
+  documentType: "Contenedor de Factura Electrónica",
+  responseDocumentType: "ApplicationResponse",
+  validatorId: "Unidad Especial Dirección de Impuestos y Aduanas Nacionales",
+  mimeCode: "text/xml",
+  encodingCode: "UTF-8",
 } as const;

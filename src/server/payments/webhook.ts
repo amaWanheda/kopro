@@ -25,6 +25,7 @@ import { type AuditActor, type AuditEntry, recordAudit, recordSystemAudit } from
 import type { Db } from "../auth/types";
 import { sumInt } from "../db-values";
 import { insertUnlessDuplicate, safeErrorDetail } from "../errors";
+import { enqueueApplicationReversalCreditNotes, enqueueReversalCreditNote } from "../invoicing/credit-notes";
 import { enqueueInvoiceRequest } from "../invoicing/requests";
 import { inTransaction } from "../transaction";
 
@@ -42,7 +43,51 @@ export type WebhookDeps = {
   environment: "sandbox" | "production";
   /** Consulta la transacción en la API de Wompi con la llave privada. */
   getTransaction: (id: string) => Promise<WompiTransaction | null>;
+  /**
+   * Aviso de un pago aprobado, DESPUÉS de confirmar su transacción (en la app,
+   * el evento de Inngest que lo factura). No debe lanzar; si lo hace, el pago
+   * ya quedó registrado y el barrido de facturación recoge su solicitud.
+   */
+  onPaymentApproved?: PaymentApprovedHook;
+  /**
+   * Aviso de una solicitud de nota crédito (reversión de un pago facturado),
+   * DESPUÉS de confirmar la reversión. Igual que `onPaymentApproved`: no debe
+   * lanzar; si falla, el barrido de facturación recoge la solicitud.
+   */
+  onCreditNoteRequested?: CreditNoteRequestedHook;
 };
+
+/** Ids de la solicitud de nota crédito ya confirmada en la base. */
+export type CreditNoteRequestedHook = (request: { projectId: string; requestId: string }) => Promise<void>;
+
+/** Llama al aviso sin que un fallo afecte a lo ya confirmado. */
+export async function announceCreditNoteRequest(
+  hook: CreditNoteRequestedHook | undefined,
+  request: { projectId: string; requestId: string } | null,
+): Promise<void> {
+  if (!hook || !request) return;
+  try {
+    await hook(request);
+  } catch (error) {
+    console.error(`[webhook] no se pudo avisar de la nota crédito ${request.requestId}: ${safeErrorDetail(error)}`);
+  }
+}
+
+/** Ids del pago aprobado ya confirmado en la base. */
+export type PaymentApprovedHook = (payment: { projectId: string; paymentId: string }) => Promise<void>;
+
+/** Llama al aviso sin que un fallo afecte al pago, que ya está confirmado. */
+export async function announceApprovedPayment(
+  hook: PaymentApprovedHook | undefined,
+  payment: { projectId: string; paymentId: string } | null,
+): Promise<void> {
+  if (!hook || !payment) return;
+  try {
+    await hook(payment);
+  } catch (error) {
+    console.error(`[webhook] no se pudo avisar del pago ${payment.paymentId}: ${safeErrorDetail(error)}`);
+  }
+}
 
 /** Qué pasó con una transacción final. Solo para pruebas y registros. */
 export type WebhookOutcome =
@@ -154,7 +199,7 @@ export async function handleWompiWebhook(
   }
 
   try {
-    await processFinalTransaction(db, transaction, eventReference ?? null, new Date(event.timestamp * 1000));
+    await processFinalTransaction(db, transaction, eventReference ?? null, new Date(event.timestamp * 1000), deps.onPaymentApproved);
     return 200;
   } catch (error) {
     console.error(`[webhook] falló el procesamiento de ${transactionId}: ${safeErrorDetail(error)}`);
@@ -186,7 +231,7 @@ async function handleVoidAfterApproval(
     return 200;
   }
   try {
-    if (outcome === "applied") await reversePayment(db, transaction);
+    if (outcome === "applied") await reversePayment(db, transaction, deps.onCreditNoteRequested);
     else await voidUnappliedIntent(db, transaction);
     return 200;
   } catch (error) {
@@ -219,8 +264,15 @@ export type ReversalOutcome = "reversed" | "duplicate" | "no_payment";
  * comprobante no se tocan; el saldo del lote deja de contarlo. Idempotente
  * por transacción (único parcial en `adjustments`). Alerta y `audit_log`.
  */
-export async function reversePayment(db: Db, transaction: WompiTransaction): Promise<ReversalOutcome> {
-  return inTransaction(db, async (tx) => {
+export async function reversePayment(
+  db: Db,
+  transaction: WompiTransaction,
+  onCreditNoteRequested?: CreditNoteRequestedHook,
+): Promise<ReversalOutcome> {
+  // Se fija en cada intento de la transacción; se avisa solo después del commit.
+  let requested: { projectId: string; requestId: string }[] = [];
+  const outcome = await inTransaction(db, async (tx): Promise<ReversalOutcome> => {
+    requested = [];
     // Lecturas con bloqueo antes de leer saldos: en REPEATABLE READ la instantánea se fija
     // en la primera lectura sin bloqueo. Una reversión repetida espera a la primera.
     const [payment] = await tx
@@ -286,6 +338,12 @@ export async function reversePayment(db: Db, transaction: WompiTransaction): Pro
     );
     if (!reversed) return "duplicate";
 
+    // Nota crédito por lo facturado del pago: solo la solicitud; se crea aparte, cuando la factura esté aceptada.
+    const requestId = await enqueueReversalCreditNote(tx, { ...scope, paymentId: payment.id, adjustmentId: adjustment.id });
+    // Y la anulación de cada factura de aplicación del saldo a favor de sus rebajas (las cuotas vuelven a deberse).
+    const applicationRequestIds = await enqueueApplicationReversalCreditNotes(tx, { ...scope, paymentId: payment.id });
+    requested = [requestId, ...applicationRequestIds].map((id) => ({ projectId: scope.projectId, requestId: id }));
+
     const reason = [
       creditApplied > 0
         ? `Se dejaron de contar ${formatCOP(creditApplied)} del saldo a favor de este pago que estaban aplicados a cuotas: el lote vuelve a deberlos.`
@@ -323,6 +381,10 @@ export async function reversePayment(db: Db, transaction: WompiTransaction): Pro
     });
     return "reversed";
   });
+  if (outcome === "reversed") {
+    for (const request of requested) await announceCreditNoteRequest(onCreditNoteRequested, request);
+  }
+  return outcome;
 }
 
 /** Anulada antes de aplicarse: el intento pendiente se cierra como anulado. */
@@ -355,14 +417,21 @@ async function markPendingTransaction(db: Db, transaction: WompiTransaction): Pr
     );
 }
 
-/** Procesa una transacción en estado final, en una sola transacción de base de datos. */
+/**
+ * Procesa una transacción en estado final, en una sola transacción de base de
+ * datos. Si quedó un pago aprobado, avisa a `onPaymentApproved` después de confirmarla.
+ */
 export async function processFinalTransaction(
   db: Db,
   transaction: WompiTransaction,
   eventReference: string | null,
   eventTime: Date,
+  onPaymentApproved?: PaymentApprovedHook,
 ): Promise<WebhookOutcome> {
-  return inTransaction(db, async (tx) => {
+  let approved: { projectId: string; paymentId: string } | null = null;
+  const result = await inTransaction(db, async (tx): Promise<WebhookOutcome> => {
+    // La transacción puede repetirse (deadlock): solo cuenta el pago del intento que se confirma.
+    approved = null;
     // Primero los bloqueos (intento, y en el plan proyecto, lote e IBC), después las lecturas
     // de saldos: en REPEATABLE READ la instantánea se fija en la primera lectura sin bloqueo.
     // Un evento repetido en paralelo espera aquí a que el primero termine.
@@ -425,10 +494,14 @@ export async function processFinalTransaction(
     if (outcome === "mismatch") await recordMismatch(tx, intent, transaction, closed);
     else if (outcome === "intent_closed") await recordClosedIntent(tx, intent, transaction);
     else if (outcome === "closed") await closeIntent(tx, intent, transaction, null);
-    else if (plan?.ok) await writeApprovedPayment(tx, intent, transaction, paidAt, plan.plan, null);
-    else if (plan) await recordUnapplied(tx, intent, transaction, plan.reason);
+    else if (plan?.ok) {
+      const { paymentId } = await writeApprovedPayment(tx, intent, transaction, paidAt, plan.plan, null);
+      approved = { projectId: intent.projectId, paymentId };
+    } else if (plan) await recordUnapplied(tx, intent, transaction, plan.reason);
     return outcome;
   });
+  await announceApprovedPayment(onPaymentApproved, approved);
+  return result;
 }
 
 /** Una transacción de la pasarela se procesa una sola vez. */

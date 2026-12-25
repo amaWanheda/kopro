@@ -5,22 +5,19 @@ import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { WRITE_ROLES } from "@/config/roles";
-import { invoiceDocuments, invoiceNumberingRanges, invoices } from "@/db/schema";
+import { creditNoteDocuments, creditNotes, invoiceDocuments, invoiceNumberingRanges, invoices } from "@/db/schema";
 import { toBogotaDay } from "@/lib/dates";
 
-import { recordAudit } from "../audit";
-import type { ProjectSession } from "../auth/staff-session";
 import type { Db } from "../auth/types";
 import type { PiiKeyring } from "../crypto/pii";
 import { UserError } from "../errors";
-import { assertRole } from "../session";
 import { inTransaction } from "../transaction";
 
+import { assertInvoicingActor, type InvoicingActor, recordInvoicingAudit } from "./actor";
 import { alertInvoiceFailure } from "./alerts";
 import { type DianConfig, DianConfigError, loadDianConfig } from "./dian-env";
 import { InvoicingError } from "./errors";
-import { buildInvoiceXml } from "./ubl/build";
+import { buildCreditNoteXml, buildInvoiceXml } from "./ubl/build";
 import { loadSigningCredentials, type SigningCredentials, signInvoiceXml } from "./ubl/xades";
 
 export type SignInvoiceOptions = {
@@ -77,11 +74,11 @@ export function signingCredentials(config: DianConfig | undefined): { config: Di
  */
 export async function signInvoice(
   db: Db,
-  session: ProjectSession,
+  session: InvoicingActor,
   invoiceId: unknown,
   options: SignInvoiceOptions = {},
 ): Promise<SignedInvoice> {
-  assertRole(session, WRITE_ROLES);
+  assertInvoicingActor(session);
   const id = z.uuid().parse(invoiceId);
   const { projectId } = session;
   const scope = and(eq(invoices.projectId, projectId), eq(invoices.id, id));
@@ -137,7 +134,7 @@ export async function signInvoice(
       await tx
         .insert(invoiceDocuments)
         .values({ id: documentId, projectId, invoiceId: id, kind: "signed_xml", content: signedXml, sha256 });
-      await recordAudit(tx, session, {
+      await recordInvoicingAudit(tx, session, {
         projectId,
         action: "invoice.signed",
         entityType: "invoice",
@@ -161,6 +158,89 @@ export async function signInvoice(
         { projectId, lotId: target.lotId, invoiceId: id, label: `${target.prefix}${target.number}` },
         error,
       );
+    }
+    throw error;
+  }
+}
+
+export type SignedCreditNote = { creditNoteId: string; cude: string; issuedAt: Date; signed: boolean };
+
+/**
+ * Firma una nota crédito en borrador, igual que `signInvoice`: fija la emisión
+ * (una vez, el día de la firma, CAD09e), genera el XML con su CUDE, lo firma
+ * (XAdES-EPES), pasa la nota a `signed` y guarda el XML firmado. Idempotente.
+ * Si falla, no queda nada a medias y se abre una alerta `invoice_failed`.
+ */
+export async function signCreditNote(
+  db: Db,
+  session: InvoicingActor,
+  creditNoteId: unknown,
+  options: SignInvoiceOptions = {},
+): Promise<SignedCreditNote> {
+  assertInvoicingActor(session);
+  const id = z.uuid().parse(creditNoteId);
+  const { projectId } = session;
+  const scope = and(eq(creditNotes.projectId, projectId), eq(creditNotes.id, id));
+
+  const [target] = await db
+    .select({ lotId: creditNotes.lotId, prefix: creditNotes.prefix, number: creditNotes.number })
+    .from(creditNotes)
+    .where(scope);
+  if (!target) throw new UserError("La nota crédito no existe en este proyecto.");
+
+  try {
+    const { config, credentials } = signingCredentials(options.config);
+    return await inTransaction(db, async (tx) => {
+      const [note] = await tx
+        .select({
+          dianStatus: creditNotes.dianStatus,
+          cude: creditNotes.cude,
+          issuedAt: creditNotes.issuedAt,
+          invoiceIssueDate: invoices.issueDate,
+        })
+        .from(creditNotes)
+        .innerJoin(invoices, and(eq(invoices.projectId, creditNotes.projectId), eq(invoices.id, creditNotes.invoiceId)))
+        .where(scope)
+        .for("update");
+      if (!note) throw new UserError("La nota crédito no existe en este proyecto.");
+      if (note.dianStatus !== "draft") {
+        if (!note.cude || !note.issuedAt) throw new InvoicingError("inconsistent_data", "La nota crédito firmada no tiene CUDE.");
+        return { creditNoteId: id, cude: note.cude, issuedAt: note.issuedAt, signed: false };
+      }
+
+      const issuedAt = options.now ?? new Date();
+      const { issueDate } = signingDates(issuedAt);
+      if (!note.invoiceIssueDate || note.invoiceIssueDate > issueDate) {
+        throw new InvoicingError("inconsistent_data", "La factura referenciada no puede ser posterior a la nota crédito.");
+      }
+      await tx.update(creditNotes).set({ issueDate, issuedAt }).where(scope);
+
+      const unsigned = await buildCreditNoteXml(tx, { projectId }, id, {
+        config,
+        issuer: options.issuer,
+        piiKeyring: options.piiKeyring,
+      });
+      const signedXml = signInvoiceXml(unsigned.xml, credentials, issuedAt);
+      const sha256 = createHash("sha256").update(signedXml, "utf8").digest("hex");
+
+      await tx.update(creditNotes).set({ cude: unsigned.cude, dianStatus: "signed" }).where(scope);
+      const documentId = crypto.randomUUID();
+      await tx
+        .insert(creditNoteDocuments)
+        .values({ id: documentId, projectId, creditNoteId: id, kind: "signed_xml", content: signedXml, sha256 });
+      await recordInvoicingAudit(tx, session, {
+        projectId,
+        action: "credit_note.signed",
+        entityType: "credit_note",
+        entityId: id,
+        before: { dianStatus: "draft", issueDate: null },
+        after: { dianStatus: "signed", cude: unsigned.cude, issueDate, issuedAt: issuedAt.toISOString(), signedXml: { documentId, sha256 } },
+      });
+      return { creditNoteId: id, cude: unsigned.cude, issuedAt, signed: true };
+    });
+  } catch (error) {
+    if (error instanceof InvoicingError) {
+      await alertInvoiceFailure(db, { projectId, lotId: target.lotId, creditNoteId: id, label: `${target.prefix}${target.number}` }, error);
     }
     throw error;
   }

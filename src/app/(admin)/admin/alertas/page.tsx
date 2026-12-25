@@ -1,4 +1,4 @@
-import { BellRing } from "lucide-react";
+import { BellRing, Info } from "lucide-react";
 import Link from "next/link";
 
 import { PageHeader } from "@/components/layout/page-header";
@@ -11,6 +11,7 @@ import { formatDateTime } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
 import { requireProjectSession } from "@/server/auth/staff-session";
 import { listIbcNotices, missingCurrentIbc } from "@/server/ibc-notices";
+import { isDianConfigured } from "@/server/invoicing/dian-env";
 import { listPaymentAlerts, type PaymentAlertKind, type PaymentAlertRow } from "@/server/payments/alerts";
 
 import { IbcNotices, MissingIbcAlert } from "./ibc-alerts";
@@ -31,12 +32,16 @@ const KIND: Record<PaymentAlertKind, { title: string; variant: "mint" | "rose" |
   reversal: { title: "Pago anulado y revertido", variant: "rose" },
   missing_parameter: { title: "Falta un parámetro de mora", variant: "butter" },
   invoice_failed: { title: "Factura electrónica no generada", variant: "rose" },
+  dian_stale: { title: "Documento electrónico sin respuesta de la DIAN", variant: "butter" },
 };
 
 function detail(alert: PaymentAlertRow): string {
   const amount = alert.amount === null ? "monto no exacto en pesos" : formatCOP(alert.amount);
   switch (alert.kind) {
     case "credit":
+      if (alert.adjustmentKind === "credit_note") {
+        return `Saldo a favor de ${formatCOP(alert.amount ?? 0)} por una rebaja con nota crédito. Motivo: ${alert.adjustmentReason ?? ""}. No se aplica solo: decide en el lote si lo aplicas a sus cuotas o lo devuelves.`;
+      }
       return alert.adjustmentReason !== null
         ? `Saldo a favor por ajuste de ${formatCOP(alert.amount ?? 0)}: el capital o la mora ya pagados quedaron por encima de lo recalculado. Motivo del ajuste: ${alert.adjustmentReason}. No se aplica solo: decide en el lote si lo aplicas a sus cuotas o lo devuelves.`
         : `Excedente de ${formatCOP(alert.amount ?? 0)}. No se aplica solo: decide en el lote si lo aplicas a sus cuotas o lo devuelves.`;
@@ -56,6 +61,8 @@ function detail(alert: PaymentAlertRow): string {
       return `Un residente no pudo ver su saldo ni pagar. Motivo: ${alert.reason ?? "falta información de mora"} Regístralo en Mora.`;
     case "invoice_failed":
       return `${alert.reason ?? "Una factura electrónica no se pudo generar."} Los pagos del lote no se ven afectados. Corrige el dato y vuelve a intentarlo.`;
+    case "dian_stale":
+      return `${alert.reason ?? "Un documento electrónico lleva más de 24 horas sin respuesta de la DIAN."} Kopro lo sigue consultando cada hora; si no cambia, revisa el estado en el portal de la DIAN.`;
   }
 }
 
@@ -68,6 +75,8 @@ export default async function PaymentAlertsPage() {
     listIbcNotices(db),
     missingCurrentIbc(db),
   ]);
+  // Sin las variables DIAN (p. ej. la app de pruebas), las facturas quedan pendientes sin alertas.
+  const invoicingConfigured = isDianConfigured();
 
   return (
     <>
@@ -75,6 +84,19 @@ export default async function PaymentAlertsPage() {
         title="Alertas de pagos"
         description="Pagos con saldo a favor, pendientes de aplicar, anulados o con inconsistencias frente a Wompi, y avisos del IBC. Márcalas como revisadas cuando las atiendas."
       />
+      {invoicingConfigured ? null : (
+        <p
+          role="status"
+          className="mb-6 flex items-start gap-2 rounded-xl bg-muted px-4 py-3 text-sm text-muted-foreground"
+          data-testid="invoicing-not-configured"
+        >
+          <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <span>
+            <span className="font-semibold text-foreground">Facturación electrónica no configurada en este entorno.</span> Los
+            pagos se registran con normalidad y sus facturas quedan pendientes, sin alertas, hasta que se configure.
+          </span>
+        </p>
+      )}
       {missingIbc || ibcNotices.length > 0 ? (
         <section className="mb-6 flex flex-col gap-3" aria-label="IBC">
           {missingIbc ? <MissingIbcAlert month={missingIbc} /> : null}

@@ -82,6 +82,7 @@ export const TEST_ISSUER: InvoiceIssuer = {
     countryCode: "CO",
     countryName: "Colombia",
   },
+  creditNotePrefix: "NC",
   email: "facturacion@example.com",
 };
 

@@ -64,15 +64,32 @@ export type MockDianResponse = {
   documentKey?: string;
 };
 
+/**
+ * ApplicationResponse mínimo con lo que lee el AttachedDocument (fecha, hora y
+ * código de la respuesta), con los espacios de nombres de UBL 2.1.
+ */
+export function testApplicationResponse(documentKey = "", issueDate = "2026-12-18", issueTime = "08:00:05-05:00"): string {
+  return (
+    `<?xml version="1.0" encoding="utf-8"?><ApplicationResponse xmlns="urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2" ` +
+    `xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">` +
+    `<cbc:UBLVersionID>UBL 2.1</cbc:UBLVersionID><cbc:ID>1</cbc:ID><cbc:IssueDate>${issueDate}</cbc:IssueDate><cbc:IssueTime>${issueTime}</cbc:IssueTime>` +
+    `<cac:DocumentResponse><cac:Response><cbc:ResponseCode>02</cbc:ResponseCode><cbc:Description>Documento validado por la DIAN</cbc:Description></cac:Response>` +
+    `<cac:DocumentReference><cbc:ID>prueba</cbc:ID><cbc:UUID schemeName="CUFE-SHA384">${documentKey}</cbc:UUID></cac:DocumentReference></cac:DocumentResponse></ApplicationResponse>`
+  );
+}
+
 function dianResponse(r: MockDianResponse): string {
+  // Documento válido sin respuesta indicada: la DIAN siempre devuelve su ApplicationResponse.
+  const applicationResponse =
+    r.applicationResponse ?? (r.isValid && r.statusCode === "00" ? testApplicationResponse(r.documentKey ?? "") : undefined);
   const errors = (r.errors ?? []).map((e) => `<c:string>${e}</c:string>`).join("");
   return (
     `<b:ErrorMessage xmlns:c="http://schemas.microsoft.com/2003/10/Serialization/Arrays">${errors}</b:ErrorMessage>` +
     `<b:IsValid>${r.isValid}</b:IsValid><b:StatusCode>${r.statusCode}</b:StatusCode>` +
     (r.description ? `<b:StatusDescription>${r.description}</b:StatusDescription>` : `<b:StatusDescription i:nil="true"/>`) +
     (r.message ? `<b:StatusMessage>${r.message}</b:StatusMessage>` : `<b:StatusMessage i:nil="true"/>`) +
-    (r.applicationResponse
-      ? `<b:XmlBase64Bytes>${Buffer.from(r.applicationResponse, "utf8").toString("base64")}</b:XmlBase64Bytes>`
+    (applicationResponse
+      ? `<b:XmlBase64Bytes>${Buffer.from(applicationResponse, "utf8").toString("base64")}</b:XmlBase64Bytes>`
       : `<b:XmlBase64Bytes i:nil="true"/>`) +
     `<b:XmlBytes i:nil="true"/><b:XmlDocumentKey>${r.documentKey ?? ""}</b:XmlDocumentKey><b:XmlFileName>fv-prueba</b:XmlFileName>`
   );

@@ -17,7 +17,7 @@ import { InvoicingError } from "./errors";
  */
 export async function customerDocumentForInvoice(
   db: Db,
-  target: { projectId: string; residentId: string; invoiceId: string },
+  target: { projectId: string; residentId: string; invoiceId: string; creditNoteId?: string },
   keyring?: PiiKeyring,
 ): Promise<string> {
   const [resident] = await db
@@ -32,7 +32,7 @@ export async function customerDocumentForInvoice(
   }
   let document: string;
   try {
-    document = openResidentDocument(target, resident.sealed, keyring);
+    document = openResidentDocument({ projectId: target.projectId, residentId: target.residentId }, resident.sealed, keyring);
   } catch (error) {
     if (error instanceof PiiConfigError || error instanceof PiiDecryptError) {
       throw new InvoicingError("customer_document_unreadable", `No se pudo leer la cédula del residente. ${error.message}`);
@@ -44,7 +44,9 @@ export async function customerDocumentForInvoice(
     action: "resident.document_decrypted",
     entityType: "resident",
     entityId: target.residentId,
-    after: { purpose: "invoice", invoiceId: target.invoiceId },
+    after: target.creditNoteId
+      ? { purpose: "credit_note", creditNoteId: target.creditNoteId, invoiceId: target.invoiceId }
+      : { purpose: "invoice", invoiceId: target.invoiceId },
   });
   return document;
 }

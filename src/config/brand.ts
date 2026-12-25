@@ -48,6 +48,17 @@ export const brandSchema = z.object({
    * si cambia aquí, cámbiala también allá (una prueba lo comprueba).
    */
   font: z.string().trim().min(1),
+  /**
+   * Archivos TTF de la fuente para los PDF (facturas y notas crédito), relativos a
+   * la raíz del proyecto: regular (400), seminegrita (600) y extranegrita (800).
+   */
+  pdfFonts: z.object({
+    regular: z.string().regex(/^src\/assets\/fonts\/[\w./-]+\.ttf$/),
+    semibold: z.string().regex(/^src\/assets\/fonts\/[\w./-]+\.ttf$/),
+    extrabold: z.string().regex(/^src\/assets\/fonts\/[\w./-]+\.ttf$/),
+  }),
+  /** Nombre del software de facturación (software propio) para la representación gráfica. */
+  softwareName: z.string().trim().min(1),
 });
 
 export type Brand = z.infer<typeof brandSchema>;
@@ -86,6 +97,12 @@ export const brand: Brand = brandSchema.parse({
   },
   colors: { primary: "#29795E", accent: "#173250" },
   font: "Montserrat",
+  pdfFonts: {
+    regular: "src/assets/fonts/montserrat/Montserrat-Regular.ttf",
+    semibold: "src/assets/fonts/montserrat/Montserrat-SemiBold.ttf",
+    extrabold: "src/assets/fonts/montserrat/Montserrat-ExtraBold.ttf",
+  },
+  softwareName: "Kopro",
 });
 
 /** `+573228947812` → `+57 322 894 7812`. */

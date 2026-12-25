@@ -19,9 +19,11 @@ import { users } from "./users";
 
 /**
  * `manual`: corrección de la administración. `payment_reversal`: reversión de
- * un pago que la pasarela anuló después de aprobarlo.
+ * un pago que la pasarela anuló después de aprobarlo. `credit_note`: rebaja de
+ * algo ya pagado y facturado, con nota crédito: no corrige ninguna cuota (lo
+ * pagado no cambia), deja todo lo rebajado como saldo a favor del lote.
  */
-export const ADJUSTMENT_KINDS = ["manual", "payment_reversal"] as const;
+export const ADJUSTMENT_KINDS = ["manual", "payment_reversal", "credit_note"] as const;
 
 /**
  * Ajuste al saldo de un lote: la única forma de corregir cuotas o pagos.
@@ -119,6 +121,12 @@ export const adjustments = mysqlTable(
         ${t.createdBy} is not null and ${t.reversedInterest} is null
         and ${t.reversedCapital} is null and ${t.reversedCredit} is null
       end`,
+    ),
+    // La rebaja con nota crédito es del pago facturado, sin cuota: disminuye y deja saldo a favor.
+    check(
+      "adjustments_credit_note_fields",
+      sql`${t.kind} <> 'credit_note' or (${t.paymentId} is not null and ${t.feeId} is null and ${t.amount} < 0
+        and ${t.feeMonthId} is null and ${t.extraordinaryFeeId} is null)`,
     ),
     // Un pago se revierte una sola vez (idempotencia por transacción de la pasarela).
     unique("adjustments_payment_reversal_unique").on(t.paymentId, t.reversalMarker),

@@ -73,10 +73,23 @@ export const movementNotCancelled = notExists(
 );
 
 /**
- * El saldo a favor sigue vigente: no viene de un pago que la pasarela anuló.
- * Requiere `lot_credits` y un `left join` de `payments` por `lot_credits.payment_id`.
+ * El saldo a favor de una rebaja con nota crédito (`adjustments.kind = 'credit_note'`)
+ * cae con su pago: si la pasarela anula el pago facturado, la rebaja tampoco cuenta.
  */
-export const creditNotReversed = or(isNull(lotCredits.paymentId), notReversed);
+const rebateNotReversed = notExists(
+  sql`(select 1 from ${adjustments} as rebate
+    inner join ${adjustments} as reversal on reversal.project_id = rebate.project_id
+      and reversal.payment_id = rebate.payment_id and reversal.kind = 'payment_reversal'
+    where rebate.project_id = ${lotCredits.projectId} and rebate.id = ${lotCredits.adjustmentId}
+      and rebate.kind = 'credit_note')`,
+);
+
+/**
+ * El saldo a favor sigue vigente: no viene de un pago que la pasarela anuló, ni
+ * de la rebaja de uno. Requiere `lot_credits` y un `left join` de `payments` por
+ * `lot_credits.payment_id`.
+ */
+export const creditNotReversed = and(or(isNull(lotCredits.paymentId), notReversed), rebateNotReversed);
 
 const creditPayment = and(eq(payments.projectId, lotCredits.projectId), eq(payments.id, lotCredits.paymentId));
 

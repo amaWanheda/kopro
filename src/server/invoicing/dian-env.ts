@@ -18,6 +18,15 @@ import { z } from "zod";
 export const DIAN_ENVIRONMENTS = ["habilitacion", "produccion"] as const;
 export type DianEnvironment = (typeof DIAN_ENVIRONMENTS)[number];
 
+/**
+ * Método de envío en habilitación: `set` (set de pruebas, `SendTestSetAsync`,
+ * exige `DIAN_TEST_SET_ID`) o `sync` (`SendBillSync`, que el anexo 1.9, 7.10,
+ * también ofrece en habilitación; útil con el set ya superado). Por defecto `sync`.
+ * En producción no aplica: siempre `SendBillSync`.
+ */
+export const DIAN_HABILITACION_METHODS = ["set", "sync"] as const;
+export type DianHabilitacionMethod = (typeof DIAN_HABILITACION_METHODS)[number];
+
 /** Ambiente en el XML (`ProfileExecutionID`, `cbc:UUID@schemeID`, `TipoAmbiente` del CUFE): 1 producción, 2 pruebas. */
 export type DianAmbientCode = "1" | "2";
 
@@ -31,6 +40,7 @@ const envSchema = z.object({
   DIAN_SOFTWARE_ID: optional(z.uuid()),
   DIAN_SOFTWARE_PIN: optional(z.string().regex(/^\S{1,64}$/)),
   DIAN_TEST_SET_ID: optional(z.uuid()),
+  DIAN_HABILITACION_METHOD: optional(z.enum(DIAN_HABILITACION_METHODS)),
   DIAN_TEST_TECHNICAL_KEY: optional(hexKey),
   DIAN_TECHNICAL_KEY: optional(hexKey),
   DIAN_CERT_P12_BASE64: optional(z.string().regex(/^[A-Za-z0-9+/\r\n]+={0,2}\s*$/)),
@@ -41,7 +51,10 @@ type EnvName = keyof z.infer<typeof envSchema>;
 
 /** Error de configuración: el mensaje lleva solo nombres de variables, nunca valores. */
 export class DianConfigError extends Error {
-  constructor(readonly variables: EnvName[], reason: "faltan" | "no son válidas") {
+  constructor(
+    readonly variables: EnvName[],
+    readonly reason: "faltan" | "no son válidas",
+  ) {
     super(`Configuración DIAN incompleta: ${reason} ${variables.join(", ")}.`);
     this.name = "DianConfigError";
   }
@@ -62,6 +75,7 @@ export class DianConfig {
     technicalKey: string,
     readonly testSetId: string | null,
     certificate: { p12Base64: string; password: string } | null,
+    readonly habilitacionMethod: DianHabilitacionMethod = "sync",
   ) {
     this.#softwarePin = softwarePin;
     this.#technicalKey = technicalKey;
@@ -109,6 +123,7 @@ export function loadDianConfig(env: Record<string, string | undefined> = process
     DIAN_SOFTWARE_ID: env.DIAN_SOFTWARE_ID,
     DIAN_SOFTWARE_PIN: env.DIAN_SOFTWARE_PIN,
     DIAN_TEST_SET_ID: env.DIAN_TEST_SET_ID,
+    DIAN_HABILITACION_METHOD: env.DIAN_HABILITACION_METHOD,
     DIAN_TEST_TECHNICAL_KEY: env.DIAN_TEST_TECHNICAL_KEY,
     DIAN_TECHNICAL_KEY: env.DIAN_TECHNICAL_KEY,
     DIAN_CERT_P12_BASE64: env.DIAN_CERT_P12_BASE64,
@@ -141,5 +156,27 @@ export function loadDianConfig(env: Record<string, string | undefined> = process
     v.DIAN_CERT_P12_BASE64 && v.DIAN_CERT_PASSWORD
       ? { p12Base64: v.DIAN_CERT_P12_BASE64, password: v.DIAN_CERT_PASSWORD }
       : null,
+    v.DIAN_HABILITACION_METHOD ?? "sync",
   );
+}
+
+/**
+ * ¿Está configurada la facturación electrónica en este entorno? Sí, si las
+ * variables DIAN que se exigen para firmar y enviar están (incluido el
+ * certificado y, en habilitación con el método `set`, el set de pruebas). Si falta alguna (caso
+ * normal de la app de pruebas en Vercel), las solicitudes de factura se quedan
+ * pendientes sin intentos ni alertas. Una variable presente pero inválida sí
+ * cuenta como configurada: es un fallo real, que se alerta al intentar facturar.
+ */
+export function isDianConfigured(env: Record<string, string | undefined> = process.env): boolean {
+  let config: DianConfig;
+  try {
+    config = loadDianConfig(env);
+  } catch (error) {
+    if (error instanceof DianConfigError && error.reason === "faltan") return false;
+    if (error instanceof DianConfigError) return true;
+    throw error;
+  }
+  if (!config.certificate) return false;
+  return config.environment === "produccion" || config.habilitacionMethod === "sync" || config.testSetId !== null;
 }

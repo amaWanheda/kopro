@@ -4,7 +4,7 @@ import { and, count, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { WRITE_ROLES } from "@/config/roles";
-import { adjustments, lots, paymentAlerts, paymentIntents, payments, type PAYMENT_ALERT_KINDS } from "@/db/schema";
+import { type ADJUSTMENT_KINDS, adjustments, lots, paymentAlerts, paymentIntents, payments, type PAYMENT_ALERT_KINDS } from "@/db/schema";
 
 import { recordAudit } from "../audit";
 import type { ProjectSession } from "../auth/staff-session";
@@ -26,6 +26,8 @@ export type PaymentAlertRow = {
   reason: string | null;
   /** Motivo del ajuste, en el saldo a favor que dejó un ajuste (mora pagada de más). */
   adjustmentReason: string | null;
+  /** Tipo de ese ajuste: `credit_note` es una rebaja con nota crédito. */
+  adjustmentKind: (typeof ADJUSTMENT_KINDS)[number] | null;
   /** Solo en `unprocessable`: el pago ya se aplicó (p. ej. al reprocesarlo). */
   applied: boolean;
   amount: number | null;
@@ -47,6 +49,7 @@ export async function listPaymentAlerts(db: Db, session: ProjectSession): Promis
       transactionId: paymentAlerts.providerTransactionId,
       reason: paymentAlerts.reason,
       adjustmentReason: adjustments.reason,
+      adjustmentKind: adjustments.kind,
       applied: sql<boolean>`${payments.id} is not null`,
       amount: paymentAlerts.amount,
       expectedAmount: paymentAlerts.expectedAmount,

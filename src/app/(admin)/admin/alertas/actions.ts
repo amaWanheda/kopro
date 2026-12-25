@@ -6,6 +6,7 @@ import { runProjectAction, runStaffAction } from "@/server/admin-action";
 import { UserError } from "@/server/errors";
 import { reviewIbcNotice } from "@/server/ibc-notices";
 import { reviewPaymentAlert } from "@/server/payments/alerts";
+import { notifyPaymentApproved } from "@/server/jobs/inngest";
 import { reprocessUnappliedPayment } from "@/server/payments/reprocess";
 import { getTransaction } from "@/server/payments/wompi/client";
 import { getWompiEnv } from "@/server/payments/wompi/env";
@@ -43,6 +44,7 @@ export async function reprocessPaymentAlertAction(renderedProjectId: unknown, in
     }
     const result = await reprocessUnappliedPayment(db, session, input, {
       getTransaction: (id) => getTransaction({ config }, id),
+      onPaymentApproved: notifyPaymentApproved,
     });
     switch (result.status) {
       case "applied":

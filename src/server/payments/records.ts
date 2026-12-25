@@ -2,6 +2,7 @@ import "server-only";
 
 import { and, asc, desc, eq, inArray, or, type SQL, sql } from "drizzle-orm";
 
+import type { AdjustmentKind } from "@/config/adjustments";
 import { EXPORT_ROLES, STAFF_ROLES } from "@/config/roles";
 import type { FeeKind } from "@/config/fees";
 import type { PaymentRecordStatus } from "@/config/payments";
@@ -255,7 +256,7 @@ export type AllocationRow = { feeId: string; period: string; kind: FeeKind; inte
 
 export type AdjustmentRow = {
   id: string;
-  kind: "manual" | "payment_reversal";
+  kind: AdjustmentKind;
   amount: number;
   reason: string;
   reversedInterest: number | null;

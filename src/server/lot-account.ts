@@ -2,6 +2,7 @@ import "server-only";
 
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 
+import type { AdjustmentKind } from "@/config/adjustments";
 import type { FeeKind } from "@/config/fees";
 import type { LotStatus } from "@/config/lots";
 import { STAFF_ROLES } from "@/config/roles";
@@ -26,7 +27,7 @@ import { assertRole } from "./session";
 
 export type LotAdjustment = {
   id: string;
-  kind: "manual" | "payment_reversal";
+  kind: AdjustmentKind;
   amount: number;
   reason: string;
   createdAt: Date;

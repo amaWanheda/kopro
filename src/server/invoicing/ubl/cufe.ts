@@ -68,6 +68,25 @@ export function computeCufe(input: CufeInput): string {
   return sha384(cufeSource(input));
 }
 
+export type CudeInput = Omit<CufeInput, "technicalKey"> & {
+  /** PIN del software (el CUDE no usa la clave técnica). */
+  softwarePin: string;
+};
+
+/**
+ * Cadena del CUDE de la nota crédito (11.4.3): NumNC + FecNC + HorNC + ValNC + 01 +
+ * ValImp1 + 04 + ValImp2 + 03 + ValImp3 + ValTot + NitOFE + NumAdq + Software-PIN + TipoAmbiente.
+ */
+export function cudeSource(input: CudeInput): string {
+  const { softwarePin, ...rest } = input;
+  return cufeSource({ ...rest, technicalKey: softwarePin });
+}
+
+/** CUDE: SHA-384 de `cudeSource`, en hexadecimal (96 caracteres). */
+export function computeCude(input: CudeInput): string {
+  return sha384(cudeSource(input));
+}
+
 /** SoftwareSecurityCode (11.3): SHA-384(Id del software + PIN + número del documento). */
 export function softwareSecurityCode(softwareId: string, softwarePin: string, documentNumber: string): string {
   return sha384(`${softwareId}${softwarePin}${documentNumber}`);

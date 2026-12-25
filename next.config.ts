@@ -7,6 +7,12 @@ const nextConfig: NextConfig = {
   // No mostrar argumentos de server actions en la terminal: incluyen cédulas (Ley 1581).
   logging: { serverFunctions: false },
   partialPrefetching: true,
+  // pdfkit lee sus métricas de fuentes del disco: se carga de node_modules, sin empaquetar.
+  serverExternalPackages: ["pdfkit"],
+  // Las fuentes y el logo del PDF de las facturas se leen del disco en el servidor.
+  outputFileTracingIncludes: {
+    "/*": ["./src/assets/fonts/**/*.ttf", "./public/brand/**/*"],
+  },
   // El ingreso del residente es la portada: una sola entrada.
   // Service worker del portal (guía de PWA de Next.js): siempre la última versión y CSP estricta.
   headers: async () => [

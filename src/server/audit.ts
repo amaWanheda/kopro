@@ -25,7 +25,10 @@ export type AuditEntry = {
     | "extraordinary_fee"
     | "adjustment"
     | "resident_import"
-    | "invoice";
+    | "invoice"
+    | "credit_note"
+    | "credit_note_request"
+    | "document_delivery";
   entityId: string;
   /** Sin cédulas, teléfonos, correos ni tokens (Ley 1581). */
   before?: Record<string, unknown>;
