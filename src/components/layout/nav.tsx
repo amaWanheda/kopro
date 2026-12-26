@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { LayoutGrid, Lock, type LucideIcon } from "lucide-react";
 
 import { sectionIcon } from "@/components/brand/section-icon";
-import { type Area, COMING_SOON_LABEL, type SectionSlug, SECTIONS } from "@/config/sections";
+import { type Area, COMING_SOON_LABEL, LOCAL_PREVIEW_LABEL, type SectionSlug, SECTIONS } from "@/config/sections";
 import { cn } from "@/lib/utils";
 
 export type Section = Area;
@@ -18,6 +18,8 @@ type NavItem = {
   icon: LucideIcon;
   /** Sección «coming_soon»: se muestra con candado y sin enlace. */
   locked: boolean;
+  /** Bloqueada para el cliente, pero abierta en la vista previa local. */
+  preview: boolean;
   /** Coincidencia exacta (para la página de inicio de cada área). */
   exact: boolean;
 };
@@ -28,21 +30,31 @@ const MOBILE: Record<Area, readonly SectionSlug[]> = {
   portal: ["inicio", "pagar", "pagos"],
 };
 
-function buildNav(area: Area, showProjects: boolean) {
+function buildNav(area: Area, showProjects: boolean, localPreview: readonly SectionSlug[]) {
   const items = SECTIONS[area]
     .filter((s) => showProjects || !s.superadminOnly)
-    .map(
-      (s): NavItem & { slug: SectionSlug } => ({
+    .map((s): NavItem & { slug: SectionSlug } => {
+      const preview = s.status === "coming_soon" && localPreview.includes(s.slug);
+      return {
         slug: s.slug,
         href: s.href,
         label: s.name,
         shortLabel: s.shortName ?? s.name,
         icon: sectionIcon(area, s.slug),
-        locked: s.status === "coming_soon",
+        locked: s.status === "coming_soon" && !preview,
+        preview,
         exact: s.href === `/${area}`,
-      }),
-    );
-  const more: NavItem = { href: `/${area}/secciones`, label: "Más", shortLabel: "Más", icon: LayoutGrid, locked: false, exact: true };
+      };
+    });
+  const more: NavItem = {
+    href: `/${area}/secciones`,
+    label: "Más",
+    shortLabel: "Más",
+    icon: LayoutGrid,
+    locked: false,
+    preview: false,
+    exact: true,
+  };
   return {
     sidebar: items,
     mobile: [...MOBILE[area].flatMap((slug) => items.filter((i) => i.slug === slug)), more],
@@ -60,12 +72,17 @@ type NavProps = {
   showProjects: boolean;
   /** Contadores por enlace (p. ej. alertas sin revisar). */
   badges?: Readonly<Record<string, number>>;
+  /**
+   * Secciones bloqueadas para el cliente que se abren en la vista previa local.
+   * Las calcula el servidor (`localPreviewSlugs`): este componente no lo decide.
+   */
+  localPreview?: readonly SectionSlug[];
 };
 
 /** Navegación lateral para escritorio. */
-export function SidebarNav({ section, showProjects, badges = {} }: NavProps) {
+export function SidebarNav({ section, showProjects, badges = {}, localPreview = [] }: NavProps) {
   const isActive = useIsActive();
-  const items = buildNav(section, showProjects).sidebar;
+  const items = buildNav(section, showProjects, localPreview).sidebar;
   return (
     <ul className="flex flex-col gap-1">
       {items.map((item) => {
@@ -99,7 +116,14 @@ export function SidebarNav({ section, showProjects, badges = {} }: NavProps) {
               )}
             >
               <item.icon className={cn("size-[18px]", active && "text-primary")} />
-              <span className="flex-1">{item.label}</span>
+              <span className="flex-1">
+                {item.label}
+                {item.preview ? (
+                  <span className="block text-[11px] font-normal" data-testid="nav-local-preview">
+                    {LOCAL_PREVIEW_LABEL}
+                  </span>
+                ) : null}
+              </span>
               {badges[item.href] ? (
                 <span
                   className="grid min-w-5 place-items-center rounded-full bg-destructive px-1.5 text-[11px] font-semibold text-white"
@@ -118,9 +142,9 @@ export function SidebarNav({ section, showProjects, badges = {} }: NavProps) {
 }
 
 /** Barra inferior estilo app para móvil. */
-export function BottomNav({ section, showProjects }: NavProps) {
+export function BottomNav({ section, showProjects, localPreview = [] }: NavProps) {
   const isActive = useIsActive();
-  const items = buildNav(section, showProjects).mobile;
+  const items = buildNav(section, showProjects, localPreview).mobile;
   return (
     <nav
       aria-label="Navegación principal"

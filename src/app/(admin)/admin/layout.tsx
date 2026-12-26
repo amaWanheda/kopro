@@ -10,6 +10,7 @@ import { requireStaffSession } from "@/server/auth/staff-session";
 import { countOpenIbcAlerts } from "@/server/ibc-notices";
 import { countOpenPaymentAlerts } from "@/server/payments/alerts";
 import { listSwitchableProjects } from "@/server/projects";
+import { localPreviewSlugs } from "@/server/sections";
 
 import { ProjectSwitcher } from "./project-switcher";
 
@@ -36,6 +37,7 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
       section="admin"
       showProjects={isSuperadmin}
       badges={{ "/admin/alertas": openAlerts }}
+      localPreview={localPreviewSlugs("admin")}
       header={
         <>
           {showSwitcher ? (

@@ -5,6 +5,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { ServiceWorkerRegistration } from "@/components/pwa/service-worker-registration";
 import { Button } from "@/components/ui/button";
 import { requireResidentSession } from "@/server/auth/resident-session";
+import { localPreviewSlugs } from "@/server/sections";
 
 // La sesión se lee en cada petición (cookies): no hay shell estático útil.
 export const instant = false;
@@ -15,6 +16,7 @@ export default async function PortalLayout({ children }: LayoutProps<"/portal">)
   return (
     <AppShell
       section="portal"
+      localPreview={localPreviewSlugs("portal")}
       header={
         <>
           <p className="hidden truncate text-sm text-muted-foreground lg:block">

@@ -28,7 +28,12 @@ export type AuditEntry = {
     | "invoice"
     | "credit_note"
     | "credit_note_request"
-    | "document_delivery";
+    | "document_delivery"
+    | "peace_certificate"
+    | "certificate_signer"
+    | "reservation_zone"
+    | "reservation_closure"
+    | "reservation";
   entityId: string;
   /** Sin cédulas, teléfonos, correos ni tokens (Ley 1581). */
   before?: Record<string, unknown>;

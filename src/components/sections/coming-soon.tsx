@@ -8,7 +8,11 @@ import { brand } from "@/config/brand";
 import { type Area, COMING_SOON_LABEL, type SectionInfo } from "@/config/sections";
 import { cn } from "@/lib/utils";
 
-/** Pantalla de una sección que aún no está desarrollada. */
+/**
+ * Pantalla de una sección bloqueada para el cliente (`/{área}/secciones/{slug}`):
+ * aún sin código, o con código pero sin habilitar en `SECTION_GATES`. Las
+ * páginas de una sección cerrada llegan aquí con `requireSection`.
+ */
 export function ComingSoon({ area, section }: { area: Area; section: SectionInfo }) {
   const tone = toneClasses[section.tone];
   return (

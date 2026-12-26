@@ -34,6 +34,7 @@ import {
   type FeeBalance,
   type FeeLedger,
   type LotCredit,
+  type LotStatement,
   lotStatement,
 } from "./balance";
 import { residentView, type ResidentView } from "./fee-visibility";
@@ -308,6 +309,8 @@ export type LotBalance = {
   minPartialPayment: number | null;
   /** Días antes del vencimiento en que el residente ve la cuota (parámetro del proyecto). */
   visibilityDays: number;
+  /** Por cuota (todas, pagadas o no): capital, capital pagado, mora causada y mora pagada a `asOf`. */
+  feeTotals: LotStatement["feeTotals"];
 };
 
 /**
@@ -331,6 +334,7 @@ export async function computeLotBalance(db: Db, scope: Scope, asOf: string): Pro
       credits: statement.credits,
       minPartialPayment,
       visibilityDays,
+      feeTotals: statement.feeTotals,
     };
   } catch (error) {
     if (error instanceof MissingIbcError || error instanceof LateInterestConfigError) {

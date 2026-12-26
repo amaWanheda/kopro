@@ -409,6 +409,46 @@ test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven 
   await expect(page.getByText("Pagos en línea")).toHaveCount(0);
   await page.goto("/admin/secciones/pqr");
   await expect(page.getByRole("main")).toContainText("Próximamente");
+
+  // Estado de cuenta ya tiene código, pero sigue bloqueada: la app compilada nunca la abre,
+  // aunque la base sea local.
+  await page.goto("/admin/secciones");
+  const statement = main.getByRole("listitem").filter({ has: page.getByText("Estado de cuenta", { exact: true }) });
+  await expect(statement).toContainText("Próximamente");
+  await expect(statement).not.toContainText("solo en local");
+  await expect(statement.getByRole("link")).toHaveCount(0);
+  await page.goto("/admin/estado-de-cuenta");
+  await expect(page).toHaveURL(/\/admin\/secciones\/estado-de-cuenta$/);
+  await expect(page.getByRole("main")).toContainText("Próximamente");
+  await page.goto(`/admin/estado-de-cuenta/${randomUUID()}`);
+  await expect(page).toHaveURL(/\/admin\/secciones\/estado-de-cuenta$/);
+  expect((await page.request.get(`/admin/estado-de-cuenta/${randomUUID()}/descargar`)).status()).toBe(404);
+
+  // Paz y salvo también tiene código y sigue bloqueada.
+  await page.goto("/admin/secciones");
+  const peace = main.getByRole("listitem").filter({ has: page.getByText("Paz y salvo", { exact: true }) });
+  await expect(peace).toContainText("Próximamente");
+  await expect(peace).not.toContainText("solo en local");
+  await expect(peace.getByRole("link")).toHaveCount(0);
+  await page.goto("/admin/paz-y-salvo");
+  await expect(page).toHaveURL(/\/admin\/secciones\/paz-y-salvo$/);
+  await expect(page.getByRole("main")).toContainText("Próximamente");
+  await page.goto(`/admin/paz-y-salvo/${randomUUID()}`);
+  await expect(page).toHaveURL(/\/admin\/secciones\/paz-y-salvo$/);
+  expect((await page.request.get(`/admin/paz-y-salvo/certificados/${randomUUID()}/descargar`)).status()).toBe(404);
+
+  // Reservas también tiene código y sigue bloqueada, con su ruta de zonas.
+  await page.goto("/admin/secciones");
+  const reservations = main.getByRole("listitem").filter({ has: page.getByText("Reservas", { exact: true }) });
+  await expect(reservations).toContainText("Próximamente");
+  await expect(reservations).not.toContainText("solo en local");
+  await expect(reservations.getByRole("link")).toHaveCount(0);
+  for (const path of ["/admin/reservas", "/admin/reservas/zonas", `/admin/reservas?zone=${randomUUID()}&day=2026-12-19`]) {
+    await page.goto(path);
+    await expect(page).toHaveURL(/\/admin\/secciones\/reservas$/);
+    await expect(page.getByRole("main")).toContainText("Próximamente");
+  }
+
   await page.goto("/admin/secciones/cuotas");
   await expect(page).toHaveURL(/\/admin\/cuotas$/);
   await page.goto("/admin/pagos");

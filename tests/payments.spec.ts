@@ -381,8 +381,42 @@ test("el portal muestra las secciones próximas bloqueadas, sin enlace", async (
   const pqr = page.getByRole("main").getByRole("listitem").filter({ hasText: "PQR" });
   await expect(pqr).toContainText("Próximamente");
   await expect(pqr.getByRole("link")).toHaveCount(0);
-  await page.goto("/portal/secciones/reservas");
+  await page.goto("/portal/secciones/circulares");
   await expect(page.getByRole("main")).toContainText("Próximamente");
+
+  // Estado de cuenta ya tiene código, pero sigue bloqueada: la app compilada nunca la abre,
+  // aunque la base sea local.
+  await page.goto("/portal/secciones");
+  const statement = page.getByRole("main").getByRole("listitem").filter({ has: page.getByText("Estado de cuenta", { exact: true }) });
+  await expect(statement).toContainText("Próximamente");
+  await expect(statement).not.toContainText("solo en local");
+  await expect(statement.getByRole("link")).toHaveCount(0);
+  await page.goto("/portal/estado-de-cuenta");
+  await expect(page).toHaveURL(/\/portal\/secciones\/estado-de-cuenta$/);
+  await expect(page.getByRole("main")).toContainText("Próximamente");
+  expect((await page.request.get("/portal/estado-de-cuenta/descargar")).status()).toBe(404);
+
+  // Paz y salvo también tiene código y sigue bloqueada.
+  await page.goto("/portal/secciones");
+  const peace = page.getByRole("main").getByRole("listitem").filter({ has: page.getByText("Paz y salvo", { exact: true }) });
+  await expect(peace).toContainText("Próximamente");
+  await expect(peace).not.toContainText("solo en local");
+  await expect(peace.getByRole("link")).toHaveCount(0);
+  await page.goto("/portal/paz-y-salvo");
+  await expect(page).toHaveURL(/\/portal\/secciones\/paz-y-salvo$/);
+  await expect(page.getByRole("main")).toContainText("Próximamente");
+  expect((await page.request.get(`/portal/paz-y-salvo/${randomUUID()}/descargar`)).status()).toBe(404);
+
+  // Reservas también tiene código y sigue bloqueada.
+  await page.goto("/portal/secciones");
+  const reservations = page.getByRole("main").getByRole("listitem").filter({ has: page.getByText("Reservas", { exact: true }) });
+  await expect(reservations).toContainText("Próximamente");
+  await expect(reservations).not.toContainText("solo en local");
+  await expect(reservations.getByRole("link")).toHaveCount(0);
+  await page.goto(`/portal/reservas?zone=${randomUUID()}&day=2026-12-19`);
+  await expect(page).toHaveURL(/\/portal\/secciones\/reservas$/);
+  await expect(page.getByRole("main")).toContainText("Próximamente");
+
   await page.goto("/portal/secciones/pagar");
   await expect(page).toHaveURL(/\/portal\/pagar$/);
 });

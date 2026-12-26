@@ -33,6 +33,26 @@ export function formatDateTime(date: Date): string {
   return dateTimeFormatter.format(date).replace(/(?<=[a-z])\.(?= de)/g, "");
 }
 
+const timeFormatter = new Intl.DateTimeFormat("es-CO", {
+  timeZone: TIME_ZONE,
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+/** `10:30 a. m.` en hora de Colombia. */
+export function formatTime(date: Date): string {
+  return timeFormatter.format(date);
+}
+
+/**
+ * Tramo de fecha y hora en Colombia: `29 de dic de 2026, 10:00 a. m. a 11:30 a. m.`;
+ * si termina otro día, con su fecha.
+ */
+export function formatDateTimeRange(start: Date, end: Date): string {
+  const sameDay = toBogotaDay(start) === toBogotaDay(end);
+  return `${formatDateTime(start)} a ${sameDay ? formatTime(end) : formatDateTime(end)}`;
+}
+
 /** Periodo de facturación: `Diciembre de 2026`. */
 export function formatPeriod(date: Date): string {
   const text = periodFormatter.format(date);

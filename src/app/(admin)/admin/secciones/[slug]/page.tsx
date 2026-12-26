@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { ComingSoon } from "@/components/sections/coming-soon";
 import { ADMIN_SECTIONS, findSection } from "@/config/sections";
 import { requireStaffSession } from "@/server/auth/staff-session";
+import { isSectionOpen } from "@/server/sections";
 
 // La sesión se lee en cada petición (cookies): no hay shell estático útil.
 export const instant = false;
@@ -16,6 +17,7 @@ export default async function AdminSectionPage({ params }: PageProps<"/admin/sec
   const section = findSection("admin", slug);
   if (!section) notFound();
   await requireStaffSession();
-  if (section.status === "available") redirect(section.href);
+  // Abierta (disponible, o con código en la vista previa local): a su ruta real.
+  if (isSectionOpen(section.slug)) redirect(section.href);
   return <ComingSoon area="admin" section={section} />;
 }

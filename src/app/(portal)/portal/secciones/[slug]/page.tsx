@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { ComingSoon } from "@/components/sections/coming-soon";
 import { findSection, PORTAL_SECTIONS } from "@/config/sections";
 import { requireResidentSession } from "@/server/auth/resident-session";
+import { isSectionOpen } from "@/server/sections";
 
 // La sesión se lee en cada petición (cookies): no hay shell estático útil.
 export const instant = false;
@@ -16,6 +17,7 @@ export default async function PortalSectionPage({ params }: PageProps<"/portal/s
   const section = findSection("portal", slug);
   if (!section) notFound();
   await requireResidentSession();
-  if (section.status === "available") redirect(section.href);
+  // Abierta (disponible, o con código en la vista previa local): a su ruta real.
+  if (isSectionOpen(section.slug)) redirect(section.href);
   return <ComingSoon area="portal" section={section} />;
 }

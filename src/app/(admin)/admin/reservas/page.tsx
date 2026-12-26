@@ -1,0 +1,202 @@
+import Link from "next/link";
+import { ChevronLeft, ChevronRight, MapPin, TriangleAlert } from "lucide-react";
+
+import { PageHeader } from "@/components/layout/page-header";
+import { rangeText, ReservationStatusBadge } from "@/components/reservations/zone-details";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { hasRole, WRITE_ROLES } from "@/config/roles";
+import { getDb } from "@/db/client";
+import { formatDateTimeRange, formatDay, formatTime, toBogotaDay } from "@/lib/dates";
+import { agendaFiltersSchema } from "@/lib/validation/reservations";
+import { requireProjectSession } from "@/server/auth/staff-session";
+import { getStaffAgenda, listUpcomingForStaff, type StaffReservation } from "@/server/reservations/bookings";
+import { addDays, bogotaDay } from "@/server/reservations/schedule";
+import { listZonesForStaff } from "@/server/reservations/zones";
+import { requireSection } from "@/server/sections";
+
+import { ApproveButton, ReasonButton } from "./reservation-forms";
+
+// La sesión se lee en cada petición (cookies): no hay shell estático útil.
+export const instant = false;
+
+export const metadata = { title: "Reservas" };
+
+export default async function ReservationsPage({ searchParams }: PageProps<"/admin/reservas">) {
+  requireSection("admin", "reservas");
+  const session = await requireProjectSession();
+  const { zone: zoneParam, day: dayParam } = agendaFiltersSchema.parse(await searchParams);
+  const now = new Date();
+  const db = getDb();
+  const [zones, upcoming] = await Promise.all([listZonesForStaff(db, session, now), listUpcomingForStaff(db, session, now)]);
+  const selected = zones.find((z) => z.id === zoneParam) ?? zones[0];
+  const day = dayParam ?? toBogotaDay(now);
+  const agenda = selected ? await getStaffAgenda(db, session, selected.id, day, now) : null;
+  const canWrite = hasRole(session.role, WRITE_ROLES);
+  const pending = upcoming.filter((r) => r.status === "pending");
+  const left = upcoming.filter((r) => r.residentLeft);
+  const dayHref = (d: string) => `/admin/reservas?${new URLSearchParams({ ...(selected ? { zone: selected.id } : {}), day: d })}`;
+
+  return (
+    <>
+      <PageHeader
+        title="Reservas"
+        description="Agenda de las zonas comunes y reservas por aprobar."
+        actions={
+          <Button asChild variant="outline">
+            <Link href="/admin/reservas/zonas">
+              <MapPin /> Zonas
+            </Link>
+          </Button>
+        }
+      />
+
+      <h2 className="mb-3 text-lg font-semibold">Pendientes por aprobar</h2>
+      <Card className="mb-6">
+        <CardContent>
+          {pending.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No hay reservas pendientes.</p>
+          ) : (
+            <ReservationList items={pending} projectId={session.projectId} canWrite={canWrite} label="Pendientes por aprobar" showZone />
+          )}
+        </CardContent>
+      </Card>
+
+      {left.length > 0 ? (
+        <>
+          <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold">
+            <TriangleAlert className="size-5 text-destructive" aria-hidden /> Residentes que ya no están en el lote
+          </h2>
+          <p className="mb-3 text-sm text-muted-foreground">Estas reservas futuras las hizo un residente que ya no está en el lote. Decide si se mantienen o se cancelan.</p>
+          <Card className="mb-6">
+            <CardContent>
+              <ReservationList items={left} projectId={session.projectId} canWrite={canWrite} label="Reservas de residentes que ya no están en el lote" showZone />
+            </CardContent>
+          </Card>
+        </>
+      ) : null}
+
+      <h2 className="mb-3 text-lg font-semibold">Agenda</h2>
+      {zones.length === 0 ? (
+        <Card>
+          <CardContent>
+            <p className="text-sm text-muted-foreground">
+              Aún no hay zonas. {canWrite ? <Link href="/admin/reservas/zonas" className="underline underline-offset-4">Crea la primera</Link> : null}
+            </p>
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          <form method="get" action="/admin/reservas" className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end" aria-label="Elegir zona y fecha">
+            <div className="grid min-w-0 flex-1 gap-1.5">
+              <Label htmlFor="agenda-zone">Zona</Label>
+              <NativeSelect id="agenda-zone" name="zone" defaultValue={selected?.id}>
+                {zones.map((z) => (
+                  <option key={z.id} value={z.id}>
+                    {z.name}
+                    {z.status === "inactive" ? " (inactiva)" : ""}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="grid min-w-0 gap-1.5 sm:w-48">
+              <Label htmlFor="agenda-day">Fecha</Label>
+              <Input id="agenda-day" name="day" type="date" defaultValue={day} />
+            </div>
+            <Button type="submit">Ver agenda</Button>
+          </form>
+
+          {agenda ? (
+            <Card>
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+                <CardTitle className="min-w-0 break-words">
+                  {agenda.zone.name} · {formatDay(agenda.day)}
+                </CardTitle>
+                <nav aria-label="Cambiar de día" className="flex gap-2">
+                  <Button asChild variant="outline" size="sm">
+                    <Link href={dayHref(addDays(day, -1))} aria-label="Día anterior">
+                      <ChevronLeft />
+                    </Link>
+                  </Button>
+                  <Button asChild variant="outline" size="sm">
+                    <Link href={dayHref(addDays(day, 1))} aria-label="Día siguiente">
+                      <ChevronRight />
+                    </Link>
+                  </Button>
+                </nav>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                <p className="text-sm" data-testid="agenda-window">
+                  {agenda.window ? `Abierta de ${formatTime(agenda.window.start)} a ${formatTime(agenda.window.end)}${bogotaDay(agenda.window.end) !== day ? " del día siguiente" : ""}.` : "Cerrada este día."}
+                </p>
+                {agenda.closures.map((c) => (
+                  <p key={c.id} role="note" className="rounded-xl bg-butter p-3 text-sm text-butter-ink">
+                    En mantenimiento: {formatDateTimeRange(c.start, c.end)} · Motivo: {c.reason}
+                  </p>
+                ))}
+                {agenda.reservations.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No hay reservas este día.</p>
+                ) : (
+                  <ReservationList items={agenda.reservations} projectId={session.projectId} canWrite={canWrite} label="Reservas del día" />
+                )}
+              </CardContent>
+            </Card>
+          ) : null}
+        </>
+      )}
+    </>
+  );
+}
+
+function ReservationList({
+  items,
+  projectId,
+  canWrite,
+  label,
+  showZone = false,
+}: {
+  items: readonly StaffReservation[];
+  projectId: string;
+  canWrite: boolean;
+  label: string;
+  showZone?: boolean;
+}) {
+  return (
+    <ul className="divide-y" aria-label={label}>
+      {items.map((r) => (
+        <li key={r.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between" data-testid="staff-reservation">
+          <div className="min-w-0">
+            <p className="font-medium break-words">
+              {showZone ? `${r.zoneName} · ` : ""}
+              {rangeText(r.start, r.end)}
+            </p>
+            <p className="text-sm break-words text-muted-foreground">
+              Manzana {r.blockNumber} · Lote {r.lotNumber} · {r.residentName} · {r.attendees} {r.attendees === 1 ? "persona" : "personas"}
+            </p>
+            {r.reason ? <p className="text-sm break-words">Motivo: {r.reason}</p> : null}
+            <div className="mt-1 flex flex-wrap gap-2">
+              <ReservationStatusBadge status={r.status} />
+              {r.residentLeft && (r.status === "pending" || r.status === "confirmed") ? <Badge variant="rose">El residente ya no está en el lote</Badge> : null}
+            </div>
+          </div>
+          {canWrite && (r.canDecide || r.canCancel) ? (
+            <div className="flex flex-wrap gap-2 sm:shrink-0">
+              {r.canDecide ? (
+                <>
+                  <ApproveButton projectId={projectId} reservationId={r.id} />
+                  <ReasonButton projectId={projectId} reservationId={r.id} decision="reject" />
+                </>
+              ) : (
+                <ReasonButton projectId={projectId} reservationId={r.id} decision="cancel" />
+              )}
+            </div>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}

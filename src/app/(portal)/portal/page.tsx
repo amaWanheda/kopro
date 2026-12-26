@@ -14,6 +14,7 @@ import { requireResidentSession } from "@/server/auth/resident-session";
 import { UserError } from "@/server/errors";
 import { getResidentBalance, type ResidentBalance } from "@/server/payments/lot-fees";
 import { listLotPaymentHistory } from "@/server/payments/records";
+import { localPreviewSlugs } from "@/server/sections";
 
 // La sesión se lee en cada petición (cookies): no hay shell estático útil.
 export const instant = false;
@@ -116,6 +117,7 @@ export default async function PortalHomePage() {
           <SectionGrid
             area="portal"
             sections={PORTAL_SECTIONS.filter((s) => s.slug !== "inicio" && s.slug !== "pagar")}
+            localPreview={localPreviewSlugs("portal")}
           />
         </section>
       </div>

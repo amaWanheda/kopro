@@ -93,6 +93,26 @@ export async function getLotAccount(
         throw error;
       },
     ),
+    loadAdjustmentRows(db, scope),
+    lotPaymentsWithAllocations(db, scope.projectId, lotId),
+    listLotCredits(db, scope),
+  ]);
+
+  return {
+    lot,
+    asOf,
+    balance,
+    payments,
+    credits,
+    adjustments: toLotAdjustments(adjustmentRows, payments),
+  };
+}
+
+type Scope = { projectId: string; lotId: string };
+
+/** Ajustes del lote, del más reciente al más antiguo, con la cuota que corrigen y el saldo a favor que dejaron. */
+function loadAdjustmentRows(db: Db, scope: Scope) {
+  return (
     db
       .select({
         id: adjustments.id,
@@ -113,28 +133,36 @@ export async function getLotAccount(
         lotCredits,
         and(eq(lotCredits.projectId, adjustments.projectId), eq(lotCredits.adjustmentId, adjustments.id)),
       )
-      .where(and(eq(adjustments.projectId, scope.projectId), eq(adjustments.lotId, lotId)))
-      .orderBy(desc(adjustments.createdAt), asc(adjustments.id)),
-    lotPaymentsWithAllocations(db, scope.projectId, lotId),
-    listLotCredits(db, scope),
-  ]);
+      .where(and(eq(adjustments.projectId, scope.projectId), eq(adjustments.lotId, scope.lotId)))
+      .orderBy(desc(adjustments.createdAt), asc(adjustments.id))
+  );
+}
 
-  return {
-    lot,
-    asOf,
-    balance,
-    payments,
-    credits,
-    adjustments: adjustmentRows.map((a) => ({
-      id: a.id,
-      kind: a.kind,
-      amount: a.amount,
-      reason: a.reason,
-      createdAt: a.createdAt,
-      fee: a.feeId && a.feePeriod && a.feeKind ? { id: a.feeId, period: a.feePeriod, kind: a.feeKind } : null,
-      paymentReference: a.paymentId ? (payments.find((p) => p.paymentId === a.paymentId)?.reference ?? null) : null,
-      credit: a.credit,
-      creditCapital: a.creditCapital,
-    })),
-  };
+function toLotAdjustments(
+  rows: Awaited<ReturnType<typeof loadAdjustmentRows>>,
+  payments: readonly Pick<LotPayment, "paymentId" | "reference">[],
+): LotAdjustment[] {
+  return rows.map((a) => ({
+    id: a.id,
+    kind: a.kind,
+    amount: a.amount,
+    reason: a.reason,
+    createdAt: a.createdAt,
+    fee: a.feeId && a.feePeriod && a.feeKind ? { id: a.feeId, period: a.feePeriod, kind: a.feeKind } : null,
+    paymentReference: a.paymentId ? (payments.find((p) => p.paymentId === a.paymentId)?.reference ?? null) : null,
+    credit: a.credit,
+    creditCapital: a.creditCapital,
+  }));
+}
+
+/**
+ * Ajustes del lote con la referencia del pago que revierten. Sin control de
+ * acceso: quien la llame debe haber verificado la sesión y que el lote sea de su proyecto.
+ */
+export async function loadLotAdjustments(
+  db: Db,
+  scope: Scope,
+  payments: readonly Pick<LotPayment, "paymentId" | "reference">[],
+): Promise<LotAdjustment[]> {
+  return toLotAdjustments(await loadAdjustmentRows(db, scope), payments);
 }

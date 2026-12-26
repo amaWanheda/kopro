@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { BrandLogo } from "@/components/brand/brand-logo";
+import type { SectionSlug } from "@/config/sections";
 
 import { BottomNav, SidebarNav, type Section } from "./nav";
 import { SiteFooter } from "./site-footer";
@@ -14,6 +15,8 @@ type AppShellProps = {
   showProjects?: boolean;
   /** Contadores de la barra lateral por enlace. */
   badges?: Readonly<Record<string, number>>;
+  /** Secciones aún bloqueadas que se abren en la vista previa local (`localPreviewSlugs`). */
+  localPreview?: readonly SectionSlug[];
 };
 
 /**
@@ -26,6 +29,7 @@ export function AppShell({
   header,
   showProjects = false,
   badges,
+  localPreview = [],
 }: AppShellProps) {
   const homeHref = `/${section}`;
   return (
@@ -33,7 +37,7 @@ export function AppShell({
       <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col border-r bg-sidebar px-4 py-6 lg:flex print:hidden">
         <BrandLogo variant="compact" href={homeHref} className="mx-auto w-32" />
         <div className="mt-8 flex-1 overflow-y-auto">
-          <SidebarNav section={section} showProjects={showProjects} badges={badges} />
+          <SidebarNav section={section} showProjects={showProjects} badges={badges} localPreview={localPreview} />
         </div>
       </aside>
 
@@ -53,7 +57,7 @@ export function AppShell({
         <SiteFooter className="pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-5 print:hidden" />
       </div>
 
-      <BottomNav section={section} showProjects={showProjects} />
+      <BottomNav section={section} showProjects={showProjects} localPreview={localPreview} />
     </div>
   );
 }
