@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { CircleCheck, KeyRound, Ruler, Upload, Users } from "lucide-react";
+import { CircleCheck, KeyRound, MessageSquareWarning, Ruler, Upload, Users } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
@@ -8,9 +8,12 @@ import { StatCard } from "@/components/ui/stat-card";
 import { hasRole, WRITE_ROLES } from "@/config/roles";
 import { getDb } from "@/db/client";
 import { formatArea } from "@/lib/area";
+import { todayInBogota } from "@/lib/dates";
 import { requireStaffSession } from "@/server/auth/staff-session";
 import { getProjectTotals } from "@/server/lots";
+import { getPqrSummary } from "@/server/pqr";
 import { listSwitchableProjects } from "@/server/projects";
+import { isSectionOpen } from "@/server/sections";
 
 import { ProjectChoices } from "./project-choices";
 
@@ -36,7 +39,12 @@ export default async function AdminHomePage() {
       </>
     );
   }
-  const totals = await getProjectTotals(db, { ...session, projectId });
+  const projectSession = { ...session, projectId };
+  // PQR: solo con la sección abierta (bloqueada para el cliente, abierta en la vista previa local).
+  const [totals, pqr] = await Promise.all([
+    getProjectTotals(db, projectSession),
+    isSectionOpen("pqr") ? getPqrSummary(db, projectSession, todayInBogota()) : null,
+  ]);
   const lots = totals.available + totals.sold;
   const ofTotal = `de ${lots.toLocaleString("es-CO")} en total`;
 
@@ -73,6 +81,20 @@ export default async function AdminHomePage() {
           tone="peach"
         />
       </section>
+      {pqr ? (
+        <Link
+          href="/admin/pqr"
+          className="mt-6 flex flex-col gap-1 rounded-2xl border bg-card p-5 underline-offset-4 hover:underline sm:flex-row sm:items-center sm:justify-between"
+          data-testid="home-pqr"
+        >
+          <span className="flex items-center gap-2 font-semibold">
+            <MessageSquareWarning className="size-5 text-primary" aria-hidden /> PQR
+          </span>
+          <span className="text-sm">
+            {pqr.awaiting.toLocaleString("es-CO")} sin responder · {pqr.overdue.toLocaleString("es-CO")} vencidas
+          </span>
+        </Link>
+      ) : null}
       {lots === 0 && hasRole(session.role, WRITE_ROLES) ? (
         <div className="mt-6 flex flex-col items-start gap-3 rounded-2xl border bg-card p-5 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm text-muted-foreground">Este proyecto aún no tiene lotes.</p>

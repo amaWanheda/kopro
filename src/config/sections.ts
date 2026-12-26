@@ -60,7 +60,7 @@ export const SECTION_GATES = {
   "acuerdos-de-pago": { status: "coming_soon", built: false },
   "paz-y-salvo": { status: "coming_soon", built: true },
   reservas: { status: "coming_soon", built: true },
-  pqr: { status: "coming_soon", built: false },
+  pqr: { status: "coming_soon", built: true },
   circulares: { status: "coming_soon", built: false },
   porteria: { status: "coming_soon", built: false },
   asambleas: { status: "coming_soon", built: false },

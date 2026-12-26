@@ -407,7 +407,7 @@ test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven 
   await expect(pqr.getByRole("link")).toHaveCount(0);
   await expect(main.getByRole("link").filter({ has: page.getByText("Pagos", { exact: true }) })).toBeVisible();
   await expect(page.getByText("Pagos en línea")).toHaveCount(0);
-  await page.goto("/admin/secciones/pqr");
+  await page.goto("/admin/secciones/circulares");
   await expect(page.getByRole("main")).toContainText("Próximamente");
 
   // Estado de cuenta ya tiene código, pero sigue bloqueada: la app compilada nunca la abre,
@@ -448,6 +448,18 @@ test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven 
     await expect(page).toHaveURL(/\/admin\/secciones\/reservas$/);
     await expect(page.getByRole("main")).toContainText("Próximamente");
   }
+
+  // PQR también tiene código y sigue bloqueada: sin enlace, sin resumen en el inicio y con las rutas cerradas.
+  await page.goto("/admin/secciones");
+  await expect(pqr).not.toContainText("solo en local");
+  for (const path of ["/admin/pqr", `/admin/pqr/${randomUUID()}`, "/admin/pqr?overdue=1"]) {
+    await page.goto(path);
+    await expect(page).toHaveURL(/\/admin\/secciones\/pqr$/);
+    await expect(page.getByRole("main")).toContainText("Próximamente");
+  }
+  expect((await page.request.get(`/admin/pqr/${randomUUID()}/fotos/${randomUUID()}`)).status()).toBe(404);
+  await page.goto("/admin");
+  await expect(page.getByTestId("home-pqr")).toHaveCount(0);
 
   await page.goto("/admin/secciones/cuotas");
   await expect(page).toHaveURL(/\/admin\/cuotas$/);

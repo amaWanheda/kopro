@@ -34,13 +34,16 @@ describe("isLocalPreview e isSectionOpen", () => {
     expect(isSectionOpen("estado-de-cuenta")).toBe(true);
     expect(isSectionOpen("paz-y-salvo")).toBe(true);
     expect(isSectionOpen("reservas")).toBe(true);
-    expect(localPreviewSlugs("admin")).toEqual(["estado-de-cuenta", "paz-y-salvo", "reservas"]);
-    expect(localPreviewSlugs("portal")).toEqual(["estado-de-cuenta", "paz-y-salvo", "reservas"]);
+    expect(isSectionOpen("pqr")).toBe(true);
+    expect(localPreviewSlugs("admin")).toEqual(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr"]);
+    expect(localPreviewSlugs("portal")).toEqual(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr"]);
     expect(() => assertSectionAvailable("admin", "estado-de-cuenta")).not.toThrow();
     expect(() => assertSectionAvailable("portal", "estado-de-cuenta")).not.toThrow();
     expect(() => assertSectionAvailable("portal", "paz-y-salvo")).not.toThrow();
     expect(() => assertSectionAvailable("admin", "reservas")).not.toThrow();
     expect(() => assertSectionAvailable("portal", "reservas")).not.toThrow();
+    expect(() => assertSectionAvailable("admin", "pqr")).not.toThrow();
+    expect(() => assertSectionAvailable("portal", "pqr")).not.toThrow();
   });
 
   it("también con localhost", () => {
@@ -61,17 +64,20 @@ describe("isLocalPreview e isSectionOpen", () => {
     expect(isSectionOpen("estado-de-cuenta")).toBe(false);
     expect(isSectionOpen("paz-y-salvo")).toBe(false);
     expect(isSectionOpen("reservas")).toBe(false);
+    expect(isSectionOpen("pqr")).toBe(false);
     expect(localPreviewSlugs("admin")).toEqual([]);
     expect(() => assertSectionAvailable("admin", "estado-de-cuenta")).toThrow(SectionUnavailableError);
     expect(() => assertSectionAvailable("portal", "estado-de-cuenta")).toThrow(SectionUnavailableError);
     expect(() => assertSectionAvailable("admin", "paz-y-salvo")).toThrow(SectionUnavailableError);
     expect(() => assertSectionAvailable("portal", "reservas")).toThrow(SectionUnavailableError);
+    expect(() => assertSectionAvailable("admin", "pqr")).toThrow(SectionUnavailableError);
+    expect(() => assertSectionAvailable("portal", "pqr")).toThrow(SectionUnavailableError);
   });
 
   it("una sección sin código (built: false) sigue cerrada en local", () => {
-    expect(isSectionOpen("pqr")).toBe(false);
     expect(isSectionOpen("circulares")).toBe(false);
-    expect(() => assertSectionAvailable("admin", "pqr")).toThrow(SectionUnavailableError);
+    expect(isSectionOpen("porteria")).toBe(false);
+    expect(() => assertSectionAvailable("admin", "circulares")).toThrow(SectionUnavailableError);
   });
 
   it("una desconocida o de otra área nunca está abierta", () => {

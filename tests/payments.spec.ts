@@ -381,8 +381,16 @@ test("el portal muestra las secciones próximas bloqueadas, sin enlace", async (
   const pqr = page.getByRole("main").getByRole("listitem").filter({ hasText: "PQR" });
   await expect(pqr).toContainText("Próximamente");
   await expect(pqr.getByRole("link")).toHaveCount(0);
+  await expect(pqr).not.toContainText("solo en local");
   await page.goto("/portal/secciones/circulares");
   await expect(page.getByRole("main")).toContainText("Próximamente");
+  // PQR tiene código pero sigue bloqueada: la ruta directa lleva a «Próximamente» y las fotos dan 404.
+  for (const path of ["/portal/pqr", `/portal/pqr/${randomUUID()}`]) {
+    await page.goto(path);
+    await expect(page).toHaveURL(/\/portal\/secciones\/pqr$/);
+    await expect(page.getByRole("main")).toContainText("Próximamente");
+  }
+  expect((await page.request.get(`/portal/pqr/${randomUUID()}/fotos/${randomUUID()}`)).status()).toBe(404);
 
   // Estado de cuenta ya tiene código, pero sigue bloqueada: la app compilada nunca la abre,
   // aunque la base sea local.

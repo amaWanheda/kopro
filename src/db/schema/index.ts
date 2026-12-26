@@ -6,6 +6,7 @@ export * from "./login-attempts";
 export * from "./lots";
 export * from "./payments";
 export * from "./peace-certificates";
+export * from "./pqr";
 export * from "./projects";
 export * from "./rates";
 export * from "./resident-sessions";

@@ -34,7 +34,9 @@ export type AuditEntry = {
     | "reservation_zone"
     | "reservation_closure"
     | "reservation"
-    | "reservation_refund";
+    | "reservation_refund"
+    | "pqr_request"
+    | "pqr_settings";
   entityId: string;
   /** Sin cédulas, teléfonos, correos ni tokens (Ley 1581). */
   before?: Record<string, unknown>;

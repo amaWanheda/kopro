@@ -31,7 +31,7 @@ describe("secciones", () => {
     }
   });
 
-  it.each(["estado-de-cuenta", "paz-y-salvo", "reservas"] as const)("%s tiene código pero sigue bloqueada para el cliente, en el panel y en el portal", (slug) => {
+  it.each(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr"] as const)("%s tiene código pero sigue bloqueada para el cliente, en el panel y en el portal", (slug) => {
     expect(SECTION_GATES[slug]).toEqual({ status: "coming_soon", built: true });
     for (const area of ["admin", "portal"] as const) {
       expect(findSection(area, slug)).toMatchObject({ status: "coming_soon", built: true, href: `/${area}/${slug}` });
@@ -39,8 +39,8 @@ describe("secciones", () => {
     }
   });
 
-  it("solo estado de cuenta, paz y salvo y reservas tienen código entre las bloqueadas", () => {
-    expect(Object.entries(SECTION_GATES).filter(([, g]) => g.built).map(([slug]) => slug)).toEqual(["estado-de-cuenta", "paz-y-salvo", "reservas"]);
+  it("solo estado de cuenta, paz y salvo, reservas y PQR tienen código entre las bloqueadas", () => {
+    expect(Object.entries(SECTION_GATES).filter(([, g]) => g.built).map(([slug]) => slug)).toEqual(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr"]);
   });
 
   it("ninguna sección disponible sin código, y el mapa manda en las dos áreas", () => {
