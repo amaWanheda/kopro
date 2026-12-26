@@ -4,6 +4,9 @@ import { cron, type Inngest, type InngestFunction } from "inngest";
 
 import { getDb } from "@/db/client";
 
+import type { Db } from "../auth/types";
+import { isSectionOpen } from "../sections";
+
 import { creditNoteRequestedEvent, invoiceRequestedEvent, paymentApprovedEvent } from "./inngest";
 import {
   invoicePayment,
@@ -14,6 +17,7 @@ import {
   type JobStep,
   sweepInvoices,
 } from "./invoicing";
+import { generateMaintenanceOrders, type MaintenanceJobDeps, sweepMaintenancePlans } from "./maintenance";
 
 /** Facturas de un mismo proyecto que se procesan a la vez (la numeración ya se serializa en la base). */
 const PROJECT_CONCURRENCY = 2;
@@ -87,4 +91,24 @@ export function invoicingFunctions(client: Inngest, deps: () => InvoicingJobDeps
   );
 
   return [invoicePaymentFn, invoiceRequestFn, creditNoteFn, sweepFn];
+}
+
+/** Dependencias reales de la tarea de Mantenimiento: la sección se comprueba al empezar. */
+export function maintenanceJobDeps(db: Db): MaintenanceJobDeps {
+  return { isOpen: () => isSectionOpen("mantenimiento"), generate: (now) => generateMaintenanceOrders(db, now) };
+}
+
+/** La tarea diaria de Mantenimiento: a las 5:00 de Bogotá, un solo barrido a la vez. */
+export function maintenanceFunctions(client: Inngest, deps: () => MaintenanceJobDeps = () => maintenanceJobDeps(getDb())): InngestFunction.Any[] {
+  const plansFn = client.createFunction(
+    {
+      id: "maintenance-plans",
+      name: "Órdenes de los mantenimientos preventivos",
+      triggers: [cron("TZ=America/Bogota 0 5 * * *")],
+      concurrency: { limit: 1 },
+      retries: 2,
+    },
+    async ({ step }) => sweepMaintenancePlans(jobStep(step), deps()),
+  );
+  return [plansFn];
 }

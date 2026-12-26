@@ -1,3 +1,5 @@
+import { PHOTO_MAX_BYTES, PHOTO_MAX_SIDE } from "./photos";
+
 /** Textos, valores y límites de la sección «PQR» (panel y portal). El esquema toma de aquí sus listas. */
 
 /** Petición, queja o reclamo. */
@@ -50,8 +52,8 @@ export const PQR_BODY_MAX = 3000;
 
 /** Fotos: solo al crear, ya reducidas y en JPEG por el navegador; el servidor lo vuelve a comprobar. */
 export const PQR_MAX_PHOTOS = 3;
-export const PQR_PHOTO_MAX_BYTES = 300 * 1024;
-export const PQR_PHOTO_MAX_SIDE = 1600;
+export const PQR_PHOTO_MAX_BYTES = PHOTO_MAX_BYTES;
+export const PQR_PHOTO_MAX_SIDE = PHOTO_MAX_SIDE;
 
 /** Límites diarios por residente (día de Bogotá). */
 export const PQR_DAILY_REQUESTS = 5;

@@ -35,8 +35,10 @@ describe("isLocalPreview e isSectionOpen", () => {
     expect(isSectionOpen("paz-y-salvo")).toBe(true);
     expect(isSectionOpen("reservas")).toBe(true);
     expect(isSectionOpen("pqr")).toBe(true);
-    expect(localPreviewSlugs("admin")).toEqual(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr"]);
-    expect(localPreviewSlugs("portal")).toEqual(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr"]);
+    expect(isSectionOpen("circulares")).toBe(true);
+    expect(isSectionOpen("mantenimiento")).toBe(true);
+    expect(localPreviewSlugs("admin")).toEqual(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr", "circulares", "mantenimiento"]);
+    expect(localPreviewSlugs("portal")).toEqual(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr", "circulares"]);
     expect(() => assertSectionAvailable("admin", "estado-de-cuenta")).not.toThrow();
     expect(() => assertSectionAvailable("portal", "estado-de-cuenta")).not.toThrow();
     expect(() => assertSectionAvailable("portal", "paz-y-salvo")).not.toThrow();
@@ -44,6 +46,11 @@ describe("isLocalPreview e isSectionOpen", () => {
     expect(() => assertSectionAvailable("portal", "reservas")).not.toThrow();
     expect(() => assertSectionAvailable("admin", "pqr")).not.toThrow();
     expect(() => assertSectionAvailable("portal", "pqr")).not.toThrow();
+    expect(() => assertSectionAvailable("admin", "circulares")).not.toThrow();
+    expect(() => assertSectionAvailable("portal", "circulares")).not.toThrow();
+    expect(() => assertSectionAvailable("admin", "mantenimiento")).not.toThrow();
+    // Mantenimiento es solo del panel: en el portal nunca se abre.
+    expect(() => assertSectionAvailable("portal", "mantenimiento")).toThrow(SectionUnavailableError);
   });
 
   it("también con localhost", () => {
@@ -65,6 +72,8 @@ describe("isLocalPreview e isSectionOpen", () => {
     expect(isSectionOpen("paz-y-salvo")).toBe(false);
     expect(isSectionOpen("reservas")).toBe(false);
     expect(isSectionOpen("pqr")).toBe(false);
+    expect(isSectionOpen("circulares")).toBe(false);
+    expect(isSectionOpen("mantenimiento")).toBe(false);
     expect(localPreviewSlugs("admin")).toEqual([]);
     expect(() => assertSectionAvailable("admin", "estado-de-cuenta")).toThrow(SectionUnavailableError);
     expect(() => assertSectionAvailable("portal", "estado-de-cuenta")).toThrow(SectionUnavailableError);
@@ -72,12 +81,15 @@ describe("isLocalPreview e isSectionOpen", () => {
     expect(() => assertSectionAvailable("portal", "reservas")).toThrow(SectionUnavailableError);
     expect(() => assertSectionAvailable("admin", "pqr")).toThrow(SectionUnavailableError);
     expect(() => assertSectionAvailable("portal", "pqr")).toThrow(SectionUnavailableError);
+    expect(() => assertSectionAvailable("admin", "circulares")).toThrow(SectionUnavailableError);
+    expect(() => assertSectionAvailable("portal", "circulares")).toThrow(SectionUnavailableError);
+    expect(() => assertSectionAvailable("admin", "mantenimiento")).toThrow(SectionUnavailableError);
   });
 
   it("una sección sin código (built: false) sigue cerrada en local", () => {
-    expect(isSectionOpen("circulares")).toBe(false);
     expect(isSectionOpen("porteria")).toBe(false);
-    expect(() => assertSectionAvailable("admin", "circulares")).toThrow(SectionUnavailableError);
+    expect(isSectionOpen("asambleas")).toBe(false);
+    expect(() => assertSectionAvailable("admin", "porteria")).toThrow(SectionUnavailableError);
   });
 
   it("una desconocida o de otra área nunca está abierta", () => {
@@ -99,6 +111,8 @@ describe("assertSectionAvailable fuera de local", () => {
   it("bloquea una sección «coming_soon» y una desconocida", () => {
     expect(() => assertSectionAvailable("admin", "reservas")).toThrow(SectionUnavailableError);
     expect(() => assertSectionAvailable("portal", "pqr")).toThrow(SectionUnavailableError);
+    expect(() => assertSectionAvailable("portal", "circulares")).toThrow(SectionUnavailableError);
+    expect(() => assertSectionAvailable("admin", "mantenimiento")).toThrow(SectionUnavailableError);
     expect(() => assertSectionAvailable("admin", "no-existe")).toThrow(SectionUnavailableError);
   });
 });

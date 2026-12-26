@@ -6,7 +6,9 @@ export { createTestDb, MIGRATIONS_FOLDER, type TestDb, type TestSql } from "./ma
 
 /**
  * La primera vez en cada proceso, la base se crea y se migra: con varios procesos a la
- * vez el DDL de MariaDB va casi en serie (≈8 s por base sola, ≈50 s con 6 a la vez).
+ * vez el DDL de MariaDB va casi en serie: medido en local (diciembre de 2026), ≈23 s una
+ * base sola, ≈68 s con 3 a la vez y ≈131 s con 6. Por eso Vitest corre con 3 procesos
+ * (`maxWorkers` en `vitest.config.ts`) y este límite no se sube.
  */
 const CREATE_TIMEOUT_MS = 120_000;
 

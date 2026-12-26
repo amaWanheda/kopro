@@ -12,8 +12,9 @@ export default defineConfig({
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     environment: "node",
     globalSetup: ["./src/test/global-setup.ts"],
-    // Cada archivo crea su propia base MariaDB: con todos los núcleos a la vez, la base local se
-    // satura y las pruebas agotan el tiempo. Se limita el paralelismo en vez de subir los tiempos.
-    maxWorkers: "50%",
+    // Cada proceso crea y migra su propia base MariaDB al empezar, y el DDL de MariaDB va casi en
+    // serie: con 6 procesos a la vez la creación pasaba de 120 s y las pruebas agotaban el tiempo.
+    // Con 3 procesos cabe con holgura. Se limita el paralelismo en vez de subir los tiempos.
+    maxWorkers: 3,
   },
 });

@@ -22,8 +22,8 @@ import { isLocalHost, parseDatabaseUrl } from "@/db/config";
  * - Server actions: `assertSectionAvailable(área, slug)` al empezar.
  * - Route handlers: si `isSectionOpen(slug)` es falsa, responden 404 sin leer datos.
  * - Tareas en segundo plano (Inngest): comprueban `isSectionOpen(slug)` al
- *   empezar y, si está cerrada, terminan sin hacer nada. Hoy ninguna tarea es
- *   de una sección cerrada.
+ *   empezar y, si está cerrada, terminan sin hacer nada (p. ej. la tarea
+ *   diaria de Mantenimiento).
  *
  * Una sección con código (`built: true`) aún bloqueada se abre solo en la vista
  * previa local (`isLocalPreview`), para probarla antes de habilitarla.

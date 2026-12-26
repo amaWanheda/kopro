@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, CalendarClock } from "lucide-react";
+import { ArrowRight, CalendarClock, Megaphone } from "lucide-react";
 
 import { PaymentHistory } from "@/components/payments/payment-history";
 import { SectionGrid } from "@/components/sections/section-grid";
@@ -11,10 +11,11 @@ import { formatDay } from "@/lib/dates";
 import { feeLabel } from "@/lib/fee-label";
 import { formatCOP } from "@/lib/money";
 import { requireResidentSession } from "@/server/auth/resident-session";
+import { countUnreadCirculars } from "@/server/circulars";
 import { UserError } from "@/server/errors";
 import { getResidentBalance, type ResidentBalance } from "@/server/payments/lot-fees";
 import { listLotPaymentHistory } from "@/server/payments/records";
-import { localPreviewSlugs } from "@/server/sections";
+import { isSectionOpen, localPreviewSlugs } from "@/server/sections";
 
 // La sesión se lee en cada petición (cookies): no hay shell estático útil.
 export const instant = false;
@@ -32,6 +33,8 @@ export default async function PortalHomePage() {
     if (!(error instanceof UserError)) throw error;
     balanceError = error.message;
   }
+  // Circulares sin leer: solo con la sección abierta (sin leer datos si está cerrada).
+  const unreadCirculars = isSectionOpen("circulares") ? await countUnreadCirculars(getDb(), session) : null;
 
   return (
     <div className="grid gap-6 lg:grid-cols-5">
@@ -111,6 +114,25 @@ export default async function PortalHomePage() {
             </Button>
           </div>
         </section>
+
+        {unreadCirculars !== null ? (
+          <Link
+            href="/portal/circulares"
+            className="flex items-center gap-3 rounded-2xl border bg-card p-4 underline-offset-4 hover:underline"
+            data-testid="home-circulars"
+          >
+            <Megaphone className="size-5 shrink-0 text-primary" aria-hidden />
+            <span className="min-w-0 text-sm">
+              <span className="block font-semibold">Circulares</span>
+              {unreadCirculars === 0
+                ? "No tienes circulares sin leer."
+                : unreadCirculars === 1
+                  ? "Tienes 1 circular sin leer."
+                  : `Tienes ${unreadCirculars} circulares sin leer.`}
+            </span>
+            <ArrowRight className="ml-auto size-4 shrink-0" aria-hidden />
+          </Link>
+        ) : null}
 
         <section>
           <h2 className="mb-3 text-xl">Servicios</h2>

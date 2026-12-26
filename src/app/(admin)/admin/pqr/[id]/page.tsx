@@ -1,18 +1,21 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, EyeOff, TriangleAlert } from "lucide-react";
+import { ArrowLeft, ClipboardPlus, EyeOff, TriangleAlert, Wrench } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
+import { MaintenanceStatusBadge } from "@/components/maintenance/maintenance-ui";
 import { MessageBubble, PqrOverdueBadge, PqrStatusBadge } from "@/components/pqr/pqr-ui";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { maintenanceLabel } from "@/config/maintenance";
 import { PQR_TYPE_LABELS, pqrLabel } from "@/config/pqr";
 import { hasRole, WRITE_ROLES } from "@/config/roles";
 import { getDb } from "@/db/client";
 import { formatDateTime, formatDay, todayInBogota } from "@/lib/dates";
 import { requireProjectSession } from "@/server/auth/staff-session";
+import { listPqrOrders } from "@/server/maintenance";
 import { getStaffPqr } from "@/server/pqr";
-import { requireSection } from "@/server/sections";
+import { isSectionOpen, requireSection } from "@/server/sections";
 
 import { ClosePqrButton, PqrComposer, StartPqrButton } from "../pqr-forms";
 
@@ -25,8 +28,11 @@ export default async function AdminPqrDetailPage({ params }: PageProps<"/admin/p
   requireSection("admin", "pqr");
   const session = await requireProjectSession();
   const { id } = await params;
-  const pqr = await getStaffPqr(getDb(), session, id, todayInBogota());
+  const db = getDb();
+  const pqr = await getStaffPqr(db, session, id, todayInBogota());
   if (!pqr) notFound();
+  // Órdenes de trabajo de esta PQR: solo en el panel y con Mantenimiento abierta (PQR ya lo está).
+  const orders = isSectionOpen("mantenimiento") ? await listPqrOrders(db, session, pqr.id) : null;
   const canWrite = hasRole(session.role, WRITE_ROLES);
   const open = pqr.status !== "closed";
 
@@ -84,6 +90,35 @@ export default async function AdminPqrDetailPage({ params }: PageProps<"/admin/p
             ) : null}
           </CardContent>
         </Card>
+
+        {orders ? (
+          <section aria-label="Órdenes de trabajo" className="flex flex-col gap-2" data-testid="pqr-maintenance">
+            <h2 className="flex items-center gap-2 font-semibold">
+              <Wrench className="size-4" aria-hidden /> Órdenes de trabajo
+            </h2>
+            <p className="text-xs text-muted-foreground">Solo las ve la administración; el residente no las ve.</p>
+            {orders.length > 0 ? (
+              <ul className="flex flex-col gap-1">
+                {orders.map((o) => (
+                  <li key={o.id} className="flex flex-wrap items-center gap-2 text-sm">
+                    <Link href={`/admin/mantenimiento/${o.id}`} className="underline underline-offset-4">
+                      {maintenanceLabel(o.number)}
+                    </Link>
+                    <span className="min-w-0 truncate">{o.title}</span>
+                    <MaintenanceStatusBadge status={o.status} />
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {canWrite ? (
+              <Button asChild variant="outline" className="self-start">
+                <Link href={`/admin/mantenimiento/nueva?pqr=${pqr.id}`}>
+                  <ClipboardPlus /> Crear orden de trabajo
+                </Link>
+              </Button>
+            ) : null}
+          </section>
+        ) : null}
 
         {pqr.photos.length > 0 ? (
           <section aria-label="Fotos">

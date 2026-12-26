@@ -31,7 +31,7 @@ describe("secciones", () => {
     }
   });
 
-  it.each(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr"] as const)("%s tiene código pero sigue bloqueada para el cliente, en el panel y en el portal", (slug) => {
+  it.each(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr", "circulares"] as const)("%s tiene código pero sigue bloqueada para el cliente, en el panel y en el portal", (slug) => {
     expect(SECTION_GATES[slug]).toEqual({ status: "coming_soon", built: true });
     for (const area of ["admin", "portal"] as const) {
       expect(findSection(area, slug)).toMatchObject({ status: "coming_soon", built: true, href: `/${area}/${slug}` });
@@ -39,8 +39,26 @@ describe("secciones", () => {
     }
   });
 
-  it("solo estado de cuenta, paz y salvo, reservas y PQR tienen código entre las bloqueadas", () => {
-    expect(Object.entries(SECTION_GATES).filter(([, g]) => g.built).map(([slug]) => slug)).toEqual(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr"]);
+  it("mantenimiento tiene código, sigue bloqueada y es solo del panel", () => {
+    expect(SECTION_GATES.mantenimiento).toEqual({ status: "coming_soon", built: true });
+    expect(findSection("admin", "mantenimiento")).toMatchObject({ status: "coming_soon", built: true, href: "/admin/mantenimiento" });
+    expect(isSectionAvailable("admin", "mantenimiento")).toBe(false);
+    expect(findSection("portal", "mantenimiento")).toBeUndefined();
+  });
+
+  it("solo estado de cuenta, paz y salvo, reservas, PQR, circulares y mantenimiento tienen código entre las bloqueadas", () => {
+    expect(Object.entries(SECTION_GATES).filter(([, g]) => g.built).map(([slug]) => slug)).toEqual([
+      "estado-de-cuenta",
+      "paz-y-salvo",
+      "reservas",
+      "pqr",
+      "circulares",
+      "mantenimiento",
+    ]);
+  });
+
+  it("circulares: comunicados en el portal, sin WhatsApp ni correo por ahora", () => {
+    expect(findSection("admin", "circulares")?.description).toBe("Comunicados para los residentes en el portal.");
   });
 
   it("ninguna sección disponible sin código, y el mapa manda en las dos áreas", () => {

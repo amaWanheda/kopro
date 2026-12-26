@@ -61,10 +61,10 @@ export const SECTION_GATES = {
   "paz-y-salvo": { status: "coming_soon", built: true },
   reservas: { status: "coming_soon", built: true },
   pqr: { status: "coming_soon", built: true },
-  circulares: { status: "coming_soon", built: false },
+  circulares: { status: "coming_soon", built: true },
   porteria: { status: "coming_soon", built: false },
   asambleas: { status: "coming_soon", built: false },
-  mantenimiento: { status: "coming_soon", built: false },
+  mantenimiento: { status: "coming_soon", built: true },
 } as const satisfies Partial<Record<SectionSlug, SectionGate>>;
 
 export type GatedSlug = keyof typeof SECTION_GATES;
@@ -127,7 +127,7 @@ export const ADMIN_SECTIONS: readonly SectionInfo[] = [
   gated("admin", "paz-y-salvo", "Paz y salvo", "Certificados de paz y salvo.", "lavender"),
   gated("admin", "reservas", "Reservas", "Zonas comunes, horarios y aprobación de reservas.", "sky"),
   gated("admin", "pqr", "PQR", "Peticiones, quejas y reclamos con seguimiento.", "lavender"),
-  gated("admin", "circulares", "Circulares", "Comunicados a residentes por WhatsApp y correo.", "mint"),
+  gated("admin", "circulares", "Circulares", "Comunicados para los residentes en el portal.", "mint"),
   gated("admin", "porteria", "Portería", "Visitantes, domicilios y correspondencia.", "lavender"),
   gated("admin", "asambleas", "Asambleas", "Convocatoria, quórum y votaciones en línea.", "sky"),
   gated("admin", "mantenimiento", "Mantenimiento", "Órdenes de trabajo y mantenimientos preventivos.", "mint"),

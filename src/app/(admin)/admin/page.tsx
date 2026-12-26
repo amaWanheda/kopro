@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { CircleCheck, KeyRound, MessageSquareWarning, Ruler, Upload, Users } from "lucide-react";
+import { CircleCheck, KeyRound, MessageSquareWarning, Ruler, Upload, Users, Wrench } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { formatArea } from "@/lib/area";
 import { todayInBogota } from "@/lib/dates";
 import { requireStaffSession } from "@/server/auth/staff-session";
 import { getProjectTotals } from "@/server/lots";
+import { getMaintenanceSummary } from "@/server/maintenance";
 import { getPqrSummary } from "@/server/pqr";
 import { listSwitchableProjects } from "@/server/projects";
 import { isSectionOpen } from "@/server/sections";
@@ -40,10 +41,12 @@ export default async function AdminHomePage() {
     );
   }
   const projectSession = { ...session, projectId };
-  // PQR: solo con la sección abierta (bloqueada para el cliente, abierta en la vista previa local).
-  const [totals, pqr] = await Promise.all([
+  // PQR y Mantenimiento: solo con la sección abierta (bloqueada para el cliente, abierta en la vista previa local).
+  const today = todayInBogota();
+  const [totals, pqr, maintenance] = await Promise.all([
     getProjectTotals(db, projectSession),
-    isSectionOpen("pqr") ? getPqrSummary(db, projectSession, todayInBogota()) : null,
+    isSectionOpen("pqr") ? getPqrSummary(db, projectSession, today) : null,
+    isSectionOpen("mantenimiento") ? getMaintenanceSummary(db, projectSession, today) : null,
   ]);
   const lots = totals.available + totals.sold;
   const ofTotal = `de ${lots.toLocaleString("es-CO")} en total`;
@@ -92,6 +95,20 @@ export default async function AdminHomePage() {
           </span>
           <span className="text-sm">
             {pqr.awaiting.toLocaleString("es-CO")} sin responder · {pqr.overdue.toLocaleString("es-CO")} vencidas
+          </span>
+        </Link>
+      ) : null}
+      {maintenance ? (
+        <Link
+          href="/admin/mantenimiento"
+          className="mt-3 flex flex-col gap-1 rounded-2xl border bg-card p-5 underline-offset-4 hover:underline sm:flex-row sm:items-center sm:justify-between"
+          data-testid="home-maintenance"
+        >
+          <span className="flex items-center gap-2 font-semibold">
+            <Wrench className="size-5 text-primary" aria-hidden /> Mantenimiento
+          </span>
+          <span className="text-sm">
+            {maintenance.open.toLocaleString("es-CO")} abiertas · {maintenance.overdue.toLocaleString("es-CO")} atrasadas
           </span>
         </Link>
       ) : null}

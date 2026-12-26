@@ -407,7 +407,8 @@ test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven 
   await expect(pqr.getByRole("link")).toHaveCount(0);
   await expect(main.getByRole("link").filter({ has: page.getByText("Pagos", { exact: true }) })).toBeVisible();
   await expect(page.getByText("Pagos en línea")).toHaveCount(0);
-  await page.goto("/admin/secciones/circulares");
+  // Una sección sin código: solo «Próximamente».
+  await page.goto("/admin/secciones/porteria");
   await expect(page.getByRole("main")).toContainText("Próximamente");
 
   // Estado de cuenta ya tiene código, pero sigue bloqueada: la app compilada nunca la abre,
@@ -460,6 +461,42 @@ test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven 
   expect((await page.request.get(`/admin/pqr/${randomUUID()}/fotos/${randomUUID()}`)).status()).toBe(404);
   await page.goto("/admin");
   await expect(page.getByTestId("home-pqr")).toHaveCount(0);
+
+  // Circulares también tiene código y sigue bloqueada: sin enlace y con las rutas y el PDF cerrados.
+  await page.goto("/admin/secciones");
+  const circulars = main.getByRole("listitem").filter({ has: page.getByText("Circulares", { exact: true }) });
+  await expect(circulars).toContainText("Próximamente");
+  await expect(circulars).not.toContainText("solo en local");
+  await expect(circulars.getByRole("link")).toHaveCount(0);
+  for (const path of ["/admin/circulares", "/admin/circulares/nueva", `/admin/circulares/${randomUUID()}`, "/admin/circulares?status=draft"]) {
+    await page.goto(path);
+    await expect(page).toHaveURL(/\/admin\/secciones\/circulares$/);
+    await expect(page.getByRole("main")).toContainText("Próximamente");
+  }
+  expect((await page.request.get(`/admin/circulares/${randomUUID()}/adjunto`)).status()).toBe(404);
+  expect((await page.request.post(`/admin/circulares/${randomUUID()}/adjunto`, { data: "%PDF-1.4\n%%EOF\n" })).status()).toBe(404);
+
+  // Mantenimiento también tiene código y sigue bloqueada: sin enlace, sin resumen en el inicio y con las rutas y fotos cerradas.
+  await page.goto("/admin/secciones");
+  const maintenance = main.getByRole("listitem").filter({ has: page.getByText("Mantenimiento", { exact: true }) });
+  await expect(maintenance).toContainText("Próximamente");
+  await expect(maintenance).not.toContainText("solo en local");
+  await expect(maintenance.getByRole("link")).toHaveCount(0);
+  for (const path of [
+    "/admin/mantenimiento",
+    "/admin/mantenimiento/nueva",
+    `/admin/mantenimiento/nueva?pqr=${randomUUID()}`,
+    `/admin/mantenimiento/${randomUUID()}`,
+    "/admin/mantenimiento/planes",
+    "/admin/mantenimiento?overdue=1",
+  ]) {
+    await page.goto(path);
+    await expect(page).toHaveURL(/\/admin\/secciones\/mantenimiento$/);
+    await expect(page.getByRole("main")).toContainText("Próximamente");
+  }
+  expect((await page.request.get(`/admin/mantenimiento/${randomUUID()}/fotos/${randomUUID()}`)).status()).toBe(404);
+  await page.goto("/admin");
+  await expect(page.getByTestId("home-maintenance")).toHaveCount(0);
 
   await page.goto("/admin/secciones/cuotas");
   await expect(page).toHaveURL(/\/admin\/cuotas$/);
