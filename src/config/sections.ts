@@ -62,7 +62,7 @@ export const SECTION_GATES = {
   reservas: { status: "coming_soon", built: true },
   pqr: { status: "coming_soon", built: true },
   circulares: { status: "coming_soon", built: true },
-  porteria: { status: "coming_soon", built: false },
+  porteria: { status: "coming_soon", built: true },
   asambleas: { status: "coming_soon", built: false },
   mantenimiento: { status: "coming_soon", built: true },
 } as const satisfies Partial<Record<SectionSlug, SectionGate>>;
@@ -143,6 +143,7 @@ export const PORTAL_SECTIONS: readonly SectionInfo[] = [
   gated("portal", "reservas", "Reservas", "Reserva las zonas comunes del proyecto.", "sky"),
   gated("portal", "pqr", "PQR", "Peticiones, quejas y reclamos con seguimiento.", "lavender"),
   gated("portal", "circulares", "Circulares", "Comunicados de la administración.", "mint"),
+  gated("portal", "porteria", "Visitas y paquetes", "Anuncia tus visitas y mira tus paquetes.", "sky"),
 ];
 
 export const SECTIONS: Readonly<Record<Area, readonly SectionInfo[]>> = {

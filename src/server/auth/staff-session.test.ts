@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { STAFF_ROLES, type StaffRole } from "@/config/roles";
+import { LOGIN_ROLES, type LoginRole, STAFF_ROLES } from "@/config/roles";
 import { projects, sessions, staffMembers, staffProjectAccess } from "@/db/schema";
 import { setActiveProject } from "@/server/projects";
 import { ForbiddenError } from "@/server/session";
@@ -67,7 +67,7 @@ beforeEach(async () => {
 });
 
 /** Crea el usuario, ingresa con Better Auth y deja la cookie para la siguiente petición. */
-async function signedIn(role: StaffRole, extra: { projectIds?: string[]; activeProjectId?: string } = {}) {
+async function signedIn(role: LoginRole, extra: { projectIds?: string[]; activeProjectId?: string } = {}) {
   const projectIds = extra.projectIds ?? (role === "superadmin" ? [] : [P1]);
   await seedStaffUser(db, { id: USER, email: "ana@demo.co", role, projectIds, password: PASSWORD });
   if (extra.activeProjectId) {
@@ -108,6 +108,24 @@ describe("requireStaffSession", () => {
       projectName: "A",
       userName: "Ana",
     });
+  });
+
+  it("el portero ingresa igual, pero solo donde se le nombra (LOGIN_ROLES o Portería)", async () => {
+    await signedIn("portero");
+    expect(await requireStaffSession(LOGIN_ROLES)).toEqual({ authUserId: USER, role: "portero", projectId: P1, projectName: "A", userName: "Ana" });
+    // El valor por defecto (STAFF_ROLES) lo deja fuera.
+    await expect(requireStaffSession()).rejects.toThrow(ForbiddenError);
+    await expect(requireProjectSession()).rejects.toThrow(ForbiddenError);
+  });
+
+  it("el portero cambia de proyecto entre los suyos y no entra a otros", async () => {
+    await signedIn("portero", { projectIds: [P1, P3], activeProjectId: P1 });
+    const current = () => requireProjectSession(LOGIN_ROLES);
+    await setActiveProject({ db, session: await current() }, P3);
+    expect(await current()).toMatchObject({ role: "portero", projectId: P3 });
+    await expect(setActiveProject({ db, session: await current() }, FOREIGN)).rejects.toThrow(ForbiddenError);
+    await expect(setActiveProject({ db, session: await current() }, INACTIVE)).rejects.toThrow(ForbiddenError);
+    expect(await current()).toMatchObject({ projectId: P3 });
   });
 
   it("sin sesión, al ingreso", async () => {

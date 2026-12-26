@@ -169,6 +169,13 @@
       "when": 1798296160216,
       "tag": "0023_maintenance",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "5",
+      "when": 1798322941903,
+      "tag": "0024_gate",
+      "breakpoints": true
     }
   ]
 }

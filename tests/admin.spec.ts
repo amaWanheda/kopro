@@ -408,7 +408,7 @@ test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven 
   await expect(main.getByRole("link").filter({ has: page.getByText("Pagos", { exact: true }) })).toBeVisible();
   await expect(page.getByText("Pagos en línea")).toHaveCount(0);
   // Una sección sin código: solo «Próximamente».
-  await page.goto("/admin/secciones/porteria");
+  await page.goto("/admin/secciones/asambleas");
   await expect(page.getByRole("main")).toContainText("Próximamente");
 
   // Estado de cuenta ya tiene código, pero sigue bloqueada: la app compilada nunca la abre,
@@ -497,6 +497,18 @@ test("el superadmin crea un proyecto y lo elige; las secciones próximas se ven 
   expect((await page.request.get(`/admin/mantenimiento/${randomUUID()}/fotos/${randomUUID()}`)).status()).toBe(404);
   await page.goto("/admin");
   await expect(page.getByTestId("home-maintenance")).toHaveCount(0);
+
+  // Portería también tiene código y sigue bloqueada: sin enlace y con la ruta directa y el historial cerrados.
+  await page.goto("/admin/secciones");
+  const gate = main.getByRole("listitem").filter({ has: page.getByText("Portería", { exact: true }) });
+  await expect(gate).toContainText("Próximamente");
+  await expect(gate).not.toContainText("solo en local");
+  await expect(gate.getByRole("link")).toHaveCount(0);
+  for (const path of ["/admin/porteria", "/admin/porteria?q=4-12", "/admin/porteria/historial", "/admin/secciones/porteria"]) {
+    await page.goto(path);
+    await expect(page).toHaveURL(/\/admin\/secciones\/porteria$/);
+    await expect(page.getByRole("main")).toContainText("Próximamente");
+  }
 
   await page.goto("/admin/secciones/cuotas");
   await expect(page).toHaveURL(/\/admin\/cuotas$/);

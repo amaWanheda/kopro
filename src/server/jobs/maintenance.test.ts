@@ -95,6 +95,21 @@ describe("tarea diaria de Mantenimiento", () => {
     expect(await orders()).toHaveLength(1);
   });
 
+  it("una orden creada mientras la tarea espera el bloqueo del proyecto no repite el número", async () => {
+    const plan = await newPlan();
+    // Otra persona bloquea el proyecto y crea una orden correctiva (número 1) sin confirmar aún.
+    const other = await sql.hold(
+      `select id from projects where id = '${P1}' for update;
+       insert into maintenance_orders (id, project_id, number, origin, title, description, location, priority, created_by)
+       values (uuid(), '${P1}', 1, 'corrective', 'Fuga', 'Fuga en el tubo.', 'Portería', 'high', '${ADMIN}')`,
+    );
+    const job = runMaintenancePlan(db, { projectId: P1, planId: plan.id }, "2027-01-10", at5("2027-01-10"));
+    await other.waitForWaiters(1);
+    await other.release();
+    expect(await job).toBe("created");
+    expect((await orders()).map((o) => o.number)).toEqual([1, 2]);
+  });
+
   it("con la orden anterior abierta no crea otra; al cerrarla sigue con la próxima fecha futura", async () => {
     await newPlan();
     await run("2027-01-10");

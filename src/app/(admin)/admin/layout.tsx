@@ -4,7 +4,7 @@ import { Building2, CircleUser, LogOut } from "lucide-react";
 import { staffSignOutAction } from "@/app/(admin)/(login)/admin/ingresar/actions";
 import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
-import { STAFF_ROLE_LABELS } from "@/config/roles";
+import { LOGIN_ROLES, STAFF_ROLE_LABELS } from "@/config/roles";
 import { getDb } from "@/db/client";
 import { requireStaffSession } from "@/server/auth/staff-session";
 import { countOpenIbcAlerts } from "@/server/ibc-notices";
@@ -18,16 +18,21 @@ import { ProjectSwitcher } from "./project-switcher";
 export const instant = false;
 
 export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
-  const session = await requireStaffSession();
+  // Todos los roles que ingresan; cada página vuelve a comprobar el suyo.
+  const session = await requireStaffSession(LOGIN_ROLES);
   const isSuperadmin = session.role === "superadmin";
+  // El portero solo ve Portería: ni alertas, ni contadores, ni datos de otras secciones.
+  const isPortero = session.role === "portero";
   const db = getDb();
   const projectId = session.projectId;
   const [projects, openAlerts] = await Promise.all([
     listSwitchableProjects(db, session),
-    // Alertas de pagos del proyecto más los avisos del IBC (nacionales) y el IBC faltante del mes.
-    Promise.all([projectId ? countOpenPaymentAlerts(db, { ...session, projectId }) : 0, countOpenIbcAlerts(db)]).then(
-      ([payments, ibc]) => payments + ibc,
-    ),
+    isPortero
+      ? 0
+      : // Alertas de pagos del proyecto más los avisos del IBC (nacionales) y el IBC faltante del mes.
+        Promise.all([projectId ? countOpenPaymentAlerts(db, { ...session, projectId }) : 0, countOpenIbcAlerts(db)]).then(
+          ([payments, ibc]) => payments + ibc,
+        ),
   ]);
   // El superadmin siempre ve el selector; los demás, solo si tienen varios proyectos.
   const showSwitcher = isSuperadmin || projects.length > 1;
@@ -36,7 +41,8 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
     <AppShell
       section="admin"
       showProjects={isSuperadmin}
-      badges={{ "/admin/alertas": openAlerts }}
+      badges={isPortero ? {} : { "/admin/alertas": openAlerts }}
+      only={isPortero ? ["porteria"] : undefined}
       localPreview={localPreviewSlugs("admin")}
       header={
         <>

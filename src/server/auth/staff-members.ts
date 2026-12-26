@@ -2,7 +2,7 @@ import "server-only";
 
 import { and, asc, eq, isNotNull, ne } from "drizzle-orm";
 
-import type { StaffRole } from "@/config/roles";
+import type { LoginRole } from "@/config/roles";
 import {
   accounts,
   projects,
@@ -22,7 +22,7 @@ export type StaffMember = {
   userId: string;
   name: string;
   email: string;
-  role: StaffRole;
+  role: LoginRole;
   status: StaffStatus;
   /** Último proyecto elegido en el selector (sin garantía de acceso: compruébalo). */
   activeProjectId: string | null;

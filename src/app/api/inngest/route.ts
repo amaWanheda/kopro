@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { serve } from "inngest/next";
 
-import { invoicingFunctions, maintenanceFunctions } from "@/server/jobs/functions";
+import { gateFunctions, invoicingFunctions, maintenanceFunctions } from "@/server/jobs/functions";
 import { getInngest } from "@/server/jobs/inngest";
 
 /** Pasos que llaman a la DIAN (hasta 60 s por llamada): margen para cada petición de Inngest. */
@@ -17,7 +17,7 @@ let handlers: Handlers | null | undefined;
 function current(): Handlers | null {
   if (handlers === undefined) {
     const client = getInngest();
-    handlers = client ? serve({ client, functions: [...invoicingFunctions(client), ...maintenanceFunctions(client)] }) : null;
+    handlers = client ? serve({ client, functions: [...invoicingFunctions(client), ...maintenanceFunctions(client), ...gateFunctions(client)] }) : null;
   }
   return handlers;
 }

@@ -3,7 +3,7 @@ import "server-only";
 import { and, count, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
-import { STAFF_ROLES, SUPERADMIN_ONLY, type StaffRole } from "@/config/roles";
+import { LOGIN_ROLES, type LoginRole, SUPERADMIN_ONLY } from "@/config/roles";
 import { projects, staffMembers, staffProjectAccess, users } from "@/db/schema";
 import { staffEmailSchema } from "@/lib/validation/login";
 
@@ -25,6 +25,7 @@ import { uniqueViolation, UserError } from "./errors";
 import type { Mailer } from "./mail";
 import { withNamedLocks } from "./named-lock";
 import { assertRole } from "./session";
+import { assertAssignableRole } from "./staff-roles";
 import { inTransaction } from "./transaction";
 
 /*
@@ -35,13 +36,14 @@ import { inTransaction } from "./transaction";
  */
 
 export { STAFF_STATUSES } from "@/db/schema";
+export { assignableRoles } from "./staff-roles";
 export type { StaffStatus, AccessibleProject };
 
 export type StaffRow = {
   id: string;
   name: string;
   email: string;
-  role: StaffRole;
+  role: LoginRole;
   status: StaffStatus;
   /** Proyectos a los que entra (también los inactivos). Vacío para el superadmin, que entra a todos. */
   projects: AccessibleProject[];
@@ -74,8 +76,8 @@ const projectIdsSchema = z
   .max(MAX_PROJECTS)
   .transform((ids) => [...new Set(ids)]);
 
-/** Admin, consejo y contador necesitan al menos un proyecto; el superadmin, ninguno (se ignoran). */
-function requireProjectsForRole<T extends { role: StaffRole; projectIds: string[] }>(schema: z.ZodType<T>) {
+/** Admin, consejo, contador y portero necesitan al menos un proyecto; el superadmin, ninguno (se ignoran). */
+function requireProjectsForRole<T extends { role: LoginRole; projectIds: string[] }>(schema: z.ZodType<T>) {
   return schema
     .refine((v) => v.role === "superadmin" || v.projectIds.length > 0, {
       message: "Elige al menos un proyecto.",
@@ -88,20 +90,21 @@ export const inviteStaffSchema = requireProjectsForRole(
   z.object({
     name: z.string("Falta el nombre.").trim().min(1, "Falta el nombre.").max(80),
     email: staffEmailSchema,
-    role: z.enum(STAFF_ROLES, "Elige el rol."),
+    role: z.enum(LOGIN_ROLES, "Elige el rol."),
     projectIds: projectIdsSchema,
   }),
 );
 
 export const updateStaffSchema = requireProjectsForRole(
   z.object({
-    role: z.enum(STAFF_ROLES, "Elige el rol."),
+    role: z.enum(LOGIN_ROLES, "Elige el rol."),
     active: z.boolean(),
     projectIds: projectIdsSchema,
   }),
 );
 
 type Deps = { db: Db; session: ProjectSession; now?: Date };
+
 type MailDeps = Deps & { mailer: Mailer; settings: LinkSettings };
 
 /**
@@ -160,6 +163,7 @@ export async function inviteStaff(
   input: z.infer<typeof inviteStaffSchema>,
 ): Promise<string> {
   assertRole(session, SUPERADMIN_ONLY);
+  assertAssignableRole(input.role);
   const userId = crypto.randomUUID();
   try {
     await db.transaction(async (tx) => {
@@ -212,6 +216,7 @@ export async function updateStaff(
     withNamedLocks(tx, ["staff_superadmins"], async () => {
       const current = await findStaff(tx, userId, true);
       if (!current) throw new UserError("El usuario no existe.");
+      assertAssignableRole(input.role, current.role);
       const held = new Set((await listProjectAccess(tx, userId)).map((p) => p.id));
       await assertAssignable(tx, input.projectIds, held);
       const target = new Set(input.projectIds);

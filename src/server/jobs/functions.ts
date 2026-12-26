@@ -2,9 +2,11 @@ import "server-only";
 
 import { cron, type Inngest, type InngestFunction } from "inngest";
 
+import { GATE_RETENTION_DAYS } from "@/config/gate";
 import { getDb } from "@/db/client";
 
 import type { Db } from "../auth/types";
+import { purgeGateData } from "../gate";
 import { isSectionOpen } from "../sections";
 
 import { creditNoteRequestedEvent, invoiceRequestedEvent, paymentApprovedEvent } from "./inngest";
@@ -17,6 +19,7 @@ import {
   type JobStep,
   sweepInvoices,
 } from "./invoicing";
+import { type GateJobDeps, sweepGateData } from "./gate";
 import { generateMaintenanceOrders, type MaintenanceJobDeps, sweepMaintenancePlans } from "./maintenance";
 
 /** Facturas de un mismo proyecto que se procesan a la vez (la numeración ya se serializa en la base). */
@@ -111,4 +114,24 @@ export function maintenanceFunctions(client: Inngest, deps: () => MaintenanceJob
     async ({ step }) => sweepMaintenancePlans(jobStep(step), deps()),
   );
   return [plansFn];
+}
+
+/** Dependencias reales de la limpieza de Portería: la sección se comprueba al empezar. */
+export function gateJobDeps(db: Db): GateJobDeps {
+  return { isOpen: () => isSectionOpen("porteria"), purge: (now) => purgeGateData(db, now, GATE_RETENTION_DAYS) };
+}
+
+/** La limpieza diaria de Portería: a las 4:30 de Bogotá, una sola a la vez. */
+export function gateFunctions(client: Inngest, deps: () => GateJobDeps = () => gateJobDeps(getDb())): InngestFunction.Any[] {
+  const purgeFn = client.createFunction(
+    {
+      id: "gate-purge",
+      name: "Borrado de datos personales de Portería",
+      triggers: [cron("TZ=America/Bogota 30 4 * * *")],
+      concurrency: { limit: 1 },
+      retries: 2,
+    },
+    async ({ step }) => sweepGateData(jobStep(step), deps()),
+  );
+  return [purgeFn];
 }

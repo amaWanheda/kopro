@@ -4,7 +4,7 @@ import { useMemo } from "react";
 
 import { serverColumns, ServerTable } from "@/components/admin/server-table";
 import { Badge } from "@/components/ui/badge";
-import { STAFF_ROLE_LABELS } from "@/config/roles";
+import { type LoginRole, STAFF_ROLE_LABELS } from "@/config/roles";
 import type { StaffRow, StaffStatus } from "@/server/staff";
 
 import { EditStaffForm, SendResetLinkButton, type ProjectChoice } from "./staff-forms";
@@ -34,18 +34,21 @@ export function StaffTable({
   projectId,
   currentUserId,
   activeProjects,
+  roles,
 }: {
   users: StaffRow[];
   projectId: string;
   currentUserId: string;
   activeProjects: ProjectChoice[];
+  /** Roles que se pueden asignar hoy (`assignableRoles`). */
+  roles: readonly LoginRole[];
 }) {
   const columns = useMemo(() => {
     const actions = (user: StaffRow) =>
       user.id === currentUserId ? null : (
         <div className="flex items-center justify-end gap-1">
           <SendResetLinkButton projectId={projectId} user={user} />
-          <EditStaffForm projectId={projectId} user={user} activeProjects={activeProjects} />
+          <EditStaffForm projectId={projectId} user={user} activeProjects={activeProjects} roles={roles} />
         </div>
       );
     return helper.columns([
@@ -70,7 +73,7 @@ export function StaffTable({
         cell: (i) => actions(i.row.original),
       }),
     ]);
-  }, [currentUserId, projectId, activeProjects]);
+  }, [currentUserId, projectId, activeProjects, roles]);
 
   return (
     <ServerTable
@@ -95,7 +98,7 @@ export function StaffTable({
           {user.id === currentUserId ? null : (
             <div className="flex items-center gap-1">
               <SendResetLinkButton projectId={projectId} user={user} />
-              <EditStaffForm projectId={projectId} user={user} activeProjects={activeProjects} />
+              <EditStaffForm projectId={projectId} user={user} activeProjects={activeProjects} roles={roles} />
             </div>
           )}
         </div>

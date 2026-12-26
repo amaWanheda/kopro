@@ -2,16 +2,12 @@ import "server-only";
 
 import { redirect } from "next/navigation";
 
-import {
-  type Area,
-  COMING_SOON_LABEL,
-  findSection,
-  sectionGate,
-  SECTION_SLUGS,
-  SECTIONS,
-  type SectionSlug,
-} from "@/config/sections";
-import { isLocalHost, parseDatabaseUrl } from "@/db/config";
+import { type Area, COMING_SOON_LABEL, findSection, SECTIONS, type SectionSlug } from "@/config/sections";
+
+import { isLocalPreview, isSectionOpen } from "./section-open";
+
+// Sin dependencias de Next.js, para que también las usen los comandos de la terminal (`pnpm admin:create`).
+export { isLocalPreview, isSectionOpen };
 
 /**
  * Bloqueo en el servidor de las secciones que aún no ve el cliente. El candado
@@ -37,34 +33,6 @@ export class SectionUnavailableError extends Error {
     super(`${COMING_SOON_LABEL}: esta sección aún no está disponible.`);
     this.name = "SectionUnavailableError";
   }
-}
-
-/**
- * Vista previa local: `pnpm dev`, fuera de Vercel y con la base en esta
- * máquina. `process.env.NODE_ENV` va escrito literal: `next build` lo
- * reemplaza por "production" y la función queda siempre en falso en la app
- * compilada, sin importar dónde esté la base. No hay variable de entorno propia.
- */
-export function isLocalPreview(): boolean {
-  if (process.env.NODE_ENV !== "development") return false;
-  if (process.env.VERCEL !== undefined) return false;
-  try {
-    return isLocalHost(parseDatabaseUrl(process.env.DATABASE_URL).host);
-  } catch {
-    return false;
-  }
-}
-
-function isKnownSlug(slug: string): slug is SectionSlug {
-  return (SECTION_SLUGS as readonly string[]).includes(slug);
-}
-
-/** Abierta: disponible para el cliente, o con código y en la vista previa local. */
-export function isSectionOpen(slug: string): boolean {
-  if (!isKnownSlug(slug)) return false;
-  const gate = sectionGate(slug);
-  if (!gate || gate.status === "available") return true;
-  return gate.built && isLocalPreview();
 }
 
 /** Para las server actions: la sección existe en el área y está abierta. */

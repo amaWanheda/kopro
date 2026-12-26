@@ -395,6 +395,18 @@ test("el portal muestra las secciones próximas bloqueadas, sin enlace", async (
   expect((await page.request.get(`/portal/circulares/${randomUUID()}/adjunto`)).status()).toBe(404);
   await page.goto("/portal");
   await expect(page.getByTestId("home-circulars")).toHaveCount(0);
+  // «Visitas y paquetes» (Portería) tiene código pero sigue bloqueada: sin enlace, sin aviso de paquetes y con la ruta cerrada.
+  await expect(page.getByTestId("home-packages")).toHaveCount(0);
+  await page.goto("/portal/secciones");
+  const gate = page.getByRole("main").getByRole("listitem").filter({ has: page.getByText("Visitas y paquetes", { exact: true }) });
+  await expect(gate).toContainText("Próximamente");
+  await expect(gate).not.toContainText("solo en local");
+  await expect(gate.getByRole("link")).toHaveCount(0);
+  for (const path of ["/portal/porteria", "/portal/secciones/porteria"]) {
+    await page.goto(path);
+    await expect(page).toHaveURL(/\/portal\/secciones\/porteria$/);
+    await expect(page.getByRole("main")).toContainText("Próximamente");
+  }
   await page.goto("/portal/secciones");
   // PQR tiene código pero sigue bloqueada: la ruta directa lleva a «Próximamente» y las fotos dan 404.
   for (const path of ["/portal/pqr", `/portal/pqr/${randomUUID()}`]) {

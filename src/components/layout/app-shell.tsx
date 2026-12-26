@@ -17,6 +17,8 @@ type AppShellProps = {
   badges?: Readonly<Record<string, number>>;
   /** Secciones aún bloqueadas que se abren en la vista previa local (`localPreviewSlugs`). */
   localPreview?: readonly SectionSlug[];
+  /** Solo estas secciones, sin «Más» (el portero: solo Portería). */
+  only?: readonly SectionSlug[];
 };
 
 /**
@@ -30,6 +32,7 @@ export function AppShell({
   showProjects = false,
   badges,
   localPreview = [],
+  only,
 }: AppShellProps) {
   const homeHref = `/${section}`;
   return (
@@ -37,7 +40,7 @@ export function AppShell({
       <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col border-r bg-sidebar px-4 py-6 lg:flex print:hidden">
         <BrandLogo variant="compact" href={homeHref} className="mx-auto w-32" />
         <div className="mt-8 flex-1 overflow-y-auto">
-          <SidebarNav section={section} showProjects={showProjects} badges={badges} localPreview={localPreview} />
+          <SidebarNav section={section} showProjects={showProjects} badges={badges} localPreview={localPreview} only={only} />
         </div>
       </aside>
 
@@ -57,7 +60,7 @@ export function AppShell({
         <SiteFooter className="pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-5 print:hidden" />
       </div>
 
-      <BottomNav section={section} showProjects={showProjects} localPreview={localPreview} />
+      <BottomNav section={section} showProjects={showProjects} localPreview={localPreview} only={only} />
     </div>
   );
 }

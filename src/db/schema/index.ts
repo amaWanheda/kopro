@@ -2,6 +2,7 @@ export * from "./adjustments";
 export * from "./audit";
 export * from "./circulars";
 export * from "./fees";
+export * from "./gate";
 export * from "./invoicing";
 export * from "./login-attempts";
 export * from "./lots";

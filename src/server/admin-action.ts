@@ -4,7 +4,7 @@ import { refresh } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 
-import type { StaffRole } from "@/config/roles";
+import type { LoginRole } from "@/config/roles";
 import { getDb } from "@/db/client";
 import type { ActionResult } from "@/lib/action-result";
 
@@ -30,7 +30,7 @@ type Options = {
  */
 export async function runStaffAction<T>(
   name: string,
-  allowed: readonly StaffRole[],
+  allowed: readonly LoginRole[],
   work: (ctx: { db: Db; session: StaffSession }) => Promise<T>,
   { refreshPage = true }: Options = {},
 ): Promise<ActionResult<T>> {
@@ -67,7 +67,7 @@ export async function runStaffAction<T>(
  */
 export async function runProjectAction<T>(
   name: string,
-  allowed: readonly StaffRole[],
+  allowed: readonly LoginRole[],
   renderedProjectId: unknown,
   work: (ctx: { db: Db; session: ProjectSession }) => Promise<T>,
   options: Options = {},
@@ -89,7 +89,7 @@ export async function runProjectAction<T>(
 /** Igual que `runProjectAction`, para una lectura: no refresca la página. */
 export async function runProjectQuery<T>(
   name: string,
-  allowed: readonly StaffRole[],
+  allowed: readonly LoginRole[],
   renderedProjectId: unknown,
   work: (ctx: { db: Db; session: ProjectSession }) => Promise<T>,
 ): Promise<ActionResult<T>> {

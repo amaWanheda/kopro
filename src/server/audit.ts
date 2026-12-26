@@ -39,7 +39,11 @@ export type AuditEntry = {
     | "pqr_settings"
     | "circular"
     | "maintenance_order"
-    | "maintenance_plan";
+    | "maintenance_plan"
+    | "gate_announcement"
+    | "gate_visit"
+    | "gate_package"
+    | "gate_purge";
   entityId: string;
   /** Sin cédulas, teléfonos, correos ni tokens (Ley 1581). */
   before?: Record<string, unknown>;

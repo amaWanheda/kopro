@@ -34,13 +34,18 @@ export type PlanRef = { projectId: string; planId: string };
 export type PlanOutcome = "created" | "nothing_due" | "open_order" | "inactive";
 
 /**
- * Atiende un plan: crea su orden si toca. Bloqueo plan → proyecto (el número se
- * asigna con el proyecto bloqueado, como en las PQR).
+ * Atiende un plan: crea su orden si toca. Bloqueo plan → proyecto, ambos antes de
+ * leer nada más (el número se asigna con el proyecto bloqueado, como en las PQR).
  */
 export async function runMaintenancePlan(db: Db, ref: PlanRef, today: string, now: Date): Promise<PlanOutcome> {
   return inTransaction(db, async (tx) => {
     const planWhere = and(eq(maintenancePlans.projectId, ref.projectId), eq(maintenancePlans.id, ref.planId));
     const [plan] = await tx.select().from(maintenancePlans).where(planWhere).for("update");
+    // El proyecto se bloquea justo después del plan, antes de cualquier lectura sin
+    // bloqueo: en REPEATABLE READ la primera lectura sin bloqueo fija la instantánea, y si
+    // se hiciera antes de esperar el proyecto, `max(number)` no vería una orden creada
+    // mientras tanto y el número se repetiría.
+    await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, ref.projectId)).for("update");
     if (!plan || plan.status !== "active") return "inactive";
     const due = planDue({ startOn: plan.startOn, every: plan.frequencyEvery, unit: plan.frequencyUnit }, plan.leadDays, plan.nextOn, today);
     if (!due) return "nothing_due";
@@ -59,7 +64,6 @@ export async function runMaintenancePlan(db: Db, ref: PlanRef, today: string, no
     // La fecha queda pendiente: al cerrarse la orden, el plan sigue con la próxima futura.
     if (open) return "open_order";
 
-    await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, ref.projectId)).for("update");
     const [last] = await tx
       .select({ number: max(maintenanceOrders.number) })
       .from(maintenanceOrders)

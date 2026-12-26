@@ -31,7 +31,7 @@ describe("secciones", () => {
     }
   });
 
-  it.each(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr", "circulares"] as const)("%s tiene código pero sigue bloqueada para el cliente, en el panel y en el portal", (slug) => {
+  it.each(["estado-de-cuenta", "paz-y-salvo", "reservas", "pqr", "circulares", "porteria"] as const)("%s tiene código pero sigue bloqueada para el cliente, en el panel y en el portal", (slug) => {
     expect(SECTION_GATES[slug]).toEqual({ status: "coming_soon", built: true });
     for (const area of ["admin", "portal"] as const) {
       expect(findSection(area, slug)).toMatchObject({ status: "coming_soon", built: true, href: `/${area}/${slug}` });
@@ -46,15 +46,21 @@ describe("secciones", () => {
     expect(findSection("portal", "mantenimiento")).toBeUndefined();
   });
 
-  it("solo estado de cuenta, paz y salvo, reservas, PQR, circulares y mantenimiento tienen código entre las bloqueadas", () => {
+  it("solo estado de cuenta, paz y salvo, reservas, PQR, circulares, portería y mantenimiento tienen código entre las bloqueadas", () => {
     expect(Object.entries(SECTION_GATES).filter(([, g]) => g.built).map(([slug]) => slug)).toEqual([
       "estado-de-cuenta",
       "paz-y-salvo",
       "reservas",
       "pqr",
       "circulares",
+      "porteria",
       "mantenimiento",
     ]);
+  });
+
+  it("portería se llama «Visitas y paquetes» en el portal", () => {
+    expect(findSection("portal", "porteria")).toMatchObject({ name: "Visitas y paquetes", status: "coming_soon", href: "/portal/porteria" });
+    expect(findSection("admin", "porteria")).toMatchObject({ name: "Portería", status: "coming_soon", href: "/admin/porteria" });
   });
 
   it("circulares: comunicados en el portal, sin WhatsApp ni correo por ahora", () => {

@@ -3,13 +3,14 @@ import "server-only";
 import { hashPassword } from "better-auth/crypto";
 import { z } from "zod";
 
-import { STAFF_ROLES } from "@/config/roles";
+import { LOGIN_ROLES } from "@/config/roles";
 import { staffMembers, staffProjectAccess, users } from "@/db/schema";
 import { staffEmailSchema } from "@/lib/validation/login";
 import { passwordDiffersFromEmail, passwordSchema } from "@/lib/validation/password";
 import { recordAudit, recordSystemAudit } from "@/server/audit";
 import { uniqueViolation, UserError } from "@/server/errors";
 import { findActiveProject } from "@/server/projects";
+import { assertAssignableRole } from "@/server/staff-roles";
 
 import { upsertPasswordHash } from "./staff-members";
 import type { Db } from "./types";
@@ -18,7 +19,7 @@ export const createStaffSchema = z
   .object({
     email: staffEmailSchema,
     name: z.string("Falta el nombre.").trim().min(1, "Falta el nombre.").max(80),
-    role: z.enum(STAFF_ROLES, `El rol debe ser uno de: ${STAFF_ROLES.join(", ")}.`),
+    role: z.enum(LOGIN_ROLES, `El rol debe ser uno de: ${LOGIN_ROLES.join(", ")}.`),
     projectIds: z
       .array(z.uuid("Cada proyecto debe ser un id (uuid)."))
       .transform((ids) => [...new Set(ids)]),
@@ -44,6 +45,7 @@ export async function createStaffUser(
   input: z.infer<typeof createStaffSchema>,
   actorUserId: string | null = null,
 ): Promise<string> {
+  assertAssignableRole(input.role);
   for (const projectId of input.projectIds) {
     if (!(await findActiveProject(deps.db, projectId))) {
       throw new UserError("Uno de los proyectos no existe o está inactivo.");

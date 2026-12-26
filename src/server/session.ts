@@ -1,9 +1,9 @@
 import "server-only";
 
-import type { StaffRole } from "@/config/roles";
+import type { LoginRole } from "@/config/roles";
 import { FORBIDDEN_DIGEST } from "@/lib/forbidden";
 
-export type Role = StaffRole | "residente";
+export type Role = LoginRole | "residente";
 
 export type Session = {
   userName: string;

@@ -1,5 +1,5 @@
 import { asc, eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { projects, sessions, staffMembers, staffPasswordTokens, staffProjectAccess, users } from "@/db/schema";
 import { ACTOR, sharedPanelDb, P1, P2, panelSession, SUPERADMIN } from "@/test/panel";
@@ -15,7 +15,7 @@ import {
 
 import { findValidPasswordLink } from "./auth/password-links";
 import { ForbiddenError } from "./session";
-import { inviteStaff, inviteStaffSchema, listStaff, sendStaffPasswordReset, updateStaff, updateStaffSchema } from "./staff";
+import { assignableRoles, inviteStaff, inviteStaffSchema, listStaff, sendStaffPasswordReset, updateStaff, updateStaffSchema } from "./staff";
 
 const panelDb = sharedPanelDb();
 
@@ -370,7 +370,7 @@ describe("sendStaffPasswordReset", () => {
   });
 });
 
-it.each(["admin", "consejo", "contador"] as const)("solo el superadmin gestiona usuarios: %s no", async (role) => {
+it.each(["admin", "consejo", "contador", "portero"] as const)("solo el superadmin gestiona usuarios: %s no", async (role) => {
   await expect(listStaff(ctx.db, session(role))).rejects.toThrow(ForbiddenError);
   await expect(inviteStaff(deps(role), { name: "X", email: "x@demo.co", role: "admin", projectIds: [P1] })).rejects.toThrow(
     ForbiddenError,
@@ -379,4 +379,46 @@ it.each(["admin", "consejo", "contador"] as const)("solo el superadmin gestiona 
   await expect(sendStaffPasswordReset(deps(role), ACTOR)).rejects.toThrow(ForbiddenError);
   expect(mailer.sent).toEqual([]);
   expect(await ctx.audit()).toEqual([]);
+});
+
+describe("rol portero", () => {
+  const porteroInput = { name: "Vigilante", email: "vigilante@demo.co", role: "portero" as const, projectIds: [P1, P3] };
+  /** Las tres condiciones de la vista previa local: Portería (con código) se abre. */
+  const localPreview = () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("VERCEL", undefined);
+    vi.stubEnv("DATABASE_URL", "mysql://kopro:clave@127.0.0.1:3306/kopro_dev");
+  };
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("con Portería bloqueada, el rol no aparece y el servidor rechaza asignarlo", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    expect(assignableRoles()).toEqual(["superadmin", "admin", "consejo", "contador"]);
+    await expect(inviteStaff(deps(), porteroInput)).rejects.toThrow("Elige el rol.");
+    await expect(updateStaff(deps(), LUIS, { role: "portero", active: true, projectIds: [P1] })).rejects.toThrow("Elige el rol.");
+    expect(await status(LUIS)).toEqual({ role: "consejo", status: "disabled" });
+    expect(mailer.sent).toEqual([]);
+    expect(await ctx.audit()).toEqual([]);
+  });
+
+  it("con Portería abierta, el superadmin lo invita con uno o varios proyectos, como a los demás", async () => {
+    localPreview();
+    expect(assignableRoles()).toContain("portero");
+    const id = await inviteStaff(deps(), porteroInput);
+    expect(await status(id)).toEqual({ role: "portero", status: "invited" });
+    expect(await access(id)).toEqual([P1, P3]);
+    expect(inviteStaffSchema.safeParse({ ...porteroInput, projectIds: [] }).success).toBe(false);
+    expect((await listStaff(ctx.db, session())).find((u) => u.id === id)).toMatchObject({ role: "portero" });
+  });
+
+  it("un portero que ya existe conserva su rol al editarlo aunque Portería esté bloqueada", async () => {
+    localPreview();
+    const id = await inviteStaff(deps(), porteroInput);
+    vi.stubEnv("NODE_ENV", "production");
+    await updateStaff(deps(), id, { role: "portero", active: true, projectIds: [P1] });
+    expect(await access(id)).toEqual([P1]);
+    // Y puede pasar a otro rol.
+    await updateStaff(deps(), id, { role: "consejo", active: true, projectIds: [P1] });
+    expect(await status(id)).toMatchObject({ role: "consejo" });
+  });
 });

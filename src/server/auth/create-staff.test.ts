@@ -77,6 +77,13 @@ describe("createStaffUser", () => {
     expect((await sql.query(`select * from staff_project_access`)).rows).toEqual([]);
   });
 
+  it("con Portería bloqueada, desde la terminal tampoco se crea un portero", async () => {
+    const { sql, db } = t;
+    await sql.exec(`insert into projects (id, name, nit, status) values ('${P1}', 'A', '900000001', 'active')`);
+    await expect(createStaffUser({ db }, { ...valid, role: "portero" })).rejects.toThrow("Elige el rol.");
+    expect((await sql.query(`select id from users`)).rows).toEqual([]);
+  });
+
   it("no crea nada si un proyecto está inactivo", async () => {
     const { sql, db } = t;
     await sql.exec(

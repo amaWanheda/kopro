@@ -6,7 +6,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { ADMIN_LOGIN_PATH } from "@/config/auth";
-import { STAFF_ROLES, type StaffRole } from "@/config/roles";
+import { type LoginRole, STAFF_ROLES } from "@/config/roles";
 import { getDb } from "@/db/client";
 import { findProject } from "@/server/projects";
 import { assertRole, type Session } from "@/server/session";
@@ -19,7 +19,7 @@ import type { Db } from "./types";
  * Sesión del panel. `projectId` es null mientras no haya proyecto elegido: el
  * superadmin sin proyecto activo, o quien tiene varios y aún no eligió.
  */
-export type StaffSession = Session & { authUserId: string; role: StaffRole; projectId: string | null };
+export type StaffSession = Session & { authUserId: string; role: LoginRole; projectId: string | null };
 
 /** Sesión con un proyecto: la que necesita todo lo que no sea gestionar proyectos. */
 export type ProjectSession = StaffSession & { projectId: string };
@@ -83,10 +83,12 @@ export const getStaffSession = cache(async (): Promise<StaffSession | null> => {
 
 /**
  * Para cada página y server action del panel: sin sesión válida, al ingreso.
- * Pasa `allowed` para las acciones que no son para todos los roles.
+ * Pasa `allowed` para las acciones que no son para todos los roles. Por defecto,
+ * `STAFF_ROLES`: el portero queda fuera salvo donde se le nombre (`LOGIN_ROLES`
+ * o los roles de Portería).
  */
 export async function requireStaffSession(
-  allowed: readonly StaffRole[] = STAFF_ROLES,
+  allowed: readonly LoginRole[] = STAFF_ROLES,
 ): Promise<StaffSession> {
   const session = await getStaffSession();
   if (!session) redirect(ADMIN_LOGIN_PATH);
@@ -104,7 +106,7 @@ export function chooseProjectPath(session: StaffSession): "/admin/proyectos" | "
 
 /** Para las páginas de un proyecto: sin proyecto activo, a elegir uno. */
 export async function requireProjectSession(
-  allowed: readonly StaffRole[] = STAFF_ROLES,
+  allowed: readonly LoginRole[] = STAFF_ROLES,
 ): Promise<ProjectSession> {
   const session = await requireStaffSession(allowed);
   if (session.projectId === null) redirect(chooseProjectPath(session));

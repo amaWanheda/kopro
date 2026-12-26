@@ -1,6 +1,6 @@
 import { hashPassword } from "better-auth/crypto";
 
-import type { StaffRole } from "@/config/roles";
+import type { LoginRole } from "@/config/roles";
 import { accounts, staffMembers, staffProjectAccess, users } from "@/db/schema";
 import { createAuth } from "@/server/auth/better-auth";
 import type { LinkSettings } from "@/server/auth/password-links";
@@ -48,7 +48,7 @@ export async function seedStaffUser(
     id?: string;
     email: string;
     name?: string;
-    role: StaffRole;
+    role: LoginRole;
     /** Un proyecto (o null para el superadmin); `projectIds` para varios. */
     projectId?: string | null;
     projectIds?: string[];

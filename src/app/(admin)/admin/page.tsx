@@ -5,7 +5,7 @@ import { CircleCheck, KeyRound, MessageSquareWarning, Ruler, Upload, Users, Wren
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { StatCard } from "@/components/ui/stat-card";
-import { hasRole, WRITE_ROLES } from "@/config/roles";
+import { hasRole, LOGIN_ROLES, WRITE_ROLES } from "@/config/roles";
 import { getDb } from "@/db/client";
 import { formatArea } from "@/lib/area";
 import { todayInBogota } from "@/lib/dates";
@@ -24,9 +24,11 @@ export const instant = false;
 export const metadata = { title: "Inicio" };
 
 export default async function AdminHomePage() {
-  const session = await requireStaffSession();
-  const db = getDb();
+  const session = await requireStaffSession(LOGIN_ROLES);
   const { projectId } = session;
+  // El inicio del portero es Portería: aquí solo elige proyecto, sin ver nada más.
+  if (session.role === "portero" && projectId !== null) redirect("/admin/porteria");
+  const db = getDb();
   if (projectId === null) {
     if (session.role === "superadmin") redirect("/admin/proyectos");
     // Varios proyectos y ninguno elegido: se elige aquí, sin redirigir (las demás páginas traen aquí).

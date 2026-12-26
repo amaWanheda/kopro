@@ -30,9 +30,9 @@ const MOBILE: Record<Area, readonly SectionSlug[]> = {
   portal: ["inicio", "pagar", "pagos"],
 };
 
-function buildNav(area: Area, showProjects: boolean, localPreview: readonly SectionSlug[]) {
+function buildNav(area: Area, showProjects: boolean, localPreview: readonly SectionSlug[], only?: readonly SectionSlug[]) {
   const items = SECTIONS[area]
-    .filter((s) => showProjects || !s.superadminOnly)
+    .filter((s) => (only ? only.includes(s.slug) : showProjects || !s.superadminOnly))
     .map((s): NavItem & { slug: SectionSlug } => {
       const preview = s.status === "coming_soon" && localPreview.includes(s.slug);
       return {
@@ -57,7 +57,8 @@ function buildNav(area: Area, showProjects: boolean, localPreview: readonly Sect
   };
   return {
     sidebar: items,
-    mobile: [...MOBILE[area].flatMap((slug) => items.filter((i) => i.slug === slug)), more],
+    // Con `only`, la barra inferior muestra solo esas secciones, sin «Más».
+    mobile: only ? items : [...MOBILE[area].flatMap((slug) => items.filter((i) => i.slug === slug)), more],
   };
 }
 
@@ -77,12 +78,14 @@ type NavProps = {
    * Las calcula el servidor (`localPreviewSlugs`): este componente no lo decide.
    */
   localPreview?: readonly SectionSlug[];
+  /** Solo estas secciones (el portero: Portería). */
+  only?: readonly SectionSlug[];
 };
 
 /** Navegación lateral para escritorio. */
-export function SidebarNav({ section, showProjects, badges = {}, localPreview = [] }: NavProps) {
+export function SidebarNav({ section, showProjects, badges = {}, localPreview = [], only }: NavProps) {
   const isActive = useIsActive();
-  const items = buildNav(section, showProjects, localPreview).sidebar;
+  const items = buildNav(section, showProjects, localPreview, only).sidebar;
   return (
     <ul className="flex flex-col gap-1">
       {items.map((item) => {
@@ -142,9 +145,9 @@ export function SidebarNav({ section, showProjects, badges = {}, localPreview = 
 }
 
 /** Barra inferior estilo app para móvil. */
-export function BottomNav({ section, showProjects, localPreview = [] }: NavProps) {
+export function BottomNav({ section, showProjects, localPreview = [], only }: NavProps) {
   const isActive = useIsActive();
-  const items = buildNav(section, showProjects, localPreview).mobile;
+  const items = buildNav(section, showProjects, localPreview, only).mobile;
   return (
     <nav
       aria-label="Navegación principal"

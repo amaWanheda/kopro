@@ -12,7 +12,7 @@ import {
   varchar,
 } from "drizzle-orm/mysql-core";
 
-import { STAFF_ROLES } from "../../config/roles";
+import { LOGIN_ROLES } from "../../config/roles";
 
 import { id, utcDatetime, utcNow, uuid } from "./columns";
 import { projects } from "./projects";
@@ -110,7 +110,7 @@ export const staffMembers = mysqlTable("staff_members", {
   userId: uuid("user_id")
     .primaryKey()
     .references(() => users.id),
-  role: mysqlEnum("role", STAFF_ROLES).notNull(),
+  role: mysqlEnum("role", LOGIN_ROLES).notNull(),
   /**
    * Último proyecto elegido en el selector del panel. Es solo una preferencia:
    * en cada petición se vuelve a comprobar que el usuario tenga acceso.

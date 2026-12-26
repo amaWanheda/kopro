@@ -2,7 +2,7 @@
 
 import { headers } from "next/headers";
 
-import { STAFF_ROLES } from "@/config/roles";
+import { LOGIN_ROLES } from "@/config/roles";
 import type { ActionResult } from "@/lib/action-result";
 import { runStaffAction } from "@/server/admin-action";
 import { getClientIp } from "@/server/auth/client-ip";
@@ -12,11 +12,11 @@ import { getAuth } from "@/server/auth/staff-auth";
 import { changePasswordWithAuth } from "@/server/auth/staff-login";
 import { findStaffMember } from "@/server/auth/staff-members";
 
-/** Cualquier usuario de la administración cambia su propia contraseña (pide la actual). */
+/** Cualquier usuario de la administración (también el portero) cambia su propia contraseña (pide la actual). */
 export async function changeOwnPasswordAction(input: unknown): Promise<ActionResult> {
   return runStaffAction(
     "changeOwnPassword",
-    STAFF_ROLES,
+    LOGIN_ROLES,
     async ({ db, session }) => {
       const user = await findStaffMember(db, session.authUserId);
       if (!user) throw new Error("Usuario de la sesión sin staff_members.");

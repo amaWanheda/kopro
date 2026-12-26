@@ -1,4 +1,4 @@
-import type { StaffRole } from "@/config/roles";
+import type { LoginRole } from "@/config/roles";
 import type { ProjectSession } from "@/server/auth/staff-session";
 
 import { createTestDb, sharedTestDb, type TestDb } from "./mariadb";
@@ -59,7 +59,7 @@ export function sharedPanelDb(): { fresh(): Promise<PanelDb> } {
 export const LOT_1 = "20000000-0000-4000-8000-000000000001";
 export const LOT_OTHER_PROJECT = "20000000-0000-4000-8000-000000000009";
 
-export function panelSession(role: StaffRole, projectId: string = P1): ProjectSession {
+export function panelSession(role: LoginRole, projectId: string = P1): ProjectSession {
   return {
     authUserId: ACTOR,
     userName: "Ana",

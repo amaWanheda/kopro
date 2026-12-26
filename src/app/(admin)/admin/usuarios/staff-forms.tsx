@@ -11,14 +11,14 @@ import {
   TextField,
 } from "@/components/admin/form-dialog";
 import { Button } from "@/components/ui/button";
-import { STAFF_ROLE_LABELS, STAFF_ROLES, type StaffRole } from "@/config/roles";
+import { type LoginRole, STAFF_ROLE_LABELS } from "@/config/roles";
 import type { StaffRow } from "@/server/staff";
 
 import { inviteStaffAction, sendStaffPasswordResetAction, updateStaffAction } from "./actions";
 
-const roles = optionsOf(STAFF_ROLES, STAFF_ROLE_LABELS);
 const ROLE_HINT =
   "Superadministración gestiona todos los proyectos y los usuarios. Consejo solo consulta. Contaduría consulta y exporta.";
+const PORTERO_HINT = " Portería solo entra a Portería.";
 
 /** Proyecto que se puede asignar en los formularios. */
 export type ProjectChoice = { id: string; name: string; active: boolean };
@@ -28,23 +28,27 @@ const PROJECTS_HINT = "El rol es el mismo en todos sus proyectos.";
 /** Rol y proyectos: la lista se oculta con el rol superadmin, que entra a todos. */
 function RoleAndProjects({
   projects,
+  roles,
   defaultRole,
   defaultProjectIds = [],
 }: {
   projects: ProjectChoice[];
-  defaultRole?: StaffRole;
+  /** Los que se pueden asignar hoy: el portero solo con Portería abierta. El rol actual siempre se ve. */
+  roles: readonly LoginRole[];
+  defaultRole?: LoginRole;
   defaultProjectIds?: string[];
 }) {
   const [role, setRole] = useState<string>(defaultRole ?? "");
+  const shown = defaultRole && !roles.includes(defaultRole) ? [...roles, defaultRole] : roles;
   return (
     <>
       <SelectField
         label="Rol"
         name="role"
         placeholder={defaultRole ? undefined : "Elige"}
-        options={roles}
+        options={optionsOf(shown, STAFF_ROLE_LABELS)}
         defaultValue={defaultRole}
-        hint={ROLE_HINT}
+        hint={shown.includes("portero") ? ROLE_HINT + PORTERO_HINT : ROLE_HINT}
         onValueChange={setRole}
       />
       <CheckboxListField
@@ -60,7 +64,15 @@ function RoleAndProjects({
 }
 
 /** `activeProjects`: los proyectos activos, los únicos que se pueden asignar a alguien nuevo. */
-export function InviteStaffForm({ projectId, activeProjects }: { projectId: string; activeProjects: ProjectChoice[] }) {
+export function InviteStaffForm({
+  projectId,
+  activeProjects,
+  roles,
+}: {
+  projectId: string;
+  activeProjects: ProjectChoice[];
+  roles: readonly LoginRole[];
+}) {
   return (
     <FormDialog
       trigger={
@@ -82,7 +94,7 @@ export function InviteStaffForm({ projectId, activeProjects }: { projectId: stri
     >
       <TextField label="Nombre" name="name" />
       <TextField label="Correo" name="email" type="email" />
-      <RoleAndProjects projects={activeProjects} />
+      <RoleAndProjects projects={activeProjects} roles={roles} />
     </FormDialog>
   );
 }
@@ -92,10 +104,12 @@ export function EditStaffForm({
   projectId,
   user,
   activeProjects,
+  roles,
 }: {
   projectId: string;
   user: StaffRow;
   activeProjects: ProjectChoice[];
+  roles: readonly LoginRole[];
 }) {
   const kept = user.projects.filter((p) => !p.active);
   const choices = [...activeProjects, ...kept].sort((a, b) => a.name.localeCompare(b.name, "es"));
@@ -118,6 +132,7 @@ export function EditStaffForm({
     >
       <RoleAndProjects
         projects={choices}
+        roles={roles}
         defaultRole={user.role}
         defaultProjectIds={user.projects.map((p) => p.id)}
       />
