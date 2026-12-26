@@ -100,6 +100,12 @@ export default async function PaymentDetailPage({ params }: PageProps<"/admin/pa
               <Row label="Capital">{formatCOP(record.capital)}</Row>
               <Row label="Intereses">{formatCOP(record.interest)}</Row>
               <Row label="Saldo a favor generado">{formatCOP(record.credit)}</Row>
+              {record.reservation > 0 ? (
+                <Row label="Reserva">
+                  {formatCOP(record.reservation)}
+                  {record.zoneName ? <span className="block text-xs text-muted-foreground">{record.zoneName}</span> : null}
+                </Row>
+              ) : null}
               <Row label="Comprobante">
                 {record.receiptNumber === null ? (
                   "—"
@@ -133,7 +139,11 @@ export default async function PaymentDetailPage({ params }: PageProps<"/admin/pa
           <CardContent>
             {allocations.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                {record.paymentId ? "El pago no imputó a cuotas: todo quedó como saldo a favor." : "Sin imputación: el pago no se aplicó."}
+                {record.reservation > 0
+                  ? "Pago de una reserva: no se imputa a cuotas ni deja saldo a favor."
+                  : record.paymentId
+                    ? "El pago no imputó a cuotas: todo quedó como saldo a favor."
+                    : "Sin imputación: el pago no se aplicó."}
               </p>
             ) : (
               <div className="overflow-x-auto">

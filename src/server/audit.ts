@@ -33,7 +33,8 @@ export type AuditEntry = {
     | "certificate_signer"
     | "reservation_zone"
     | "reservation_closure"
-    | "reservation";
+    | "reservation"
+    | "reservation_refund";
   entityId: string;
   /** Sin cédulas, teléfonos, correos ni tokens (Ley 1581). */
   before?: Record<string, unknown>;

@@ -4,7 +4,7 @@ import { BrandLogo } from "@/components/brand/brand-logo";
 import { brand, formatAddress, formatPhone } from "@/config/brand";
 import { FEE_CONCEPT_LABELS } from "@/config/fees";
 import { paymentMethodLabel } from "@/config/payments";
-import { formatDateTime, formatPeriodDay } from "@/lib/dates";
+import { formatDateTime, formatDateTimeRange, formatPeriodDay } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
 import { formatNit } from "@/lib/nit";
 import { cn } from "@/lib/utils";
@@ -116,6 +116,21 @@ export function Receipt({ receipt }: { receipt: ReceiptData }) {
                 </td>
               </tr>
             ))}
+            {receipt.reservation ? (
+              <tr className={STACKED_ROW} data-testid="receipt-reservation">
+                <td className={CONCEPT_CELL}>
+                  Reserva · {receipt.reservation.zoneName}
+                  <span className="block text-xs font-normal text-muted-foreground">
+                    {formatDateTimeRange(receipt.reservation.start, receipt.reservation.end)}
+                  </span>
+                </td>
+                <td className={cn(AMOUNT_CELL, "max-sm:hidden")}>—</td>
+                <td className={cn(AMOUNT_CELL, "max-sm:hidden")}>—</td>
+                <td className={AMOUNT_CELL} data-label="Total">
+                  {formatCOP(receipt.reservation.amount)}
+                </td>
+              </tr>
+            ) : null}
             {receipt.credit > 0 ? (
               <tr className={STACKED_ROW}>
                 <td className={CONCEPT_CELL}>Saldo a favor generado</td>

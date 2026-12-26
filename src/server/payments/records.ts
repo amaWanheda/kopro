@@ -22,6 +22,8 @@ import {
   paymentWebhookEvents,
   projects,
   receipts,
+  reservations,
+  reservationZones,
   residents,
 } from "@/db/schema";
 import { parseUtcDateTime } from "@/lib/dates";
@@ -63,6 +65,10 @@ export type PaymentRecord = {
   interest: number;
   /** Saldo a favor que generó el pago. */
   credit: number;
+  /** Valor de reserva que pagó (concepto «Reserva»); 0 en los pagos de cuotas. */
+  reservation: number;
+  /** Zona de la reserva pagada; null en los pagos de cuotas. */
+  zoneName: string | null;
   receiptNumber: number | null;
   status: PaymentRecordStatus;
   /** Ajuste de reversión, si está anulado. */
@@ -72,11 +78,13 @@ export type PaymentRecord = {
 
 export type PaymentTotals = {
   count: number;
-  /** Aplicados (sin los anulados): capital + intereses + saldos a favor. */
+  /** Aplicados (sin los anulados): capital + intereses + saldos a favor + reservas. */
   collected: number;
   capital: number;
   interest: number;
   credit: number;
+  /** Pagos de reservas aplicados: aparte de cuotas, mora y saldo a favor. */
+  reservation: number;
   reversedCount: number;
   reversedAmount: number;
 };
@@ -119,6 +127,10 @@ function recordsQuery(db: Db, projectId: string) {
       capital: sql<string>`coalesce(${allocated.capital}, 0)`.as("capital"),
       interest: sql<string>`coalesce(${allocated.interest}, 0)`.as("interest"),
       credit: sql<string>`coalesce(${lotCredits.amount}, 0)`.as("credit"),
+      reservation: sql<string>`case when ${paymentIntents.purpose} = 'reservation' and ${payments.id} is not null then ${payments.amount} else 0 end`.as(
+        "reservation_amount",
+      ),
+      zoneName: sql<string | null>`${reservationZones.name}`.as("zone_name"),
       receiptNumber: sql<number | null>`${receipts.number}`.as("receipt_number"),
       status: status.as("status"),
       reversalId: sql<string | null>`${adjustments.id}`.as("reversal_id"),
@@ -131,6 +143,8 @@ function recordsQuery(db: Db, projectId: string) {
     .leftJoin(allocated, eq(allocated.paymentId, payments.id))
     .leftJoin(lotCredits, and(eq(lotCredits.projectId, payments.projectId), eq(lotCredits.paymentId, payments.id)))
     .leftJoin(receipts, and(eq(receipts.projectId, payments.projectId), eq(receipts.paymentId, payments.id)))
+    .leftJoin(reservations, and(eq(reservations.projectId, paymentIntents.projectId), eq(reservations.id, paymentIntents.reservationId)))
+    .leftJoin(reservationZones, and(eq(reservationZones.projectId, reservations.projectId), eq(reservationZones.id, reservations.zoneId)))
     .leftJoin(
       adjustments,
       and(
@@ -180,10 +194,11 @@ function whereRecords(r: Records, filters: Omit<PaymentFilters, "page">, lotId?:
 }
 
 /** Fila tal como sale de la base: las sumas pueden llegar como texto (bigint). */
-type RawRecord = Omit<PaymentRecord, "capital" | "interest" | "credit" | "amount" | "date" | "status"> & {
+type RawRecord = Omit<PaymentRecord, "capital" | "interest" | "credit" | "reservation" | "amount" | "date" | "status"> & {
   capital: string | number;
   interest: string | number;
   credit: string | number;
+  reservation: string | number;
   amount: string | number;
   date: Date | string;
   status: PaymentRecordStatus | null;
@@ -201,6 +216,7 @@ function toRecord(r: RawRecord): PaymentRecord {
     capital: toSafeInteger(r.capital),
     interest: toSafeInteger(r.interest),
     credit: toSafeInteger(r.credit),
+    reservation: toSafeInteger(r.reservation),
     receiptNumber: r.receiptNumber === null ? null : toSafeInteger(r.receiptNumber),
   };
 }
@@ -236,6 +252,7 @@ export async function paymentTotals(db: Db, session: ProjectSession, filters: Om
       capital: sumInt(sql`case when ${applied} then ${r.capital} end`),
       interest: sumInt(sql`case when ${applied} then ${r.interest} end`),
       credit: sumInt(sql`case when ${applied} then ${r.credit} end`),
+      reservation: sumInt(sql`case when ${applied} then ${r.reservation} end`),
       reversedCount: sql`count(case when ${reversed} then 1 end)`.mapWith(toSafeInteger),
       reversedAmount: sumInt(sql`case when ${reversed} then ${r.amount} end`),
     })
@@ -247,6 +264,7 @@ export async function paymentTotals(db: Db, session: ProjectSession, filters: Om
     capital: row?.capital ?? 0,
     interest: row?.interest ?? 0,
     credit: row?.credit ?? 0,
+    reservation: row?.reservation ?? 0,
     reversedCount: row?.reversedCount ?? 0,
     reversedAmount: row?.reversedAmount ?? 0,
   };
@@ -262,6 +280,8 @@ export type AdjustmentRow = {
   reversedInterest: number | null;
   reversedCapital: number | null;
   reversedCredit: number | null;
+  /** Valor de reserva revertido (reversión del pago de una reserva). */
+  reversedReservation: number | null;
   createdAt: Date;
 };
 
@@ -313,6 +333,7 @@ export async function getPaymentDetail(db: Db, session: ProjectSession, intentId
             reversedInterest: adjustments.reversedInterest,
             reversedCapital: adjustments.reversedCapital,
             reversedCredit: adjustments.reversedCredit,
+            reversedReservation: adjustments.reversedReservation,
             createdAt: adjustments.createdAt,
           })
           .from(adjustments)
@@ -463,6 +484,7 @@ export async function exportPaymentRecords(
       reversedInterest: adjustments.reversedInterest,
       reversedCapital: adjustments.reversedCapital,
       reversedCredit: adjustments.reversedCredit,
+      reversedReservation: adjustments.reversedReservation,
       createdAt: adjustments.createdAt,
       blockNumber: lots.blockNumber,
       lotNumber: lots.lotNumber,
@@ -582,7 +604,7 @@ function auditedFilters(filters: Omit<PaymentFilters, "page">): Record<string, s
 
 export type LotPaymentHistoryRow = Pick<
   PaymentRecord,
-  "id" | "date" | "reference" | "amount" | "receiptNumber" | "status" | "reversalReason"
+  "id" | "date" | "reference" | "amount" | "receiptNumber" | "status" | "reversalReason" | "zoneName"
 >;
 
 /** Historial de pagos del lote de la sesión del residente (de cualquier residente del lote). */
@@ -595,7 +617,7 @@ export async function listLotPaymentHistory(db: Db, session: ResidentSession): P
     .where(and(whereRecords(r, { q: "" }, session.lotId), sql`${r.status} <> 'declined'`))
     .orderBy(desc(r.date))
     .limit(200);
-  return rows.map(toRecord).map(({ id, date, reference, amount, receiptNumber, status, reversalReason }) => ({
+  return rows.map(toRecord).map(({ id, date, reference, amount, receiptNumber, status, reversalReason, zoneName }) => ({
     id,
     date,
     reference,
@@ -603,6 +625,7 @@ export async function listLotPaymentHistory(db: Db, session: ResidentSession): P
     receiptNumber,
     status,
     reversalReason,
+    zoneName,
   }));
 }
 
@@ -631,6 +654,8 @@ export type ReceiptData = {
   allocations: AllocationRow[];
   /** Saldo a favor que generó el pago. */
   credit: number;
+  /** Pago de una reserva: su zona y horario (concepto «Reserva»); null en los de cuotas. */
+  reservation: { zoneName: string; start: Date; end: Date; amount: number } | null;
 };
 
 async function loadReceipt(db: Db, projectId: string, intentId: string, lotId?: string): Promise<ReceiptData | null> {
@@ -664,6 +689,15 @@ async function loadReceipt(db: Db, projectId: string, intentId: string, lotId?: 
       .orderBy(asc(fees.period), asc(fees.kind), asc(fees.id)),
   ]);
   if (!receipt || !project) return null;
+  const [reserved] =
+    record.reservation > 0
+      ? await db
+          .select({ zoneName: reservationZones.name, start: reservations.startsAt, end: reservations.endsAt })
+          .from(paymentIntents)
+          .innerJoin(reservations, and(eq(reservations.projectId, paymentIntents.projectId), eq(reservations.id, paymentIntents.reservationId)))
+          .innerJoin(reservationZones, and(eq(reservationZones.projectId, reservations.projectId), eq(reservationZones.id, reservations.zoneId)))
+          .where(and(eq(paymentIntents.projectId, projectId), eq(paymentIntents.id, record.id)))
+      : [];
   return {
     id: record.id,
     number: record.receiptNumber,
@@ -682,6 +716,7 @@ async function loadReceipt(db: Db, projectId: string, intentId: string, lotId?: 
     reversalReason: record.reversalReason,
     allocations,
     credit: record.credit,
+    reservation: reserved ? { ...reserved, amount: record.reservation } : null,
   };
 }
 

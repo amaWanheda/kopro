@@ -24,6 +24,7 @@ import { id, json, utcDatetime, utcNow, uuid } from "./columns";
 import { lots } from "./lots";
 import { lotCreditApplications, lotCreditMovements, paymentAllocations, payments } from "./payments";
 import { projects } from "./projects";
+import { reservationRefunds } from "./reservation-refunds";
 import { residents } from "./residents";
 import { users } from "./users";
 
@@ -205,7 +206,14 @@ export const invoices = mysqlTable(
   ],
 );
 
-export const INVOICE_LINE_CONCEPTS = ["ordinary_fee", "extraordinary_fee", "fine", "late_interest", "advance_payment"] as const;
+export const INVOICE_LINE_CONCEPTS = [
+  "ordinary_fee",
+  "extraordinary_fee",
+  "fine",
+  "late_interest",
+  "advance_payment",
+  "reservation",
+] as const;
 
 /**
  * Línea de una factura. Inmutable. Toda línea es del mismo origen que su factura
@@ -215,7 +223,9 @@ export const INVOICE_LINE_CONCEPTS = ["ordinary_fee", "extraordinary_fee", "fine
  * lleva la mora y la de la cuota, el capital. La de anticipo (`advance_payment`,
  * solo de un pago) no tiene cuota: es el excedente del pago (saldo a favor). Lo
  * que después se aplique de ese anticipo a una cuota no se factura; lo que se
- * aplique de un saldo de rebaja, sí (su propia factura).
+ * aplique de un saldo de rebaja, sí (su propia factura). La de reserva
+ * (`reservation`, solo de un pago) tampoco tiene cuota: es el valor de la
+ * reserva, la única línea de la factura de su pago.
  */
 export const invoiceLines = mysqlTable(
   "invoice_lines",
@@ -228,7 +238,7 @@ export const invoiceLines = mysqlTable(
     creditApplicationId: uuid("credit_application_id"),
     lineNumber: smallint("line_number").notNull(),
     concept: mysqlEnum("concept", INVOICE_LINE_CONCEPTS).notNull(),
-    /** Cuota de la imputación; null solo en el anticipo. */
+    /** Cuota de la imputación; null solo en el anticipo y en la reserva. */
     feeId: uuid("fee_id"),
     /** Texto de la línea en la factura, con el periodo de origen del cargo. */
     description: varchar("description", { length: 300 }).notNull(),
@@ -240,12 +250,17 @@ export const invoiceLines = mysqlTable(
     advanceMarker: tinyint("advance_marker").generatedAlwaysAs(sql`case when concept = 'advance_payment' then 1 end`, {
       mode: "stored",
     }),
+    /** 1 en la línea de reserva: con `payment_id`, una sola línea de reserva por pago. */
+    reservationMarker: tinyint("reservation_marker").generatedAlwaysAs(sql`case when concept = 'reservation' then 1 end`, {
+      mode: "stored",
+    }),
   },
   (t) => [
     unique("invoice_lines_invoice_line_unique").on(t.invoiceId, t.lineNumber),
     // Cada imputación se factura una sola vez: su mora en una línea y su capital en otra.
     unique("invoice_lines_allocation_unique").on(t.paymentId, t.feeId, t.concept),
     unique("invoice_lines_advance_unique").on(t.paymentId, t.advanceMarker),
+    unique("invoice_lines_reservation_unique").on(t.paymentId, t.reservationMarker),
     // Cada aplicación de saldo a favor se factura una sola vez: su mora en una línea y su capital en otra.
     unique("invoice_lines_application_unique").on(t.creditApplicationId, t.feeId, t.concept),
     // Destino de las líneas de notas crédito: la línea es de esa factura y de ese proyecto.
@@ -273,7 +288,8 @@ export const invoiceLines = mysqlTable(
     check("invoice_lines_amounts", sql`${t.base} >= 0 and ${t.vat} >= 0 and ${t.total} = ${t.base} + ${t.vat} and ${t.total} > 0`),
     check("invoice_lines_rate_range", sql`${t.vatRatePct} >= 0 and ${t.vatRatePct} <= 100`),
     check("invoice_lines_line_positive", sql`${t.lineNumber} > 0`),
-    check("invoice_lines_advance_without_fee", sql`(${t.concept} = 'advance_payment') = (${t.feeId} is null)`),
+    check("invoice_lines_advance_without_fee", sql`(${t.concept} in ('advance_payment', 'reservation')) = (${t.feeId} is null)`),
+    check("invoice_lines_reservation_from_payment", sql`${t.concept} <> 'reservation' or ${t.paymentId} is not null`),
     check("invoice_lines_one_source", sql`(${t.paymentId} is not null) + (${t.creditApplicationId} is not null) = 1`),
     check("invoice_lines_advance_from_payment", sql`${t.concept} <> 'advance_payment' or ${t.paymentId} is not null`),
     check("invoice_lines_description_present", sql`char_length(trim(${t.description})) > 0`),
@@ -346,8 +362,15 @@ export const invoiceRequests = mysqlTable(
 /**
  * Origen de la nota crédito. `application_reversal`: anulación de la factura de
  * una aplicación de saldo a favor de rebaja cuando se revierte el pago rebajado.
+ * `reservation_refund`: devolución registrada del pago de una reserva.
  */
-export const CREDIT_NOTE_ORIGINS = ["payment_reversal", "credit_refund", "manual_adjustment", "application_reversal"] as const;
+export const CREDIT_NOTE_ORIGINS = [
+  "payment_reversal",
+  "credit_refund",
+  "manual_adjustment",
+  "application_reversal",
+  "reservation_refund",
+] as const;
 
 /**
  * Concepto de corrección de la nota crédito (`cac:DiscrepancyResponse/cbc:ResponseCode`,
@@ -389,6 +412,8 @@ export const creditNoteRequests = mysqlTable(
      * se anula (`paymentId` es el pago revertido). Una solicitud por aplicación.
      */
     creditApplicationId: uuid("credit_application_id"),
+    /** `reservation_refund`: la devolución registrada del pago de la reserva. Una solicitud por devolución. */
+    reservationRefundId: uuid("reservation_refund_id"),
     /** Factura que se acredita; en la reversión y la devolución se fija al procesar. */
     invoiceId: uuid("invoice_id"),
     /** Motivo de la rebaja (obligatorio en `manual_adjustment`): va en la nota. */
@@ -407,6 +432,12 @@ export const creditNoteRequests = mysqlTable(
     unique("credit_note_requests_adjustment_unique").on(t.adjustmentId),
     unique("credit_note_requests_refund_unique").on(t.refundMovementId),
     unique("credit_note_requests_application_unique").on(t.creditApplicationId),
+    unique("credit_note_requests_reservation_refund_unique").on(t.reservationRefundId),
+    foreignKey({
+      name: "credit_note_requests_reservation_refund_fk",
+      columns: [t.projectId, t.lotId, t.reservationRefundId],
+      foreignColumns: [reservationRefunds.projectId, reservationRefunds.lotId, reservationRefunds.id],
+    }),
     unique("credit_note_requests_project_id_unique").on(t.projectId, t.id),
     foreignKey({
       name: "credit_note_requests_payment_fk",
@@ -437,11 +468,16 @@ export const creditNoteRequests = mysqlTable(
       "credit_note_requests_origin_fields",
       sql`case ${t.origin}
         when 'payment_reversal' then ${t.adjustmentId} is not null and ${t.refundMovementId} is null and ${t.creditApplicationId} is null
+          and ${t.reservationRefundId} is null
         when 'credit_refund' then ${t.refundMovementId} is not null and ${t.adjustmentId} is null and ${t.creditApplicationId} is null
+          and ${t.reservationRefundId} is null
         when 'application_reversal' then ${t.creditApplicationId} is not null and ${t.adjustmentId} is null
-          and ${t.refundMovementId} is null and ${t.invoiceId} is null
+          and ${t.refundMovementId} is null and ${t.invoiceId} is null and ${t.reservationRefundId} is null
+        when 'reservation_refund' then ${t.reservationRefundId} is not null and ${t.adjustmentId} is null
+          and ${t.refundMovementId} is null and ${t.creditApplicationId} is null and ${t.createdBy} is not null
         else ${t.adjustmentId} is not null and ${t.refundMovementId} is null and ${t.invoiceId} is not null
-          and ${t.reason} is not null and ${t.createdBy} is not null and ${t.creditApplicationId} is null end`,
+          and ${t.reason} is not null and ${t.createdBy} is not null and ${t.creditApplicationId} is null
+          and ${t.reservationRefundId} is null end`,
     ),
     check("credit_note_requests_reason_present", sql`${t.reason} is null or char_length(trim(${t.reason})) > 0`),
     check("credit_note_requests_processed", sql`(${t.status} = 'pending') = (${t.processedAt} is null)`),

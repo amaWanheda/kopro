@@ -13,6 +13,8 @@ import { uniqueViolation, UserError } from "../errors";
 import { assertRole } from "../session";
 import { inTransaction } from "../transaction";
 
+import { loadReservationPayment, openReservationRefund } from "./refunds";
+
 import { bogotaInstant, type Interval, type ZoneHours, type ZoneRules } from "./schedule";
 
 /**
@@ -104,9 +106,19 @@ export async function loadZone(db: Db, projectId: string, zoneId: string, { lock
 export type Closure = Interval & { id: string; zoneId: string; reason: string; endedEarly: boolean };
 
 /** Cierres de las zonas que aún no terminan (en curso o futuros), con su fin efectivo. */
-export async function loadOpenClosures(db: Db, projectId: string, now: Date, zoneId?: string): Promise<Closure[]> {
+/**
+ * Cierres en curso o futuros. `lock`: lectura con bloqueo (lo último confirmado,
+ * no la instantánea de la transacción), para quien ya tiene la zona bloqueada.
+ */
+export async function loadOpenClosures(
+  db: Db,
+  projectId: string,
+  now: Date,
+  zoneId?: string,
+  options: { lock?: boolean } = {},
+): Promise<Closure[]> {
   const end = sql<Date>`coalesce(${reservationClosures.endedEarlyAt}, ${reservationClosures.endsAt})`;
-  const rows = await db
+  const query = db
     .select({
       id: reservationClosures.id,
       zoneId: reservationClosures.zoneId,
@@ -126,6 +138,7 @@ export async function loadOpenClosures(db: Db, projectId: string, now: Date, zon
       ),
     )
     .orderBy(asc(reservationClosures.startsAt));
+  const rows = options.lock ? await query.for("update") : await query;
   return rows.map(({ endsAt, endedEarlyAt, ...r }) => ({ ...r, end: endedEarlyAt ?? endsAt, endedEarly: endedEarlyAt !== null }));
 }
 
@@ -244,7 +257,30 @@ export async function setZoneStatus(db: Db, session: ProjectSession, zoneId: str
 }
 
 /** Reserva que se cruza con un cierre por mantenimiento (para pedir confirmación). Sin datos del residente. */
-export type ClosureConflict = { id: string; start: Date; end: Date; status: "pending" | "confirmed"; blockNumber: string; lotNumber: string };
+export type ClosureConflict = {
+  id: string;
+  lotId: string;
+  start: Date;
+  end: Date;
+  status: "pending" | "awaiting_payment" | "confirmed";
+  blockNumber: string;
+  lotNumber: string;
+  /** El pago que confirmó la reserva: al cancelarla se devuelve completo. */
+  paymentId: string | null;
+  /** Lo que se devolverá al cancelarla (0 si no está pagada). */
+  refund: number;
+};
+
+/**
+ * Ocupa el horario: confirmada, pendiente cuyo inicio aún no llega o apartada
+ * mientras corre su plazo para pagar (`hold_until`). Sin tarea en segundo plano.
+ */
+export const occupyingAt = (now: Date) =>
+  or(
+    eq(reservations.status, "confirmed"),
+    and(eq(reservations.status, "pending"), gt(reservations.startsAt, now)),
+    and(eq(reservations.status, "awaiting_payment"), gt(reservations.holdUntil, now)),
+  );
 
 function closureInterval(input: ClosureInput): Interval {
   const start = bogotaInstant(input.startsAt.day, input.startsAt.minute);
@@ -253,16 +289,19 @@ function closureInterval(input: ClosureInput): Interval {
   return { start, end };
 }
 
-/** Reservas que ocupan la zona en ese tramo: confirmadas, o pendientes cuyo inicio aún no llega. */
+/** Reservas que ocupan la zona en ese tramo: confirmadas, pendientes cuyo inicio aún no llega o apartadas. */
 async function conflictsFor(db: Db, projectId: string, zoneId: string, range: Interval, now: Date): Promise<ClosureConflict[]> {
   const rows = await db
     .select({
       id: reservations.id,
+      lotId: reservations.lotId,
       start: reservations.startsAt,
       end: reservations.endsAt,
       status: reservations.status,
       blockNumber: lots.blockNumber,
       lotNumber: lots.lotNumber,
+      paymentId: reservations.paymentId,
+      price: reservations.price,
     })
     .from(reservations)
     .innerJoin(lots, and(eq(lots.projectId, reservations.projectId), eq(lots.id, reservations.lotId)))
@@ -272,14 +311,18 @@ async function conflictsFor(db: Db, projectId: string, zoneId: string, range: In
         eq(reservations.zoneId, zoneId),
         lt(reservations.startsAt, range.end),
         gt(reservations.endsAt, range.start),
-        or(eq(reservations.status, "confirmed"), and(eq(reservations.status, "pending"), gt(reservations.startsAt, now))),
+        occupyingAt(now),
       ),
     )
     .orderBy(asc(reservations.startsAt));
-  return rows.map((r) => ({ ...r, status: r.status === "confirmed" ? "confirmed" : "pending" }));
+  return rows.map(({ price, ...r }) => ({
+    ...r,
+    status: r.status === "confirmed" || r.status === "awaiting_payment" ? r.status : "pending",
+    refund: r.status === "confirmed" && r.paymentId !== null ? price : 0,
+  }));
 }
 
-/** Panel: reservas que cancelaría el cierre, para enumerarlas y pedir confirmación. */
+/** Panel: reservas que cancelaría el cierre (y lo que se devolvería), para enumerarlas y pedir confirmación. */
 export async function reviewClosure(db: Db, session: ProjectSession, input: ClosureInput, now: Date): Promise<ClosureConflict[]> {
   assertRole(session, WRITE_ROLES);
   const range = closureInterval(input);
@@ -292,7 +335,8 @@ export async function reviewClosure(db: Db, session: ProjectSession, input: Clos
  * Panel: cierra la zona por mantenimiento. Si se cruza con reservas, las
  * cancela con el mismo motivo en la misma transacción, pero solo si son
  * exactamente las que la administración confirmó (`confirmedIds`): si entre la
- * revisión y la confirmación cambió algo, pide revisar de nuevo.
+ * revisión y la confirmación cambió algo, pide revisar de nuevo. Cada reserva
+ * pagada que cancela deja su devolución pendiente por el total, con su alerta.
  */
 export async function createClosure(
   db: Db,
@@ -300,7 +344,7 @@ export async function createClosure(
   input: ClosureInput,
   confirmedIds: readonly string[],
   now: Date,
-): Promise<{ id: string; cancelled: number }> {
+): Promise<{ id: string; cancelled: number; refunds: number; refundTotal: number }> {
   assertRole(session, WRITE_ROLES);
   const range = closureInterval(input);
   if (range.end <= now) throw new UserError("El cierre ya terminó: revisa las fechas.", "endsAt");
@@ -329,10 +373,23 @@ export async function createClosure(
           status: "cancelled",
           statusReason: input.reason,
           statusChangedAt: now,
+          // Un solo autor del cambio: la pagada la había confirmado el sistema.
           statusChangedByUserId: session.authUserId,
+          statusChangedByResidentId: null,
+          statusChangedBySystem: false,
+          holdUntil: null,
           closureId: closure.id,
         })
         .where(and(eq(reservations.projectId, session.projectId), inArray(reservations.id, conflicts.map((c) => c.id))));
+    }
+    const actor = { authUserId: session.authUserId };
+    let refundTotal = 0;
+    const paid = conflicts.filter((c) => c.paymentId !== null && c.refund > 0);
+    for (const c of paid) {
+      const payment = await loadReservationPayment(tx, session.projectId, c.paymentId ?? "");
+      const scope = { projectId: session.projectId, lotId: c.lotId, reservationId: c.id };
+      const refund = await openReservationRefund(tx, actor, scope, payment, "maintenance");
+      refundTotal += refund?.amount ?? 0;
     }
     // Sin el motivo (texto libre): queda en el cierre y en cada reserva.
     await recordAudit(
@@ -354,7 +411,7 @@ export async function createClosure(
         after: { status: "cancelled", by: "closure", closureId: closure.id },
       })),
     );
-    return { ...closure, cancelled: conflicts.length };
+    return { ...closure, cancelled: conflicts.length, refunds: paid.length, refundTotal };
   });
 }
 

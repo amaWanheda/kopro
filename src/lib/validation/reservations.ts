@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { REFUND_METHODS } from "./lot-credits";
+
 /** Días de la semana en el orden del formulario (lunes primero). 0 = domingo. */
 export const WEEKDAYS = [
   { value: 1, label: "Lunes" },
@@ -176,3 +178,24 @@ export const agendaFiltersSchema = z.object({
   zone: z.uuid().optional().catch(undefined),
   day: z.string().regex(DAY).optional().catch(undefined),
 });
+
+/**
+ * Registro de la devolución del pago de una reserva, hecha fuera de Kopro:
+ * fecha (Bogotá), medio y referencia opcional. Nunca números de cuenta.
+ */
+export const reservationRefundSchema = z.object({
+  refundId: z.uuid("La devolución no es válida."),
+  refundedOn: z
+    .string("Escribe la fecha de la devolución.")
+    .regex(DAY, "Escribe la fecha de la devolución.")
+    .refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().startsWith(d), "La fecha no es válida."),
+  method: z.enum(REFUND_METHODS, "Elige el medio de la devolución."),
+  reference: z
+    .string()
+    .trim()
+    .max(100, "La referencia no puede pasar de 100 caracteres.")
+    .optional()
+    .transform((v) => (v ? v : null)),
+});
+
+export type ReservationRefundInput = z.infer<typeof reservationRefundSchema>;

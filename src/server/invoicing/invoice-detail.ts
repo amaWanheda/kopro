@@ -23,12 +23,17 @@ import type { ProjectSession } from "../auth/staff-session";
 import type { Db } from "../auth/types";
 import { assertRole } from "../session";
 
-import { APPLICATION_INVOICE_WITHOUT_CREDIT_NOTE, type CreditableLine, creditableLines } from "./credit-notes";
+import {
+  APPLICATION_INVOICE_WITHOUT_CREDIT_NOTE,
+  type CreditableLine,
+  creditableLines,
+  RESERVATION_INVOICE_WITHOUT_REBATE,
+} from "./credit-notes";
 
 type DianStatus = (typeof DIAN_STATUSES)[number];
 
 export type InvoiceDetailLine = CreditableLine & {
-  /** Lo máximo que se puede rebajar hoy desde el panel (0 en el anticipo: se acredita con su devolución). */
+  /** Lo máximo que se puede rebajar hoy desde el panel (0 en el anticipo y en la reserva: se acreditan con su devolución). */
   maxCreditable: number;
 };
 
@@ -170,7 +175,9 @@ export async function getInvoiceDetail(db: Db, session: ProjectSession, invoiceI
     ? "Solo la administración puede emitir notas crédito."
     : invoice.paymentId === null
       ? APPLICATION_INVOICE_WITHOUT_CREDIT_NOTE
-      : invoice.dianStatus !== "accepted"
+      : lines.some((l) => l.concept === "reservation")
+        ? RESERVATION_INVOICE_WITHOUT_REBATE
+        : invoice.dianStatus !== "accepted"
       ? "La nota crédito solo se emite sobre una factura aceptada por la DIAN."
       : reversal.length > 0
         ? "El pago de esta factura fue anulado por la pasarela: su nota crédito por el total ya está en curso."
@@ -180,7 +187,10 @@ export async function getInvoiceDetail(db: Db, session: ProjectSession, invoiceI
 
   return {
     ...invoice,
-    lines: lines.map((l) => ({ ...l, maxCreditable: l.concept === "advance_payment" ? 0 : Math.max(0, l.remaining) })),
+    lines: lines.map((l) => ({
+      ...l,
+      maxCreditable: l.concept === "advance_payment" || l.concept === "reservation" ? 0 : Math.max(0, l.remaining),
+    })),
     creditNotes: notes,
     pendingRequests: requests,
     creditNoteBlocked,

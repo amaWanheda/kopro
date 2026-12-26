@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomBytes } from "node:crypto";
 
-import { and, asc, desc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull } from "drizzle-orm";
 
 import { lotResidents, lots, paymentIntentAllocations, paymentIntents, projects } from "@/db/schema";
 import { toBogotaDay } from "@/lib/dates";
@@ -139,7 +139,7 @@ export async function createPaymentIntent(
     if (!checkout) throw new Error("El proyecto de la sesión no existe.");
 
     const reuseUntil = new Date(now.getTime() + checkout.margin * MINUTE_MS);
-    const reusable = await findReusableIntent(tx, { ...scope, residentId: session.residentId }, amount, allocation, reuseUntil);
+    const reusable = await findReusableIntent(tx, { ...scope, residentId: session.residentId }, { purpose: "fees" }, amount, reuseUntil, allocation);
     if (reusable) return { ...reusable, allocation, reused: true };
 
     const expiresAt = new Date(now.getTime() + checkout.ttl * MINUTE_MS);
@@ -176,17 +176,22 @@ export async function createPaymentIntent(
   });
 }
 
+/** Qué paga el intento que se busca: cuotas (con su imputación) o una reserva concreta. */
+type IntentTarget = { purpose: "fees" } | { purpose: "reservation"; reservationId: string };
+
 /**
- * Intento `pending` del mismo residente y lote, con el mismo monto e
- * imputación, que siga vigente después de `validAfter` y sin transacción
- * conocida en Wompi (una referencia con transacción no se puede repetir).
+ * Intento `pending` del mismo residente y lote, para lo mismo (cuotas con la
+ * misma imputación, o la misma reserva: nunca se mezclan), con el mismo monto,
+ * que siga vigente después de `validAfter` y sin transacción conocida en Wompi
+ * (una referencia con transacción no se puede repetir).
  */
 async function findReusableIntent(
   tx: Db,
   owner: { projectId: string; lotId: string; residentId: string },
+  target: IntentTarget,
   amount: number,
-  allocation: PlannedAllocation[],
   validAfter: Date,
+  allocation: PlannedAllocation[] = [],
 ): Promise<{ id: string; reference: string; amount: number; expiresAt: Date } | null> {
   const candidates = await tx
     .select({
@@ -202,6 +207,9 @@ async function findReusableIntent(
         eq(paymentIntents.lotId, owner.lotId),
         eq(paymentIntents.residentId, owner.residentId),
         eq(paymentIntents.status, "pending"),
+        target.purpose === "fees"
+          ? and(eq(paymentIntents.purpose, "fees"), isNull(paymentIntents.reservationId))
+          : and(eq(paymentIntents.purpose, "reservation"), eq(paymentIntents.reservationId, target.reservationId)),
         eq(paymentIntents.amount, amount),
         isNull(paymentIntents.providerTransactionId),
         gt(paymentIntents.expiresAt, validAfter),
@@ -209,6 +217,8 @@ async function findReusableIntent(
     )
     .orderBy(desc(paymentIntents.createdAt));
   if (candidates.length === 0) return null;
+  // La reserva no tiene imputación: basta con que sea la misma reserva.
+  if (target.purpose === "reservation") return candidates[0] ?? null;
 
   const planned = await tx
     .select({
@@ -230,4 +240,80 @@ async function findReusableIntent(
     )
     .orderBy(asc(paymentIntentAllocations.feeId));
   return candidates.find((c) => sameAllocation(allocation, planned.filter((p) => p.intentId === c.id))) ?? null;
+}
+
+/** Intento de pago de una reserva, listo para el checkout de Wompi. */
+export type ReservationIntent = { id: string; reference: string; amount: number; expiresAt: Date; reused: boolean };
+
+/**
+ * Dentro de la transacción del llamador (con el lote, la zona y la reserva ya
+ * bloqueados): intento `pending` para pagar una reserva apartada. Sin
+ * imputación, sin saldo y sin IBC: el monto es el valor guardado en la reserva,
+ * nunca uno que llegue del cliente. Reutiliza el vigente de la misma reserva; si
+ * no, crea otro que vence con la vigencia del checkout del proyecto, sin pasar
+ * de `expiresAt` (el fin del apartado: un reintento no lo alarga).
+ */
+export async function createReservationIntent(
+  tx: Db,
+  session: ResidentSession,
+  reservation: { id: string; price: number },
+  expiresAt: Date,
+  deps: { newReference?: () => string; now: Date },
+): Promise<ReservationIntent> {
+  const scope = { projectId: session.projectId, lotId: session.lotId };
+  const owner = { ...scope, residentId: session.residentId };
+  const [checkout] = await tx
+    .select({ margin: projects.checkoutReuseMarginMinutes })
+    .from(projects)
+    .where(eq(projects.id, scope.projectId));
+  if (!checkout) throw new Error("El proyecto de la sesión no existe.");
+  // Vigente si le queda el margen de reutilización, o si vence con el apartado (no hay más tiempo que ese).
+  const validAfter = new Date(Math.min(deps.now.getTime() + checkout.margin * MINUTE_MS, expiresAt.getTime() - 1));
+  const target = { purpose: "reservation" as const, reservationId: reservation.id };
+  const reusable = await findReusableIntent(tx, owner, target, reservation.price, validAfter);
+  if (reusable) return { ...reusable, reused: true };
+
+  const intent = { id: crypto.randomUUID(), reference: (deps.newReference ?? newPaymentReference)(), amount: reservation.price, expiresAt };
+  await tx.insert(paymentIntents).values({
+    ...intent,
+    ...owner,
+    provider: "wompi",
+    purpose: "reservation",
+    reservationId: reservation.id,
+    createdAt: deps.now,
+  });
+  await recordAudit(tx, session, {
+    projectId: scope.projectId,
+    action: "payment_intent.created",
+    entityType: "payment_intent",
+    entityId: intent.id,
+    after: {
+      reference: intent.reference,
+      amount: intent.amount,
+      purpose: "reservation",
+      reservationId: reservation.id,
+      status: "pending",
+      provider: "wompi",
+      lotId: scope.lotId,
+      residentId: session.residentId,
+      expiresAt: intent.expiresAt.toISOString(),
+    },
+  });
+  return { ...intent, reused: false };
+}
+
+/** ¿La reserva tiene un pago en curso en Wompi (transacción conocida, aún sin respuesta final)? */
+export async function reservationPaymentInProgress(tx: Db, projectId: string, reservationId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: paymentIntents.id })
+    .from(paymentIntents)
+    .where(
+      and(
+        eq(paymentIntents.projectId, projectId),
+        eq(paymentIntents.reservationId, reservationId),
+        eq(paymentIntents.status, "pending"),
+        isNotNull(paymentIntents.providerTransactionId),
+      ),
+    );
+  return row !== undefined;
 }

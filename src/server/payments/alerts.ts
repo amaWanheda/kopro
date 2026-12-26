@@ -4,7 +4,17 @@ import { and, count, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { WRITE_ROLES } from "@/config/roles";
-import { type ADJUSTMENT_KINDS, adjustments, lots, paymentAlerts, paymentIntents, payments, type PAYMENT_ALERT_KINDS } from "@/db/schema";
+import {
+  type ADJUSTMENT_KINDS,
+  adjustments,
+  lots,
+  paymentAlerts,
+  paymentIntents,
+  payments,
+  type PAYMENT_ALERT_KINDS,
+  type PaymentPurpose,
+  reservationRefunds,
+} from "@/db/schema";
 
 import { recordAudit } from "../audit";
 import type { ProjectSession } from "../auth/staff-session";
@@ -32,6 +42,10 @@ export type PaymentAlertRow = {
   applied: boolean;
   amount: number | null;
   expectedAmount: number | null;
+  /** Qué pagaba el intento de la alerta (cuotas o una reserva); null si no es de un intento. */
+  purpose: PaymentPurpose | null;
+  /** Solo en `reservation_refund`: la devolución sigue pendiente (la alerta se cierra al registrarla). */
+  refundPending: boolean;
   createdAt: Date;
   reviewedAt: Date | null;
 };
@@ -53,6 +67,9 @@ export async function listPaymentAlerts(db: Db, session: ProjectSession): Promis
       applied: sql<boolean>`${payments.id} is not null`,
       amount: paymentAlerts.amount,
       expectedAmount: paymentAlerts.expectedAmount,
+      purpose: paymentIntents.purpose,
+      refundPending: sql<number>`exists (select 1 from ${reservationRefunds} where ${reservationRefunds.projectId} = ${paymentAlerts.projectId}
+        and ${reservationRefunds.paymentId} = ${paymentAlerts.paymentId} and ${reservationRefunds.status} = 'pending')`,
       createdAt: paymentAlerts.createdAt,
       reviewedAt: paymentAlerts.reviewedAt,
     })
@@ -77,7 +94,11 @@ export async function listPaymentAlerts(db: Db, session: ProjectSession): Promis
     .where(eq(paymentAlerts.projectId, session.projectId))
     .orderBy(sql`${paymentAlerts.reviewedAt} is not null`, desc(paymentAlerts.createdAt))
     .limit(500);
-  return rows.map(({ block, lot, ...r }) => ({ ...r, lotLabel: `Manzana ${block} · Lote ${lot}` }));
+  return rows.map(({ block, lot, refundPending, ...r }) => ({
+    ...r,
+    refundPending: Boolean(Number(refundPending)),
+    lotLabel: `Manzana ${block} · Lote ${lot}`,
+  }));
 }
 
 /** Cuántas alertas sin revisar tiene el proyecto (indicador de la barra lateral). */
@@ -89,6 +110,10 @@ export async function countOpenPaymentAlerts(db: Db, session: ProjectSession): P
   return row?.n ?? 0;
 }
 
+/** La alerta de una devolución de reserva se cierra al registrar la devolución. */
+export const RESERVATION_REFUND_ALERT_OPEN =
+  "Esta devolución sigue pendiente: regístrala en Reservas › Devoluciones pendientes y la alerta se cerrará sola.";
+
 export const reviewAlertSchema = z.object({ alertId: z.uuid("Alerta inválida.") });
 
 /** Marca una alerta del proyecto de la sesión como revisada, una sola vez, con registro en `audit_log`. */
@@ -97,7 +122,12 @@ export async function reviewPaymentAlert(db: Db, session: ProjectSession, input:
   const { alertId } = reviewAlertSchema.parse(input);
   await inTransaction(db, async (tx) => {
     const [alert] = await tx
-      .select({ id: paymentAlerts.id, kind: paymentAlerts.kind, reviewedAt: paymentAlerts.reviewedAt })
+      .select({
+        id: paymentAlerts.id,
+        kind: paymentAlerts.kind,
+        paymentId: paymentAlerts.paymentId,
+        reviewedAt: paymentAlerts.reviewedAt,
+      })
       .from(paymentAlerts)
       .where(and(eq(paymentAlerts.projectId, session.projectId), eq(paymentAlerts.id, alertId)))
       .for("update");
@@ -105,6 +135,19 @@ export async function reviewPaymentAlert(db: Db, session: ProjectSession, input:
     if (alert.reviewedAt) throw new UserError("La alerta ya estaba revisada.");
     if (alert.kind === "unprocessable") {
       throw new UserError("Este pago está pendiente de aplicar: usa «Reprocesar».");
+    }
+    if (alert.kind === "reservation_refund" && alert.paymentId) {
+      const [pending] = await tx
+        .select({ id: reservationRefunds.id })
+        .from(reservationRefunds)
+        .where(
+          and(
+            eq(reservationRefunds.projectId, session.projectId),
+            eq(reservationRefunds.paymentId, alert.paymentId),
+            eq(reservationRefunds.status, "pending"),
+          ),
+        );
+      if (pending) throw new UserError(RESERVATION_REFUND_ALERT_OPEN);
     }
     const reviewedAt = new Date();
     await tx

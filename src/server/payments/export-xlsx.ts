@@ -29,7 +29,8 @@ const REFUND_METHOD_LABELS = { bank_transfer: "Transferencia bancaria", other: "
 
 /**
  * Libro para el contador: «Pagos», una línea por cuota imputada (más una de
- * saldo a favor si lo hubo, o una sin imputación si el pago no se aplicó),
+ * saldo a favor si lo hubo, una «Reserva · zona» si pagó una reserva, o una
+ * sin imputación si el pago no se aplicó),
  * «Ajustes y anulaciones» y «Movimientos de saldo a favor» (decisiones de la
  * administración: no son pagos recibidos; una aplicación lleva una línea por
  * cuota). Manzana y Lote son los actuales; en «Pagos», la última columna, los
@@ -66,7 +67,12 @@ export async function buildPaymentsWorkbook(data: PaymentsExport): Promise<Buffe
     if (record.credit > 0) {
       paymentRows.push([...common, text("Saldo a favor"), cop(0), cop(0), cop(record.credit), cop(record.credit), reversal, issued]);
     }
-    if (allocations.length === 0 && record.credit === 0) {
+    // Pago de una reserva: concepto propio, sin intereses, capital ni saldo a favor; su valor va en el total.
+    if (record.reservation > 0) {
+      const concept = record.zoneName ? `Reserva · ${record.zoneName}` : "Reserva";
+      paymentRows.push([...common, text(concept), cop(0), cop(0), cop(0), cop(record.reservation), reversal, issued]);
+    }
+    if (allocations.length === 0 && record.credit === 0 && record.reservation === 0) {
       paymentRows.push([...common, text("Sin imputación"), cop(0), cop(0), cop(0), cop(0), reversal, issued]);
     }
   }

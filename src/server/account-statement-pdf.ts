@@ -237,6 +237,30 @@ export async function renderStatementPdf(statement: AccountStatement, brand: Bra
     "No hay pagos en el periodo.",
   );
 
+  if (statement.reservationPayments.length > 0) {
+    heading(
+      "Pagos de reservas",
+      `Aplicados en el periodo: ${formatCOP(statement.reservationPaymentsTotal)}. No cambian los saldos de las cuotas; los anulados no suman.`,
+    );
+    table(
+      [
+        { label: "Fecha", width: 90, align: "left" },
+        { label: "Reserva", width: 170, align: "left" },
+        { label: "Comprobante", width: 80, align: "left" },
+        { label: "Valor", width: 92, align: "right" },
+        { label: "Estado", width: contentWidth - 90 - 170 - 80 - 92, align: "left" },
+      ],
+      statement.reservationPayments.map((p) => [
+        { text: formatDate(p.date) },
+        { text: `Reserva · ${p.zoneName}`, sub: p.reference },
+        { text: p.receiptNumber === null ? "—" : `No. ${p.receiptNumber}` },
+        { text: p.status === "reversed" ? `(${formatCOP(p.amount)})` : formatCOP(p.amount), strong: p.status === "applied" },
+        { text: p.status === "reversed" ? "Anulado" : "Aplicado", ...(p.reversalReason ? { sub: p.reversalReason } : {}) },
+      ]),
+      "",
+    );
+  }
+
   heading("Ajustes");
   table(
     [

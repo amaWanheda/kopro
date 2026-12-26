@@ -25,7 +25,12 @@ import { users } from "./users";
 export const ZONE_STATUSES = ["active", "inactive"] as const;
 export type ZoneStatus = (typeof ZONE_STATUSES)[number];
 
-export const RESERVATION_STATUSES = ["pending", "confirmed", "rejected", "cancelled"] as const;
+/**
+ * `pending`: espera la aprobación de la administración. `awaiting_payment`: zona
+ * con costo; el horario queda apartado hasta `hold_until` mientras el residente
+ * paga. Ninguno de los dos necesita una tarea en segundo plano para vencer.
+ */
+export const RESERVATION_STATUSES = ["pending", "awaiting_payment", "confirmed", "rejected", "cancelled"] as const;
 export type ReservationStatus = (typeof RESERVATION_STATUSES)[number];
 
 /**
@@ -175,11 +180,26 @@ export const reservations = mysqlTable(
     statusChangedAt: utcDatetime("status_changed_at"),
     statusChangedByUserId: uuid("status_changed_by_user_id").references(() => users.id),
     statusChangedByResidentId: uuid("status_changed_by_resident_id"),
+    /** Cambio hecho por el sistema (el aviso de la pasarela), sin usuario ni residente. */
+    statusChangedBySystem: boolean("status_changed_by_system").notNull().default(false),
     /** El cierre por mantenimiento que la canceló, si fue así. */
     closureId: uuid("closure_id"),
+    /** Valor de la reserva en pesos enteros, con el IVA incluido, el de la zona al crearla; 0 si es gratis. */
+    price: bigint("price", { mode: "number" }).notNull().default(0),
+    /** Hasta cuándo queda apartado el horario mientras el residente paga (`awaiting_payment`). */
+    holdUntil: utcDatetime("hold_until"),
+    /**
+     * El pago que la confirmó. Su llave compuesta (`reservations_payment_fk`, a
+     * `payments` por proyecto, lote y pago) está escrita a mano en la migración
+     * 0019: declararla aquí crearía un ciclo de tipos con `payment_intents`.
+     */
+    paymentId: uuid("payment_id"),
     createdAt: utcDatetime("created_at").notNull().default(utcNow),
   },
   (t) => [
+    // Destino de la llave del intento de pago de la reserva: es de ese proyecto y de ese lote.
+    unique("reservations_project_lot_id_unique").on(t.projectId, t.lotId, t.id),
+    unique("reservations_payment_unique").on(t.paymentId),
     index("reservations_zone_time_idx").on(t.projectId, t.zoneId, t.startsAt),
     index("reservations_lot_idx").on(t.projectId, t.lotId, t.zoneId, t.startsAt),
     index("reservations_status_idx").on(t.projectId, t.status, t.startsAt),
@@ -214,12 +234,19 @@ export const reservations = mysqlTable(
     check("reservations_cancel_until", sql`${t.cancelUntil} <= ${t.startsAt}`),
     check(
       "reservations_changed_by",
-      sql`not (${t.statusChangedByUserId} is not null and ${t.statusChangedByResidentId} is not null)`,
+      sql`(${t.statusChangedByUserId} is not null) + (${t.statusChangedByResidentId} is not null) + (${t.statusChangedBySystem} <> 0) <= 1`,
     ),
     check(
       "reservations_changed_at",
-      sql`(${t.statusChangedAt} is null) = (${t.statusChangedByUserId} is null and ${t.statusChangedByResidentId} is null)`,
+      sql`(${t.statusChangedAt} is null) = (${t.statusChangedByUserId} is null and ${t.statusChangedByResidentId} is null and ${t.statusChangedBySystem} = 0)`,
     ),
+    check("reservations_price", sql`${t.price} between 0 and 100000000`),
+    // Apartado: solo mientras se espera el pago de una reserva con costo, y nunca más allá del inicio.
+    check("reservations_hold_awaiting", sql`${t.status} <> 'awaiting_payment' or ${t.holdUntil} is not null`),
+    check("reservations_hold_paid", sql`${t.holdUntil} is null or (${t.price} > 0 and ${t.holdUntil} <= ${t.startsAt})`),
+    // Una reserva con costo confirmada tiene su pago; una gratis, nunca.
+    check("reservations_paid_confirmed", sql`${t.status} <> 'confirmed' or ${t.price} = 0 or ${t.paymentId} is not null`),
+    check("reservations_payment_paid", sql`${t.paymentId} is null or (${t.price} > 0 and ${t.status} in ('confirmed', 'cancelled'))`),
     // Rechazar o cancelar desde el panel exige un motivo.
     check(
       "reservations_staff_reason",

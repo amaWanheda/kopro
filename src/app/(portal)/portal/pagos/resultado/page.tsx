@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { getDb } from "@/db/client";
+import { formatDateTimeRange } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { requireResidentSession } from "@/server/auth/resident-session";
@@ -51,6 +52,22 @@ const VIEWS: Record<
   },
 };
 
+/** Textos cuando lo que se pagaba es una reserva: el resultado habla de ella, no de las cuotas. */
+const RESERVATION_TEXT: Record<Exclude<CheckoutResult["kind"], "unknown">, { title: string; text: string }> = {
+  approved: {
+    title: "Pago de la reserva aprobado",
+    text: "Wompi aprobó tu pago. Tu reserva quedará confirmada en cuanto el pago se registre; la verás en Reservas.",
+  },
+  declined: {
+    title: "Pago de la reserva rechazado",
+    text: "Tu pago no se completó y no se hizo ningún cobro. Mientras el horario siga apartado, puedes intentarlo de nuevo desde Reservas.",
+  },
+  pending: {
+    title: "Pago de la reserva pendiente",
+    text: "Tu banco aún está procesando el pago. Si se aprueba, tu reserva quedará confirmada y la verás en Reservas.",
+  },
+};
+
 /**
  * Wompi devuelve aquí al residente con `?id=<transacción>`. Solo muestra el
  * estado: no registra el pago ni cambia saldos (eso lo hace el webhook).
@@ -62,8 +79,10 @@ export default async function PaymentResultPage({ searchParams }: PageProps<"/po
   const result = await getCheckoutResult(getDb(), session, id, {
     getTransaction: (transactionId) => getTransaction({ config: getWompiEnv() }, transactionId),
   });
-  const view = VIEWS[result.kind];
+  const reservation = result.kind === "unknown" ? null : (result.reservation ?? null);
+  const view = reservation && result.kind !== "unknown" ? { ...VIEWS[result.kind], ...RESERVATION_TEXT[result.kind] } : VIEWS[result.kind];
   const Icon = view.icon;
+  const backHref = reservation ? "/portal/reservas" : "/portal/pagos";
 
   return (
     <div className="mx-auto max-w-lg">
@@ -77,6 +96,14 @@ export default async function PaymentResultPage({ searchParams }: PageProps<"/po
           <p className="text-muted-foreground">{view.text}</p>
           {result.kind !== "unknown" ? (
             <dl className="mt-2 grid w-full grid-cols-2 gap-2 rounded-xl bg-secondary/50 p-4 text-left text-sm">
+              {reservation ? (
+                <>
+                  <dt className="text-muted-foreground">Reserva</dt>
+                  <dd className="text-right font-semibold">{reservation.zoneName}</dd>
+                  <dt className="text-muted-foreground">Horario</dt>
+                  <dd className="text-right">{formatDateTimeRange(reservation.start, reservation.end)}</dd>
+                </>
+              ) : null}
               <dt className="text-muted-foreground">Valor</dt>
               <dd className="text-right font-semibold">{formatCOP(result.amount)}</dd>
               <dt className="text-muted-foreground">Referencia</dt>
@@ -88,11 +115,11 @@ export default async function PaymentResultPage({ searchParams }: PageProps<"/po
       <div className="mt-6 flex flex-col gap-3 sm:flex-row">
         {view.retry ? (
           <Button asChild size="lg" className="sm:flex-1">
-            <Link href="/portal/pagar">Intentar de nuevo</Link>
+            <Link href={reservation ? "/portal/reservas" : "/portal/pagar"}>Intentar de nuevo</Link>
           </Button>
         ) : null}
         <Button asChild size="lg" variant={view.retry ? "outline" : "default"} className="sm:flex-1">
-          <Link href="/portal/pagos">Ver mis pagos</Link>
+          <Link href={backHref}>{reservation ? "Ver mis reservas" : "Ver mis pagos"}</Link>
         </Button>
       </div>
     </div>

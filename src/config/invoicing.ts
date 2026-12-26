@@ -18,4 +18,5 @@ export const CREDIT_NOTE_ORIGIN_LABELS: Record<CreditNoteOrigin, string> = {
   credit_refund: "Devolución de saldo a favor",
   manual_adjustment: "Rebaja de la administración",
   application_reversal: "Pago de la rebaja anulado por la pasarela",
+  reservation_refund: "Devolución del pago de una reserva",
 };

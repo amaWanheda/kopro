@@ -57,6 +57,18 @@ export function PaymentsTable({
         helper.accessor("capital", { header: "Capital", cell: (i) => money(i.getValue()) }),
         helper.accessor("interest", { header: "Intereses", cell: (i) => money(i.getValue()) }),
         helper.accessor("credit", { header: "Saldo a favor", cell: (i) => money(i.getValue()) }),
+        helper.accessor("reservation", {
+          header: "Reserva",
+          cell: (i) =>
+            i.row.original.zoneName ? (
+              <span className="flex flex-col">
+                <span>{money(i.getValue())}</span>
+                <span className="text-xs text-muted-foreground">{i.row.original.zoneName}</span>
+              </span>
+            ) : (
+              money(i.getValue())
+            ),
+        }),
         helper.accessor("receiptNumber", { header: "Comprobante", cell: (i) => i.getValue() ?? "—" }),
         helper.accessor("status", { header: "Estado", cell: (i) => <PaymentStatusBadge status={i.getValue()} /> }),
       ]),

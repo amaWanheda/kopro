@@ -3,7 +3,7 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { paymentIntents } from "@/db/schema";
+import { paymentIntents, reservations, reservationZones } from "@/db/schema";
 import { copToCents } from "@/lib/money";
 
 import type { ResidentSession } from "../auth/resident-session";
@@ -14,8 +14,11 @@ import { assertRole } from "../session";
 import type { WompiTransaction } from "./wompi/client";
 import { WOMPI_CURRENCY } from "./wompi/signature";
 
+/** La reserva que se pagaba (el resultado habla de ella, no de las cuotas). */
+export type CheckoutReservation = { zoneName: string; start: Date; end: Date };
+
 export type CheckoutResult =
-  | { kind: "approved" | "declined" | "pending"; reference: string; amount: number }
+  | { kind: "approved" | "declined" | "pending"; reference: string; amount: number; reservation?: CheckoutReservation }
   /** Sin id, transacción inexistente, de otro lote o Wompi sin respuesta. */
   | { kind: "unknown" };
 
@@ -46,7 +49,7 @@ export async function getCheckoutResult(
   if (!tx) return { kind: "unknown" };
 
   const [intent] = await db
-    .select({ reference: paymentIntents.reference, amount: paymentIntents.amount })
+    .select({ reference: paymentIntents.reference, amount: paymentIntents.amount, reservationId: paymentIntents.reservationId })
     .from(paymentIntents)
     .where(
       and(
@@ -65,5 +68,15 @@ export async function getCheckoutResult(
   }
 
   const kind = tx.status === "approved" ? "approved" : tx.status === "pending" ? "pending" : "declined";
-  return { kind, reference: intent.reference, amount: intent.amount };
+  let reservation: CheckoutReservation | null = null;
+  if (intent.reservationId) {
+    const [row] = await db
+      .select({ zoneName: reservationZones.name, start: reservations.startsAt, end: reservations.endsAt })
+      .from(reservations)
+      .innerJoin(reservationZones, and(eq(reservationZones.projectId, reservations.projectId), eq(reservationZones.id, reservations.zoneId)))
+      .where(and(eq(reservations.projectId, session.projectId), eq(reservations.id, intent.reservationId)));
+    reservation = row ?? null;
+  }
+  // Solo el pago de una reserva lleva `reservation`: el de cuotas queda como siempre.
+  return { kind, reference: intent.reference, amount: intent.amount, ...(reservation ? { reservation } : {}) };
 }

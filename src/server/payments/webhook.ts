@@ -27,6 +27,8 @@ import { sumInt } from "../db-values";
 import { insertUnlessDuplicate, safeErrorDetail } from "../errors";
 import { enqueueApplicationReversalCreditNotes, enqueueReversalCreditNote } from "../invoicing/credit-notes";
 import { enqueueInvoiceRequest } from "../invoicing/requests";
+import { releaseReversedReservation, settleReservationPayment } from "../reservations/bookings";
+import { settleRefundOnReversal } from "../reservations/refunds";
 import { inTransaction } from "../transaction";
 
 import { type AllocationLine, allocatePayment } from "./allocation";
@@ -55,6 +57,8 @@ export type WebhookDeps = {
    * lanzar; si falla, el barrido de facturación recoge la solicitud.
    */
   onCreditNoteRequested?: CreditNoteRequestedHook;
+  /** Reloj (pruebas): decide si el apartado de una reserva sigue vigente. Por defecto, ahora. */
+  now?: () => Date;
 };
 
 /** Ids de la solicitud de nota crédito ya confirmada en la base. */
@@ -199,7 +203,14 @@ export async function handleWompiWebhook(
   }
 
   try {
-    await processFinalTransaction(db, transaction, eventReference ?? null, new Date(event.timestamp * 1000), deps.onPaymentApproved);
+    await processFinalTransaction(
+      db,
+      transaction,
+      eventReference ?? null,
+      new Date(event.timestamp * 1000),
+      deps.onPaymentApproved,
+      deps.now?.() ?? new Date(),
+    );
     return 200;
   } catch (error) {
     console.error(`[webhook] falló el procesamiento de ${transactionId}: ${safeErrorDetail(error)}`);
@@ -231,7 +242,7 @@ async function handleVoidAfterApproval(
     return 200;
   }
   try {
-    if (outcome === "applied") await reversePayment(db, transaction, deps.onCreditNoteRequested);
+    if (outcome === "applied") await reversePayment(db, transaction, deps.onCreditNoteRequested, deps.now?.() ?? new Date());
     else await voidUnappliedIntent(db, transaction);
     return 200;
   } catch (error) {
@@ -268,6 +279,7 @@ export async function reversePayment(
   db: Db,
   transaction: WompiTransaction,
   onCreditNoteRequested?: CreditNoteRequestedHook,
+  now: Date = new Date(),
 ): Promise<ReversalOutcome> {
   // Se fija en cada intento de la transacción; se avisa solo después del commit.
   let requested: { projectId: string; requestId: string }[] = [];
@@ -287,6 +299,15 @@ export async function reversePayment(
       .from(lots)
       .where(and(eq(lots.projectId, scope.projectId), eq(lots.id, scope.lotId)))
       .for("update");
+    const [paidIntent] = await tx
+      .select({ purpose: paymentIntents.purpose, reservationId: paymentIntents.reservationId })
+      .from(paymentIntents)
+      .where(and(eq(paymentIntents.projectId, scope.projectId), eq(paymentIntents.id, payment.intentId)));
+    if (paidIntent?.purpose === "reservation" && paidIntent.reservationId) {
+      const result = await reverseReservationPayment(tx, payment, paidIntent.reservationId, transaction, now);
+      requested = result.requested;
+      return result.outcome;
+    }
 
     const [allocated] = await tx
       .select({ interest: sumInt(paymentAllocations.interest), capital: sumInt(paymentAllocations.capital) })
@@ -387,6 +408,87 @@ export async function reversePayment(
   return outcome;
 }
 
+/**
+ * Reversión del pago de una reserva, dentro de la transacción de `reversePayment`
+ * (con el pago y el lote bloqueados). El ajuste `payment_reversal` lleva todo el
+ * valor como reserva (no hay mora, capital ni saldo a favor que deshacer): no
+ * nace ninguna deuda. Si la reserva aún no empieza, se cancela y libera el
+ * horario. Si su devolución estaba pendiente, ya no hace falta; si ya se había
+ * registrado, no se pide otra nota crédito y la alerta avisa del posible doble reembolso.
+ */
+async function reverseReservationPayment(
+  tx: Db,
+  payment: typeof payments.$inferSelect,
+  reservationId: string,
+  transaction: WompiTransaction,
+  now: Date,
+): Promise<{ outcome: ReversalOutcome; requested: { projectId: string; requestId: string }[] }> {
+  const scope = { projectId: payment.projectId, lotId: payment.lotId };
+  const adjustment = { id: crypto.randomUUID() };
+  const reversed = await insertUnlessDuplicate("adjustments_payment_reversal_unique", () =>
+    tx.insert(adjustments).values({
+      id: adjustment.id,
+      ...scope,
+      kind: "payment_reversal",
+      amount: payment.amount,
+      reason: `Anulación en Wompi de la transacción ${transaction.id}`,
+      paymentId: payment.id,
+      reversedInterest: 0,
+      reversedCapital: 0,
+      reversedCredit: 0,
+      reversedReservation: payment.amount,
+    }),
+  );
+  if (!reversed) return { outcome: "duplicate", requested: [] };
+
+  // Zona y reserva después del lote (el orden de los bloqueos); luego la devolución.
+  const released = await releaseReversedReservation(tx, { ...scope, reservationId }, payment.id, now);
+  const refund = await settleRefundOnReversal(tx, scope.projectId, payment.id, now);
+  // Ya devuelto por la administración: la nota crédito de esa devolución acredita la factura; no se pide otra.
+  const requested =
+    refund === "done"
+      ? []
+      : [{ projectId: scope.projectId, requestId: await enqueueReversalCreditNote(tx, { ...scope, paymentId: payment.id, adjustmentId: adjustment.id }) }];
+
+  const reason = [
+    "Pago de una reserva.",
+    released ? "La reserva se canceló y el horario quedó libre." : null,
+    refund === "pending" ? "Su devolución pendiente ya no hace falta: el dinero volvió por la pasarela." : null,
+    refund === "done"
+      ? `La administración ya había registrado la devolución de ${formatCOP(payment.amount)}: el dinero pudo devolverse dos veces. Revísalo con el residente.`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  await tx.insert(paymentAlerts).values({
+    ...scope,
+    kind: "reversal",
+    intentId: payment.intentId,
+    paymentId: payment.id,
+    providerTransactionId: transaction.id,
+    amount: payment.amount,
+    reason,
+  });
+  await recordSystemAudit(tx, {
+    projectId: scope.projectId,
+    action: "payment.reversed",
+    entityType: "payment",
+    entityId: payment.id,
+    before: { transactionStatus: "approved", amount: payment.amount },
+    after: {
+      transactionStatus: transaction.status,
+      adjustmentId: adjustment.id,
+      purpose: "reservation",
+      reservationId,
+      reversedReservation: payment.amount,
+      reservationReleased: released,
+      refundBefore: refund,
+      creditNoteRequested: requested.length > 0,
+    },
+  });
+  return { outcome: "reversed", requested };
+}
+
 /** Anulada antes de aplicarse: el intento pendiente se cierra como anulado. */
 async function voidUnappliedIntent(db: Db, transaction: WompiTransaction): Promise<void> {
   await inTransaction(db, async (tx) => {
@@ -427,6 +529,7 @@ export async function processFinalTransaction(
   eventReference: string | null,
   eventTime: Date,
   onPaymentApproved?: PaymentApprovedHook,
+  now: Date = new Date(),
 ): Promise<WebhookOutcome> {
   let approved: { projectId: string; paymentId: string } | null = null;
   const result = await inTransaction(db, async (tx): Promise<WebhookOutcome> => {
@@ -459,22 +562,29 @@ export async function processFinalTransaction(
       intent.status !== "pending" ||
       (intent.providerTransactionId !== null && intent.providerTransactionId !== transaction.id);
     const paidAt = transaction.finalizedAt ?? eventTime;
-    // Un pago aprobado se imputa antes de reclamar el evento (solo lecturas y
+    const approvedNow = !mismatch && !closed && transaction.status === "approved";
+    // El camino lo decide el propósito guardado en el intento, no lo que diga Wompi ni la referencia.
+    const forReservation = intent.purpose === "reservation";
+    // Un pago aprobado de cuotas se imputa antes de reclamar el evento (solo lecturas y
     // bloqueos del proyecto y del lote): si falta un parámetro de mora, queda
-    // pendiente de aplicar en vez de fallar.
+    // pendiente de aplicar en vez de fallar. El de una reserva no se imputa: solo bloquea
+    // el proyecto (numeración de comprobantes) y el lote.
     const plan =
-      !mismatch && !closed && transaction.status === "approved"
+      approvedNow && !forReservation
         ? await planApprovedPayment(tx, { projectId: intent.projectId, lotId: intent.lotId }, intent.id, intent.amount, paidAt)
         : null;
+    if (approvedNow && forReservation) await lockProjectAndLot(tx, { projectId: intent.projectId, lotId: intent.lotId });
     const outcome = mismatch
       ? "mismatch"
       : closed
         ? "intent_closed"
-        : plan === null
-          ? "closed"
-          : plan.ok
-            ? "applied"
-            : "unapplied";
+        : approvedNow && forReservation
+          ? "applied"
+          : plan === null
+            ? "closed"
+            : plan.ok
+              ? "applied"
+              : "unapplied";
 
     // Primera escritura: el único por transacción hace que un evento repetido, aun
     // en paralelo, no haga nada (solo ese choque; cualquier otro error se lanza).
@@ -494,7 +604,10 @@ export async function processFinalTransaction(
     if (outcome === "mismatch") await recordMismatch(tx, intent, transaction, closed);
     else if (outcome === "intent_closed") await recordClosedIntent(tx, intent, transaction);
     else if (outcome === "closed") await closeIntent(tx, intent, transaction, null);
-    else if (plan?.ok) {
+    else if (approvedNow && forReservation) {
+      const { paymentId } = await writeReservationPayment(tx, intent, transaction, paidAt, now);
+      approved = { projectId: intent.projectId, paymentId };
+    } else if (plan?.ok) {
       const { paymentId } = await writeApprovedPayment(tx, intent, transaction, paidAt, plan.plan, null);
       approved = { projectId: intent.projectId, paymentId };
     } else if (plan) await recordUnapplied(tx, intent, transaction, plan.reason);
@@ -594,6 +707,16 @@ export async function closeIntent(db: Db, intent: Intent, transaction: WompiTran
   });
 }
 
+/** Bloquea el proyecto (numeración de comprobantes) y luego el lote (sus pagos). */
+async function lockProjectAndLot(db: Db, scope: { projectId: string; lotId: string }): Promise<void> {
+  await db.select({ id: projects.id }).from(projects).where(eq(projects.id, scope.projectId)).for("update");
+  await db
+    .select({ id: lots.id })
+    .from(lots)
+    .where(and(eq(lots.projectId, scope.projectId), eq(lots.id, scope.lotId)))
+    .for("update");
+}
+
 /**
  * Imputa un pago aprobado con la fecha real (mora y capital por cuota, de la
  * más antigua) sin escribir nada. Solo a las cuotas que se cobran ese día y a
@@ -610,12 +733,7 @@ export async function planApprovedPayment(
 ): Promise<{ ok: true; plan: PaymentPlan } | { ok: false; reason: string }> {
   // Bloqueos antes de leer el saldo (en REPEATABLE READ, la instantánea se fija en la primera
   // lectura sin bloqueo: así ve lo que dejó el pago o ajuste anterior del lote).
-  await db.select({ id: projects.id }).from(projects).where(eq(projects.id, scope.projectId)).for("update");
-  await db
-    .select({ id: lots.id })
-    .from(lots)
-    .where(and(eq(lots.projectId, scope.projectId), eq(lots.id, scope.lotId)))
-    .for("update");
+  await lockProjectAndLot(db, scope);
   // Compartido: los pagos de distintos proyectos no se esperan entre sí; una corrección del IBC sí
   // espera. MariaDB no admite `for share` (lo que genera Drizzle): `lock in share mode`.
   await db.execute(sql`select ${ibcRates.month} from ${ibcRates} lock in share mode`);
@@ -661,11 +779,10 @@ export async function planApprovedPayment(
 }
 
 /**
- * Escribe un pago aprobado, todo o nada, dentro de la transacción del llamador
- * (que antes llamó a `planApprovedPayment`): cierra el intento, crea el pago y
- * su imputación, guarda el saldo a favor si sobra, registra los parámetros de
- * mora usados, numera el comprobante y deja todo en `audit_log`.
- * Se acepta aunque el intento ya haya vencido: el dinero llegó.
+ * Escribe un pago aprobado de cuotas, todo o nada, dentro de la transacción del
+ * llamador (que antes llamó a `planApprovedPayment`): lo común de todo pago
+ * (`writePayment`) más su imputación, el saldo a favor si sobra y los
+ * parámetros de mora usados. Se acepta aunque el intento ya haya vencido: el dinero llegó.
  */
 export async function writeApprovedPayment(
   db: Db,
@@ -677,6 +794,97 @@ export async function writeApprovedPayment(
 ): Promise<{ paymentId: string; receiptNumber: number }> {
   const scope = { projectId: intent.projectId, lotId: intent.lotId };
   const { asOf, lines, credit } = plan;
+  return writePayment(db, intent, transaction, paidAt, actor, async (paymentId) => {
+    if (lines.length > 0) {
+      await db.insert(paymentAllocations).values(
+        lines.map((l) => ({ ...scope, paymentId, feeId: l.feeId, interest: l.interestPaid, capital: l.capitalPaid })),
+      );
+    }
+
+    const usages = [
+      ...[...plan.usage.ibcMonths].map((month) => ({ kind: "ibc" as const, month: `${month}-01` })),
+      ...(plan.usage.feeDays ? [{ kind: "fee_days" as const, month: LATE_RATE_USAGE_MONTH }] : []),
+    ];
+    if (usages.length > 0) {
+      await db
+        .insert(rateUsages)
+        .values(usages.map((u) => ({ ...u, projectId: scope.projectId, paymentId, usedUntil: asOf })));
+    }
+
+    if (credit > 0) {
+      const created = { id: crypto.randomUUID() };
+      await db.insert(lotCredits).values({ ...created, ...scope, paymentId, amount: credit, creditedAt: paidAt });
+      await db.insert(paymentAlerts).values({
+        ...scope,
+        kind: "credit",
+        intentId: intent.id,
+        paymentId,
+        providerTransactionId: transaction.id,
+        amount: credit,
+      });
+      await audit(db, actor, {
+        projectId: scope.projectId,
+        action: "lot_credit.created",
+        entityType: "lot_credit",
+        entityId: created.id,
+        after: { lotId: scope.lotId, paymentId, amount: credit, creditedAt: paidAt.toISOString() },
+      });
+    }
+    return {
+      settledAsOf: asOf,
+      allocation: lines.map((l) => ({ feeId: l.feeId, period: l.period, interest: l.interestPaid, capital: l.capitalPaid })),
+      credit,
+      ratesUsed: usages.map((u) => (u.kind === "ibc" ? `ibc:${u.month.slice(0, 7)}` : u.kind)),
+    };
+  });
+}
+
+/**
+ * Escribe el pago aprobado de una reserva, todo o nada, dentro de la
+ * transacción del llamador (con el intento, el proyecto y el lote bloqueados):
+ * lo común de todo pago (`writePayment`) y, con la zona y la reserva
+ * bloqueadas, la confirmación de la reserva o su devolución pendiente. Sin
+ * imputación, sin saldo a favor y sin IBC: nunca toca las cuotas del lote.
+ */
+async function writeReservationPayment(
+  db: Db,
+  intent: Intent,
+  transaction: WompiTransaction,
+  paidAt: Date,
+  now: Date,
+): Promise<{ paymentId: string; receiptNumber: number }> {
+  const reservationId = intent.reservationId;
+  if (!reservationId) throw new Error("El intento de reserva no tiene reserva.");
+  return writePayment(db, intent, transaction, paidAt, null, async (paymentId) => {
+    const payment = {
+      id: paymentId,
+      intentId: intent.id,
+      providerTransactionId: transaction.id,
+      amount: intent.amount,
+      paidAt,
+    };
+    const scope = { projectId: intent.projectId, lotId: intent.lotId, reservationId };
+    const reservation = await settleReservationPayment(db, scope, payment, now);
+    return { purpose: "reservation", reservationId, reservation };
+  });
+}
+
+/**
+ * Lo común de todo pago aprobado, dentro de la transacción del llamador (con el
+ * proyecto y el lote ya bloqueados): cierra el intento, crea el pago, deja que
+ * `apply` escriba lo propio de su propósito, numera el comprobante con el
+ * consecutivo del proyecto, deja la solicitud de factura y registra el pago en
+ * `audit_log` (con lo que devuelva `apply`).
+ */
+async function writePayment(
+  db: Db,
+  intent: Intent,
+  transaction: WompiTransaction,
+  paidAt: Date,
+  actor: Actor,
+  apply: (paymentId: string) => Promise<Record<string, unknown>>,
+): Promise<{ paymentId: string; receiptNumber: number }> {
+  const scope = { projectId: intent.projectId, lotId: intent.lotId };
 
   const now = new Date();
   await db
@@ -697,48 +905,14 @@ export async function writeApprovedPayment(
     paidAt,
   });
 
-  if (lines.length > 0) {
-    await db.insert(paymentAllocations).values(
-      lines.map((l) => ({ ...scope, paymentId: payment.id, feeId: l.feeId, interest: l.interestPaid, capital: l.capitalPaid })),
-    );
-  }
-
-  const usages = [
-    ...[...plan.usage.ibcMonths].map((month) => ({ kind: "ibc" as const, month: `${month}-01` })),
-    ...(plan.usage.feeDays ? [{ kind: "fee_days" as const, month: LATE_RATE_USAGE_MONTH }] : []),
-  ];
-  if (usages.length > 0) {
-    await db
-      .insert(rateUsages)
-      .values(usages.map((u) => ({ ...u, projectId: scope.projectId, paymentId: payment.id, usedUntil: asOf })));
-  }
-
-  if (credit > 0) {
-    const created = { id: crypto.randomUUID() };
-    await db.insert(lotCredits).values({ ...created, ...scope, paymentId: payment.id, amount: credit, creditedAt: paidAt });
-    await db.insert(paymentAlerts).values({
-      ...scope,
-      kind: "credit",
-      intentId: intent.id,
-      paymentId: payment.id,
-      providerTransactionId: transaction.id,
-      amount: credit,
-    });
-    await audit(db, actor, {
-      projectId: scope.projectId,
-      action: "lot_credit.created",
-      entityType: "lot_credit",
-      entityId: created.id,
-      after: { lotId: scope.lotId, paymentId: payment.id, amount: credit, creditedAt: paidAt.toISOString() },
-    });
-  }
+  const details = await apply(payment.id);
 
   const [last] = await db
     .select({ number: max(receipts.number) })
     .from(receipts)
     .where(eq(receipts.projectId, scope.projectId));
   const receiptNumber = (last?.number ?? 0) + 1;
-  // La manzana y el lote de hoy quedan en el comprobante (el lote ya está bloqueado por `planApprovedPayment`).
+  // La manzana y el lote de hoy quedan en el comprobante (el lote ya está bloqueado).
   const [lot] = await db
     .select({ blockNumber: lots.blockNumber, lotNumber: lots.lotNumber })
     .from(lots)
@@ -770,11 +944,8 @@ export async function writeApprovedPayment(
       paymentMethod: transaction.paymentMethodType,
       amount: intent.amount,
       paidAt: paidAt.toISOString(),
-      settledAsOf: asOf,
       intentExpired: intent.expiresAt <= paidAt,
-      allocation: lines.map((l) => ({ feeId: l.feeId, period: l.period, interest: l.interestPaid, capital: l.capitalPaid })),
-      credit,
-      ratesUsed: usages.map((u) => (u.kind === "ibc" ? `ibc:${u.month.slice(0, 7)}` : u.kind)),
+      ...details,
       receiptNumber,
     },
   });

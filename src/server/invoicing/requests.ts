@@ -18,9 +18,11 @@ import {
   paymentAllocations,
   paymentIntents,
   payments,
+  reservations,
+  reservationZones,
   vatRates,
 } from "@/db/schema";
-import { formatPeriodDay, toBogotaDay } from "@/lib/dates";
+import { formatDate, formatPeriodDay, toBogotaDay } from "@/lib/dates";
 
 import { recordSystemAudit } from "../audit";
 import type { Db } from "../auth/types";
@@ -61,6 +63,11 @@ const FEE_CONCEPT: Record<FeeKind, LineConcept> = {
 
 /** Texto de la línea del anticipo (excedente del pago que queda como saldo a favor). */
 export const ADVANCE_LINE_DESCRIPTION = "Anticipo cuota de administración";
+
+/** Línea de la factura del pago de una reserva: la zona y el día (Bogotá), sin datos personales. */
+export function reservationLineDescription(zoneName: string, start: Date): string {
+  return `Reserva de zona común · ${zoneName} · ${formatDate(start)}`;
+}
 
 /** Opciones para pruebas y para el proceso en segundo plano. */
 export type InvoiceRequestOptions = {
@@ -219,23 +226,8 @@ export type ProcessedInvoiceRequest = {
 };
 
 /** Crea la factura de la solicitud dentro de `tx` (con la solicitud ya bloqueada y pendiente). */
-async function createPaymentInvoice(
-  tx: Db,
-  request: { id: string; projectId: string; lotId: string; paymentId: string },
-  issuer: unknown,
-  options: InvoiceRequestOptions,
-  now: Date,
-): Promise<{ invoiceId: string; prefix: string; number: number }> {
-  requireIssuer(issuer);
-  const { projectId, lotId, paymentId } = request;
-
-  const [payment] = await tx
-    .select({ amount: payments.amount, paidAt: payments.paidAt, residentId: paymentIntents.residentId })
-    .from(payments)
-    .innerJoin(paymentIntents, and(eq(paymentIntents.projectId, payments.projectId), eq(paymentIntents.id, payments.intentId)))
-    .where(and(eq(payments.projectId, projectId), eq(payments.lotId, lotId), eq(payments.id, paymentId)));
-  if (!payment) throw new InvoicingError("inconsistent_data", "El pago de la solicitud no existe en su proyecto.");
-
+/** Líneas del pago de cuotas: su imputación (mora y capital por cuota) y el anticipo, si sobró. */
+async function feeInvoiceItems(tx: Db, projectId: string, paymentId: string): Promise<LineItem[]> {
   const allocations = await tx
     .select({
       feeId: paymentAllocations.feeId,
@@ -251,9 +243,50 @@ async function createPaymentInvoice(
     .select({ amount: lotCredits.amount })
     .from(lotCredits)
     .where(and(eq(lotCredits.projectId, projectId), eq(lotCredits.paymentId, paymentId)));
-  const items = paymentInvoiceItems(allocations, credit?.amount ?? 0);
+  return paymentInvoiceItems(allocations, credit?.amount ?? 0);
+}
 
-  // Lo facturado es exactamente lo pagado: imputación + anticipo.
+/** Línea única del pago de una reserva: su valor, con el IVA incluido y sin cuota. */
+async function reservationInvoiceItems(tx: Db, projectId: string, reservationId: string | null, amount: number): Promise<LineItem[]> {
+  if (!reservationId) throw new InvoicingError("inconsistent_data", "El pago de reserva no tiene reserva.");
+  const [reservation] = await tx
+    .select({ start: reservations.startsAt, zoneName: reservationZones.name })
+    .from(reservations)
+    .innerJoin(reservationZones, and(eq(reservationZones.projectId, reservations.projectId), eq(reservationZones.id, reservations.zoneId)))
+    .where(and(eq(reservations.projectId, projectId), eq(reservations.id, reservationId)));
+  if (!reservation) throw new InvoicingError("inconsistent_data", "La reserva del pago no existe en su proyecto.");
+  return [{ concept: "reservation", feeId: null, description: reservationLineDescription(reservation.zoneName, reservation.start), total: amount }];
+}
+
+async function createPaymentInvoice(
+  tx: Db,
+  request: { id: string; projectId: string; lotId: string; paymentId: string },
+  issuer: unknown,
+  options: InvoiceRequestOptions,
+  now: Date,
+): Promise<{ invoiceId: string; prefix: string; number: number }> {
+  requireIssuer(issuer);
+  const { projectId, lotId, paymentId } = request;
+
+  const [payment] = await tx
+    .select({
+      amount: payments.amount,
+      paidAt: payments.paidAt,
+      residentId: paymentIntents.residentId,
+      purpose: paymentIntents.purpose,
+      reservationId: paymentIntents.reservationId,
+    })
+    .from(payments)
+    .innerJoin(paymentIntents, and(eq(paymentIntents.projectId, payments.projectId), eq(paymentIntents.id, payments.intentId)))
+    .where(and(eq(payments.projectId, projectId), eq(payments.lotId, lotId), eq(payments.id, paymentId)));
+  if (!payment) throw new InvoicingError("inconsistent_data", "El pago de la solicitud no existe en su proyecto.");
+
+  const items =
+    payment.purpose === "reservation"
+      ? await reservationInvoiceItems(tx, projectId, payment.reservationId, payment.amount)
+      : await feeInvoiceItems(tx, projectId, paymentId);
+
+  // Lo facturado es exactamente lo pagado: imputación + anticipo, o el valor de la reserva.
   const billed = items.reduce((acc, i) => acc + i.total, 0);
   if (items.length === 0 || billed !== payment.amount) {
     throw new InvoicingError("inconsistent_data", "La imputación del pago no suma su valor: no se factura.");

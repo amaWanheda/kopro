@@ -1,11 +1,23 @@
 import { Badge } from "@/components/ui/badge";
-import { RESERVATION_STATUS_LABELS, type ReservationDisplayStatus } from "@/config/reservations";
+import {
+  RESERVATION_STATUS_LABELS,
+  type ReservationDisplayStatus,
+} from "@/config/reservations";
 import { formatDateTimeRange } from "@/lib/dates";
 import { formatCOP } from "@/lib/money";
 import { WEEKDAYS } from "@/lib/validation/reservations";
-import { formatClock, type ZoneHours, type ZoneRules } from "@/server/reservations/schedule";
+import {
+  formatClock,
+  type ZoneHours,
+  type ZoneRules,
+} from "@/server/reservations/schedule";
 
-const minutesText = (m: number) => (m % 60 === 0 ? `${m / 60} h` : m > 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`);
+const minutesText = (m: number) =>
+  m % 60 === 0
+    ? `${m / 60} h`
+    : m > 60
+      ? `${Math.floor(m / 60)} h ${m % 60} min`
+      : `${m} min`;
 
 /** `14:00 a 02:00 (del día siguiente)`. */
 export function hoursText(h: ZoneHours): string {
@@ -40,24 +52,52 @@ export function zoneConditions(zone: ZoneRules): string[] {
       ? `Reserva con ${zone.minAdvanceHours} h de anticipación como mínimo y ${zone.maxAdvanceDays} días como máximo.`
       : `Reserva con hasta ${zone.maxAdvanceDays} días de anticipación.`,
     `Máximo ${zone.maxFuturePerLot} ${zone.maxFuturePerLot === 1 ? "reserva futura" : "reservas futuras"} por lote.`,
-    zone.cancelHoursBefore > 0 ? `Puedes cancelar hasta ${zone.cancelHoursBefore} h antes del inicio.` : "Puedes cancelar hasta el inicio.",
-    ...(zone.bufferMinutes > 0 ? [`Entre reservas quedan ${minutesText(zone.bufferMinutes)} libres.`] : []),
-    zone.requiresApproval ? "La administración debe aprobar cada reserva." : "La reserva queda confirmada al momento.",
-    zone.allowDelinquent ? "Pueden reservar lotes con cuotas en mora." : "No pueden reservar lotes con cuotas en mora.",
-    zone.price > 0 ? `Costo: ${formatCOP(zone.price)} por reserva.` : "Sin costo.",
+    zone.cancelHoursBefore > 0
+      ? `Puedes cancelar hasta ${zone.cancelHoursBefore} h antes del inicio.`
+      : "Puedes cancelar hasta el inicio.",
+    ...(zone.price > 0
+      ? [
+          "Si cancelas una reserva pagada dentro de ese plazo, se te devuelve todo; después del plazo, no hay devolución.",
+        ]
+      : []),
+    ...(zone.bufferMinutes > 0
+      ? [`Entre reservas quedan ${minutesText(zone.bufferMinutes)} libres.`]
+      : []),
+    zone.requiresApproval
+      ? "La administración debe aprobar cada reserva."
+      : "La reserva queda confirmada al momento.",
+    zone.allowDelinquent
+      ? "Pueden reservar lotes con cuotas en mora."
+      : "No pueden reservar lotes con cuotas en mora.",
+    zone.price > 0
+      ? `Costo: ${formatCOP(zone.price)} por reserva, IVA incluido. ${zone.requiresApproval ? "Se paga cuando la administración la aprueba" : "Se paga al reservar"}: sin pago no hay reserva.`
+      : "Sin costo.",
   ];
 }
 
-const STATUS_VARIANT: Record<ReservationDisplayStatus, "mint" | "butter" | "secondary" | "rose"> = {
+const STATUS_VARIANT: Record<
+  ReservationDisplayStatus,
+  "mint" | "butter" | "secondary" | "rose"
+> = {
   confirmed: "mint",
   pending: "butter",
+  awaiting_payment: "butter",
+  payment_expired: "secondary",
   expired: "secondary",
   rejected: "rose",
   cancelled: "secondary",
 };
 
-export function ReservationStatusBadge({ status }: { status: ReservationDisplayStatus }) {
-  return <Badge variant={STATUS_VARIANT[status]}>{RESERVATION_STATUS_LABELS[status]}</Badge>;
+export function ReservationStatusBadge({
+  status,
+}: {
+  status: ReservationDisplayStatus;
+}) {
+  return (
+    <Badge variant={STATUS_VARIANT[status]}>
+      {RESERVATION_STATUS_LABELS[status]}
+    </Badge>
+  );
 }
 
 /** `19 de dic de 2026, 10:00 a. m. a 12:00 p. m.`; si termina otro día, con su fecha. */

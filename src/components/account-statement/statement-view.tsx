@@ -146,6 +146,40 @@ export function StatementView({ statement }: { statement: AccountStatement }) {
           </CardContent>
         </Card>
 
+        {statement.reservationPayments.length > 0 ? (
+          <Card className="min-w-0 self-start">
+            <CardHeader>
+              <CardTitle>Pagos de reservas</CardTitle>
+              <p className="text-sm text-muted-foreground">
+                Aplicados en el periodo: {formatCOP(statement.reservationPaymentsTotal)}. No cambian los saldos de las cuotas; los
+                anulados no suman.
+              </p>
+            </CardHeader>
+            <CardContent>
+              <ol className="divide-y text-sm" aria-label="Pagos de reservas">
+                {statement.reservationPayments.map((p) => (
+                  <li key={p.id} className="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0" data-testid="statement-reservation-payment">
+                    <div className="min-w-0">
+                      <p className="font-medium">Reserva · {p.zoneName}</p>
+                      <p className="text-xs break-all text-muted-foreground">
+                        {formatDateTime(p.date)} · {p.reference}
+                        {p.receiptNumber !== null ? ` · Comprobante No. ${p.receiptNumber}` : null}
+                      </p>
+                      {p.reversalReason ? <p className="text-xs text-muted-foreground">{p.reversalReason}</p> : null}
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className={p.status === "reversed" ? "font-semibold tabular-nums line-through" : "font-semibold tabular-nums"}>
+                        {formatCOP(p.amount)}
+                      </p>
+                      <PaymentStatusBadge status={p.status} />
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </CardContent>
+          </Card>
+        ) : null}
+
         <Card className="min-w-0 self-start">
           <CardHeader>
             <CardTitle>Ajustes</CardTitle>

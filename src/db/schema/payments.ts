@@ -22,6 +22,7 @@ import { adjustments } from "./adjustments";
 import { id, utcDatetime, utcNow, uuid } from "./columns";
 import { fees } from "./fees";
 import { lots } from "./lots";
+import { reservations } from "./reservations";
 import { residents } from "./residents";
 import { users } from "./users";
 
@@ -33,6 +34,14 @@ export const PAYMENT_PROVIDERS = ["wompi"] as const;
  * no coincide con el intento, y no se aplicó nada (lo revisa la administración).
  */
 export const PAYMENT_INTENT_STATUSES = ["pending", "approved", "declined", "voided", "error", "mismatch"] as const;
+
+/**
+ * Qué paga un intento: `fees`, cuotas, multas y mora del lote (con su
+ * imputación prevista); `reservation`, el valor de una reserva, que nunca se
+ * imputa a cuotas ni queda como saldo a favor.
+ */
+export const PAYMENT_PURPOSES = ["fees", "reservation"] as const;
+export type PaymentPurpose = (typeof PAYMENT_PURPOSES)[number];
 
 /** Id de la transacción en la pasarela. */
 const providerTransactionId = (name = "provider_transaction_id") => varchar(name, { length: 255 });
@@ -56,6 +65,9 @@ export const paymentIntents = mysqlTable(
     /** Pesos COP enteros. A Wompi se envía en centavos (`copToCents`). */
     amount: bigint("amount", { mode: "number" }).notNull(),
     status: mysqlEnum("status", PAYMENT_INTENT_STATUSES).notNull().default("pending"),
+    purpose: mysqlEnum("purpose", PAYMENT_PURPOSES).notNull().default("fees"),
+    /** La reserva que se paga (solo con `purpose = reservation`). */
+    reservationId: uuid("reservation_id"),
     /** Id de la transacción en Wompi. */
     providerTransactionId: providerTransactionId(),
     createdAt: utcDatetime("created_at").notNull().default(utcNow),
@@ -83,6 +95,12 @@ export const paymentIntents = mysqlTable(
       columns: [t.projectId, t.residentId],
       foreignColumns: [residents.projectId, residents.id],
     }),
+    foreignKey({
+      name: "payment_intents_reservation_fk",
+      columns: [t.projectId, t.lotId, t.reservationId],
+      foreignColumns: [reservations.projectId, reservations.lotId, reservations.id],
+    }),
+    check("payment_intents_purpose_reservation", sql`(${t.purpose} = 'reservation') = (${t.reservationId} is not null)`),
     check("payment_intents_amount_positive", sql`${t.amount} > 0`),
     // En centavos (× 100) debe seguir siendo un entero seguro de JavaScript.
     check("payment_intents_amount_max", sql`${t.amount} <= ${sql.raw(String(MAX_COP_FOR_CENTS))}`),
@@ -99,6 +117,7 @@ export const paymentIntents = mysqlTable(
     index("payment_intents_project_created_idx").on(t.projectId, t.createdAt),
     // Intentos vigentes de un lote y residente (MariaDB no tiene índices parciales: el estado va en el índice).
     index("payment_intents_lot_pending_idx").on(t.projectId, t.lotId, t.residentId, t.status, t.expiresAt),
+    index("payment_intents_reservation_idx").on(t.projectId, t.reservationId, t.status),
   ],
 );
 
@@ -481,6 +500,8 @@ export const PAYMENT_ALERT_KINDS = [
   "invoice_failed",
   /** Una factura o nota crédito lleva más de 24 horas enviada sin que la DIAN la acepte ni la rechace. */
   "dian_stale",
+  /** Hay que devolver el pago de una reserva (fuera de Kopro) y registrarlo en el panel. */
+  "reservation_refund",
 ] as const;
 
 /**

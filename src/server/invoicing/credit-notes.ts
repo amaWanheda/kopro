@@ -68,6 +68,8 @@ export const REVERSAL_NOTE = "Reversión del pago facturado: la pasarela de pago
 /** Texto de la nota que anula la factura de una aplicación de saldo a favor de rebaja. */
 export const APPLICATION_REVERSAL_NOTE =
   "Anulación de la factura de aplicación de saldo a favor: se revirtió el pago cuya rebaja originó ese saldo a favor.";
+/** Texto de la nota de la devolución del pago de una reserva. */
+export const RESERVATION_REFUND_NOTE = "Devolución al residente del pago de una reserva de zona común.";
 /** Texto de la nota de una devolución de saldo a favor. */
 export const REFUND_NOTE = "Devolución al residente de saldo a favor facturado como anticipo.";
 
@@ -78,6 +80,10 @@ export const REFUND_NOTE = "Devolución al residente de saldo a favor facturado 
  */
 export const APPLICATION_INVOICE_WITHOUT_CREDIT_NOTE =
   "Esta factura es de una aplicación de saldo a favor: por ahora no admite notas crédito desde el panel.";
+
+/** La factura del pago de una reserva no admite rebajas: se acredita entera al registrar su devolución. */
+export const RESERVATION_INVOICE_WITHOUT_REBATE =
+  "Esta factura es del pago de una reserva: no admite rebajas. Se acredita completa al registrar la devolución en Reservas.";
 
 /** Motivo de la espera mientras la factura no está aceptada (sin datos personales). */
 const WAITING_FOR_INVOICE = "En espera: la factura aún no está aceptada por la DIAN.";
@@ -212,6 +218,36 @@ export async function enqueueRefundCreditNote(
     after: { origin: "credit_refund", lotId: refund.lotId, lotCreditId: refund.lotCreditId, movementId: refund.movementId },
   });
   return id;
+}
+
+/**
+ * Dentro de la transacción que registra la devolución del pago de una reserva:
+ * solicitud de la nota por todo lo que quede sin acreditar de la factura de ese
+ * pago (anulación). Idempotente por devolución (`credit_note_requests_reservation_refund_unique`).
+ */
+export async function enqueueReservationRefundCreditNote(
+  tx: Db,
+  session: ProjectSession,
+  refund: { lotId: string; paymentId: string; reservationRefundId: string },
+): Promise<string> {
+  const { projectId } = session;
+  await tx
+    .insert(creditNoteRequests)
+    .values({ id: crypto.randomUUID(), projectId, ...refund, origin: "reservation_refund", createdBy: session.authUserId })
+    .onDuplicateKeyUpdate({ set: { reservationRefundId: sql`${creditNoteRequests.reservationRefundId}` } });
+  const [row] = await tx
+    .select({ id: creditNoteRequests.id })
+    .from(creditNoteRequests)
+    .where(eq(creditNoteRequests.reservationRefundId, refund.reservationRefundId));
+  if (!row) throw new Error("No se pudo registrar la solicitud de nota crédito.");
+  await recordAudit(tx, session, {
+    projectId,
+    action: "credit_note.requested",
+    entityType: "credit_note_request",
+    entityId: row.id,
+    after: { origin: "reservation_refund", lotId: refund.lotId, paymentId: refund.paymentId, reservationRefundId: refund.reservationRefundId },
+  });
+  return row.id;
 }
 
 /** ¿La devolución ya tiene solicitud de nota crédito? Entonces no se puede anular. */
@@ -390,6 +426,7 @@ export async function issueManualCreditNote(
       if (line.concept === "advance_payment") {
         throw new UserError("El anticipo no se rebaja: se acredita al registrar la devolución del saldo a favor.", "lines");
       }
+      if (line.concept === "reservation") throw new UserError(RESERVATION_INVOICE_WITHOUT_REBATE, "lines");
       if (requested.amount > line.remaining) {
         throw new UserError(
           `La línea ${line.lineNumber} admite como máximo ${formatCOP(Math.max(0, line.remaining))}: no se acredita más que su total.`,
@@ -498,6 +535,7 @@ type LockedRequest = {
   adjustmentId: string | null;
   refundMovementId: string | null;
   creditApplicationId: string | null;
+  reservationRefundId: string | null;
   invoiceId: string | null;
   reason: string | null;
   status: "pending" | "done" | "not_needed";
@@ -544,7 +582,17 @@ async function invoiceOfPayment(tx: Db, projectId: string, paymentId: string) {
 }
 
 /** Reversión: todo lo que quede sin acreditar de la factura del pago. */
-async function planReversal(tx: Db, request: LockedRequest): Promise<Plan> {
+const planReversal = (tx: Db, request: LockedRequest) => planWholeInvoice(tx, request, REVERSAL_NOTE);
+
+/** Devolución del pago de una reserva: todo lo que quede sin acreditar de su factura (su única línea). */
+const planReservationRefund = (tx: Db, request: LockedRequest) => planWholeInvoice(tx, request, RESERVATION_REFUND_NOTE);
+
+/**
+ * Todo lo que quede sin acreditar de la factura del pago: anulación (concepto 2)
+ * si cubre la factura entera; si otras notas ya acreditaron una parte, devolución
+ * parcial (1). Espera mientras la factura no exista o no esté aceptada.
+ */
+async function planWholeInvoice(tx: Db, request: LockedRequest, text: string): Promise<Plan> {
   const { invoiceId, pendingRequest } = await invoiceOfPayment(tx, request.projectId, request.paymentId);
   if (!invoiceId) {
     return pendingRequest
@@ -561,7 +609,7 @@ async function planReversal(tx: Db, request: LockedRequest): Promise<Plan> {
   const total = items.reduce((acc, i) => acc + i.amount, 0);
   // Anulación si la nota cubre toda la factura; si otras notas ya acreditaron una parte, devolución parcial.
   const code: CorrectionCode = total === invoice.total ? "2" : "1";
-  return { kind: "notes", invoiceId, notes: [{ invoiceId, items, code, note: REVERSAL_NOTE }] };
+  return { kind: "notes", invoiceId, notes: [{ invoiceId, items, code, note: text }] };
 }
 
 /**
@@ -820,6 +868,7 @@ export async function processCreditNoteRequest(
           adjustmentId: creditNoteRequests.adjustmentId,
           refundMovementId: creditNoteRequests.refundMovementId,
           creditApplicationId: creditNoteRequests.creditApplicationId,
+          reservationRefundId: creditNoteRequests.reservationRefundId,
           invoiceId: creditNoteRequests.invoiceId,
           reason: creditNoteRequests.reason,
           status: creditNoteRequests.status,
@@ -846,7 +895,9 @@ export async function processCreditNoteRequest(
             ? await planManual(tx, request)
             : request.origin === "application_reversal"
               ? await planApplicationReversal(tx, request)
-              : await planRefund(tx, request);
+              : request.origin === "reservation_refund"
+                ? await planReservationRefund(tx, request)
+                : await planRefund(tx, request);
 
       if (plan.kind === "wait") {
         await tx.update(creditNoteRequests).set({ lastError: plan.reason, lastAttemptAt: now }).where(eq(creditNoteRequests.id, id));

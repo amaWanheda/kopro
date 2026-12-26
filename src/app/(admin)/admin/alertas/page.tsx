@@ -33,6 +33,7 @@ const KIND: Record<PaymentAlertKind, { title: string; variant: "mint" | "rose" |
   missing_parameter: { title: "Falta un parámetro de mora", variant: "butter" },
   invoice_failed: { title: "Factura electrónica no generada", variant: "rose" },
   dian_stale: { title: "Documento electrónico sin respuesta de la DIAN", variant: "butter" },
+  reservation_refund: { title: "Devolución de una reserva", variant: "butter" },
 };
 
 function detail(alert: PaymentAlertRow): string {
@@ -56,11 +57,16 @@ function detail(alert: PaymentAlertRow): string {
         ? `Pago de ${amount} aprobado y ya aplicado al reprocesarlo.`
         : `Pago de ${amount} aprobado en Wompi que aún no se aplica al saldo. Motivo: ${alert.reason ?? "falta información de mora"} Complétalo y pulsa «Reprocesar».`;
     case "reversal":
+      if (alert.purpose === "reservation") {
+        return `Wompi anuló el pago de una reserva por ${amount}. Se registró la reversión: no nace ninguna deuda en el lote.${alert.reason ? ` ${alert.reason}` : ""}`;
+      }
       return `Wompi anuló un pago de ${amount} que ya estaba aplicado. Se revirtió con un ajuste: el lote vuelve a deber lo que cubría.${alert.reason ? ` ${alert.reason}` : ""}`;
     case "missing_parameter":
       return `Un residente no pudo ver su saldo ni pagar. Motivo: ${alert.reason ?? "falta información de mora"} Regístralo en Mora.`;
     case "invoice_failed":
       return `${alert.reason ?? "Una factura electrónica no se pudo generar."} Los pagos del lote no se ven afectados. Corrige el dato y vuelve a intentarlo.`;
+    case "reservation_refund":
+      return `Hay que devolver ${amount} al residente por el pago de una reserva.${alert.reason ? ` ${alert.reason}` : ""} Haz la devolución fuera de Kopro y regístrala en Reservas: así se cierra esta alerta.`;
     case "dian_stale":
       return `${alert.reason ?? "Un documento electrónico lleva más de 24 horas sin respuesta de la DIAN."} Kopro lo sigue consultando cada hora; si no cambia, revisa el estado en el portal de la DIAN.`;
   }
@@ -124,6 +130,11 @@ export default async function PaymentAlertsPage() {
                     </div>
                     <p className="font-medium">{alert.lotLabel}</p>
                     <p className="text-sm text-muted-foreground">{detail(alert)}</p>
+                    {alert.kind === "reservation_refund" && alert.refundPending ? (
+                      <Button asChild size="sm" variant="outline" className="mt-1">
+                        <Link href="/admin/reservas#devoluciones">Registrar en Reservas</Link>
+                      </Button>
+                    ) : null}
                     {alert.kind === "credit" ? (
                       <Button asChild size="sm" variant="outline" className="mt-1">
                         <Link href={`/admin/lotes/${alert.lotId}`}>Decidir en el lote</Link>
@@ -139,7 +150,7 @@ export default async function PaymentAlertsPage() {
                   {canReview && !alert.reviewedAt ? (
                     alert.kind === "unprocessable" ? (
                       <ReprocessButton projectId={session.projectId} alertId={alert.id} />
-                    ) : (
+                    ) : alert.kind === "reservation_refund" && alert.refundPending ? null : (
                       <ReviewAlertButton projectId={session.projectId} alertId={alert.id} />
                     )
                   ) : null}

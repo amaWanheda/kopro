@@ -134,6 +134,20 @@
       "when": 1798278753748,
       "tag": "0018_reservations",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "5",
+      "when": 1798281439922,
+      "tag": "0019_reservation_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "5",
+      "when": 1798281556852,
+      "tag": "0020_reservation_reversal",
+      "breakpoints": true
     }
   ]
 }

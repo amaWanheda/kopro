@@ -60,6 +60,12 @@ export const adjustments = mysqlTable(
     reversedInterest: bigint("reversed_interest", { mode: "number" }),
     reversedCapital: bigint("reversed_capital", { mode: "number" }),
     reversedCredit: bigint("reversed_credit", { mode: "number" }),
+    /**
+     * Valor de reserva que revierte (solo en `payment_reversal` del pago de una
+     * reserva, que no tiene mora, capital ni saldo a favor). Null en las demás:
+     * las reversiones anteriores a las reservas no lo tienen.
+     */
+    reversedReservation: bigint("reversed_reservation", { mode: "number" }),
     /** Null solo en las reversiones que registra el sistema (webhook). */
     createdBy: uuid("created_by").references(() => users.id),
     createdAt: utcDatetime("created_at").notNull().default(utcNow),
@@ -116,10 +122,11 @@ export const adjustments = mysqlTable(
         ${t.paymentId} is not null and ${t.feeId} is null
         and ${t.reversedInterest} is not null and ${t.reversedCapital} is not null and ${t.reversedCredit} is not null
         and ${t.reversedInterest} >= 0 and ${t.reversedCapital} >= 0 and ${t.reversedCredit} >= 0
-        and ${t.amount} = ${t.reversedInterest} + ${t.reversedCapital} + ${t.reversedCredit}
+        and (${t.reversedReservation} is null or ${t.reversedReservation} >= 0)
+        and ${t.amount} = ${t.reversedInterest} + ${t.reversedCapital} + ${t.reversedCredit} + coalesce(${t.reversedReservation}, 0)
       else
         ${t.createdBy} is not null and ${t.reversedInterest} is null
-        and ${t.reversedCapital} is null and ${t.reversedCredit} is null
+        and ${t.reversedCapital} is null and ${t.reversedCredit} is null and ${t.reversedReservation} is null
       end`,
     ),
     // La rebaja con nota crédito es del pago facturado, sin cuota: disminuye y deja saldo a favor.

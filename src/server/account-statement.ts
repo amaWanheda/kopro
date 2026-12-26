@@ -75,6 +75,19 @@ export type StatementPayment = {
   credit: number;
 };
 
+/** Pago de una reserva de zona común: apartado propio, no cambia los saldos de las cuotas. */
+export type StatementReservationPayment = {
+  id: string;
+  date: Date;
+  reference: string;
+  receiptNumber: number | null;
+  amount: number;
+  zoneName: string;
+  /** Anulado: se muestra, pero no suma. */
+  status: "applied" | "reversed";
+  reversalReason: string | null;
+};
+
 export type StatementAdjustment = {
   id: string;
   date: Date;
@@ -120,8 +133,12 @@ export type AccountStatement = {
   /** Ya generadas y aún no se cobran: no suman al total. */
   upcoming: StatementFee[];
   payments: StatementPayment[];
-  /** Pagos aplicados del periodo (los anulados no suman). */
+  /** Pagos aplicados del periodo (los anulados no suman). Sin los de reservas. */
   paymentsTotal: number;
+  /** «Pagos de reservas»: aparte, no son pagos de cuotas. */
+  reservationPayments: StatementReservationPayment[];
+  /** Pagos de reservas aplicados del periodo (los anulados no suman). */
+  reservationPaymentsTotal: number;
   adjustments: StatementAdjustment[];
   credits: StatementCredit[];
 };
@@ -198,8 +215,24 @@ async function buildAccountStatement(
     return month >= period.from && month <= period.to;
   });
 
-  const statementPayments = payments
-    .filter((p) => inPeriod(toBogotaDay(p.date), range))
+  const inRange = payments.filter((p) => inPeriod(toBogotaDay(p.date), range));
+  const reservationPayments = inRange
+    .filter((p) => p.reservation > 0)
+    .map(
+      (p): StatementReservationPayment => ({
+        id: p.id,
+        date: p.date,
+        reference: p.reference,
+        receiptNumber: p.receiptNumber,
+        amount: p.amount,
+        zoneName: p.zoneName ?? "Zona común",
+        status: p.status === "reversed" ? "reversed" : "applied",
+        reversalReason: p.reversalReason,
+      }),
+    );
+  const reservationReferences = new Set(payments.filter((p) => p.reservation > 0).map((p) => p.reference));
+  const statementPayments = inRange
+    .filter((p) => p.reservation === 0)
     .map(
       (p): StatementPayment => ({
         id: p.id,
@@ -250,8 +283,11 @@ async function buildAccountStatement(
       upcoming: ledger.filter((fee) => isUpcoming(fee.id)).map(toStatementFee),
       payments: statementPayments,
       paymentsTotal: statementPayments.filter((p) => p.status === "applied").reduce((total, p) => total + p.amount, 0),
+      reservationPayments,
+      reservationPaymentsTotal: reservationPayments.filter((p) => p.status === "applied").reduce((total, p) => total + p.amount, 0),
       adjustments: adjustments
-        .filter((a) => inPeriod(toBogotaDay(a.createdAt), range))
+        // La anulación del pago de una reserva se ve en «Pagos de reservas»: no es un ajuste de las cuotas.
+        .filter((a) => inPeriod(toBogotaDay(a.createdAt), range) && !(a.paymentReference && reservationReferences.has(a.paymentReference)))
         .map((a) => ({
           id: a.id,
           date: a.createdAt,

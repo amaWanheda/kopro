@@ -113,6 +113,7 @@ export const ITEM_CODES = {
   fine: "KP-MULTA",
   late_interest: "KP-INT-MORA",
   advance_payment: "KP-ANTICIPO",
+  reservation: "KP-RESERVA",
 } as const;
 
 /** URL de consulta del documento (11.7.1), por ambiente. `documentkey` = CUFE. */

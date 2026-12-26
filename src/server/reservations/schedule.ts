@@ -9,6 +9,8 @@
  * - Una reserva ocupa de su inicio a su fin más el tiempo libre que regía al
  *   crearla; dos reservas no se cruzan si cada una deja libre su tiempo.
  * - Un cierre por mantenimiento no se puede cruzar con ninguna reserva.
+ * - Una reserva con costo espera el pago con el horario apartado hasta
+ *   `holdUntil`; al pasar esa hora deja de ocupar, sin tarea en segundo plano.
  */
 
 /** Desfase fijo de Bogotá con UTC, en minutos (UTC-5, sin horario de verano). */
@@ -36,7 +38,7 @@ export type ZoneRules = {
   price: number;
 };
 
-/** Reserva que ocupa el horario: confirmada, o pendiente cuyo inicio aún no llega. */
+/** Reserva que ocupa el horario: confirmada, pendiente cuyo inicio aún no llega o apartada mientras se paga. */
 export type Occupied = Interval & { bufferMinutes: number };
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -124,12 +126,9 @@ export type ReservationContext = {
   now: Date;
   occupied: readonly Occupied[];
   closures: readonly Interval[];
-  /** Reservas futuras (pendientes o confirmadas) del lote en esta zona. */
+  /** Reservas futuras (pendientes, apartadas o confirmadas) del lote en esta zona. */
   lotFutureCount: number;
 };
-
-/** Lo que ve el residente al intentar reservar una zona con costo en esta fase. */
-export const PAID_ZONE_MESSAGE = "Reservas con pago: próximamente";
 
 /** Lo que ve el residente si la zona no existe, es de otro proyecto o está inactiva. */
 export const ZONE_UNAVAILABLE = "Esta zona no está disponible para reservar.";
@@ -144,7 +143,6 @@ const hoursText = (minutes: number) =>
 export function reservationProblem(request: ReservationRequest, ctx: ReservationContext): string | null {
   const { zone } = ctx;
   if (zone.status !== "active") return ZONE_UNAVAILABLE;
-  if (zone.price > 0) return PAID_ZONE_MESSAGE;
   if (!Number.isInteger(request.attendees) || request.attendees < 1) return "Indica cuántas personas asistirán.";
   if (request.attendees > zone.capacity) return `La zona admite máximo ${zone.capacity} personas.`;
   const minutes = (request.end.getTime() - request.start.getTime()) / MINUTE;
@@ -178,9 +176,58 @@ export function isExpiredPending(status: string, start: Date, now: Date): boolea
   return status === "pending" && start <= now;
 }
 
-/** Ocupa el horario: confirmada, o pendiente que aún no vence. */
-export function occupiesSlot(status: string, start: Date, now: Date): boolean {
-  return status === "confirmed" || (status === "pending" && start > now);
+/** Una reserva apartada cuyo plazo para pagar pasó sin pago: ya no cuenta ni ocupa. */
+export function isExpiredHold(status: string, holdUntil: Date | null, now: Date): boolean {
+  return status === "awaiting_payment" && (holdUntil === null || holdUntil <= now);
+}
+
+/** Ocupa el horario: confirmada, pendiente que aún no vence o apartada mientras corre su plazo para pagar. */
+export function occupiesSlot(status: string, start: Date, holdUntil: Date | null, now: Date): boolean {
+  return (
+    status === "confirmed" ||
+    (status === "pending" && start > now) ||
+    (status === "awaiting_payment" && holdUntil !== null && holdUntil > now)
+  );
+}
+
+/** Margen tras el vencimiento del intento para que llegue el aviso de Wompi antes de liberar el horario. */
+export const HOLD_GRACE_MINUTES = 10;
+/** Tiempo para pagar una reserva con costo después de que la administración la aprueba. */
+export const APPROVAL_PAYMENT_HOURS = 24;
+/** Menos tiempo que este para pagar (antes del inicio o del fin del apartado) no alcanza: no se abre el pago. */
+export const MIN_PAYMENT_MINUTES = 5;
+
+/** Lo que ve el residente si ya no alcanza el tiempo para pagar. */
+export const NO_TIME_TO_PAY = "Ya no alcanza el tiempo para pagar esta reserva.";
+
+const atSecond = (date: Date) => new Date(Math.floor(date.getTime() / 1000) * 1000);
+const earliest = (a: Date, b: Date) => (a <= b ? a : b);
+
+/**
+ * Vencimiento de un intento de pago de una reserva: la vigencia del checkout
+ * del proyecto, sin pasar del fin del apartado (un reintento no lo alarga).
+ * Null si queda menos de `MIN_PAYMENT_MINUTES`.
+ */
+export function paymentDeadline(now: Date, holdUntil: Date, checkoutTtlMinutes: number): Date | null {
+  const expiresAt = atSecond(earliest(plus(now, checkoutTtlMinutes), holdUntil));
+  return expiresAt.getTime() - now.getTime() >= MIN_PAYMENT_MINUTES * MINUTE ? expiresAt : null;
+}
+
+/**
+ * Apartado de una reserva con costo que no requiere aprobación: el intento
+ * vence con la vigencia del checkout (nunca después del inicio) y el horario
+ * queda apartado 10 minutos más, para que llegue el aviso de Wompi, sin pasar
+ * del inicio. Null si ya no alcanza el tiempo para pagar.
+ */
+export function directHold(now: Date, start: Date, checkoutTtlMinutes: number): { intentExpiresAt: Date; holdUntil: Date } | null {
+  const intentExpiresAt = paymentDeadline(now, start, checkoutTtlMinutes);
+  if (!intentExpiresAt) return null;
+  return { intentExpiresAt, holdUntil: earliest(plus(intentExpiresAt, HOLD_GRACE_MINUTES), start) };
+}
+
+/** Apartado al aprobar una reserva con costo: 24 horas para pagar, nunca más allá del inicio. */
+export function approvalHold(now: Date, start: Date): Date {
+  return atSecond(earliest(plus(now, APPROVAL_PAYMENT_HOURS * 60), start));
 }
 
 /** Paso de las horas de inicio y de las duraciones que ofrece el portal. El servidor acepta cualquier minuto. */
