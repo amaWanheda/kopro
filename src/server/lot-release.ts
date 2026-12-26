@@ -13,10 +13,10 @@ export function balanceMessage(balance: LotBalanceSnapshot): string | null {
   const debt = `una deuda de ${formatCOP(owed)} (capital ${formatCOP(balance.capital)}, mora ${formatCOP(balance.interest)})`;
   const credit = `un saldo a favor de ${formatCOP(balance.credit)}`;
   if (owed > 0 && balance.credit > 0) {
-    return `El lote queda disponible con ${debt} y ${credit}. El próximo residente asignado los recibirá.`;
+    return `El lote queda sin propietario, con ${debt} y ${credit}. El próximo residente asignado los recibirá.`;
   }
-  if (owed > 0) return `El lote queda disponible con ${debt}. El próximo residente asignado la recibirá.`;
-  if (balance.credit > 0) return `El lote queda disponible con ${credit}. El próximo residente asignado lo recibirá.`;
+  if (owed > 0) return `El lote queda sin propietario, con ${debt}. El próximo residente asignado la recibirá.`;
+  if (balance.credit > 0) return `El lote queda sin propietario, con ${credit}. El próximo residente asignado lo recibirá.`;
   return null;
 }
 

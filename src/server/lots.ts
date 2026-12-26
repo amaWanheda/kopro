@@ -224,8 +224,8 @@ export type LotResidentOptions = {
   now?: Date;
 };
 
-const RESIDENT_REQUIRED = "Un lote vendido debe tener un residente. Agrega el residente para continuar.";
-const RESIDENT_ONLY_SOLD = "Para asignarle un residente, deja el lote como vendido.";
+const RESIDENT_REQUIRED = "Un lote con propietario debe tener un residente. Agrega el residente para continuar.";
+const RESIDENT_ONLY_SOLD = "Para asignarle un residente, deja el lote con propietario.";
 const RESIDENT_CHANGED =
   "El residente de este lote cambió mientras editabas. Cierra el formulario y vuelve a abrirlo.";
 
@@ -351,7 +351,7 @@ export type LotUpdateWarning =
   | { kind: "balance"; message: string; balance: LotBalanceSnapshot };
 
 const WITH_RESIDENT =
-  "Este lote tiene un residente asignado. Quítalo en Residentes antes de pasarlo a disponible.";
+  "Este lote tiene un residente asignado. Quítalo en Residentes antes de dejarlo sin propietario.";
 const KEPT = "Las cuotas y los pagos se conservan.";
 
 /** ¿Hay al menos una fila del lote en la tabla? Siempre dentro del proyecto. */

@@ -75,7 +75,7 @@ export default async function ResidentsPage({ searchParams }: PageProps<"/admin/
             Residentes desactivados
           </h2>
           <p className="mb-4 text-sm text-muted-foreground">
-            No aparecen en el panel ni pueden ingresar al portal. Se reactivan con un lote disponible.
+            No aparecen en el panel ni pueden ingresar al portal. Se reactivan con un lote sin propietario.
           </p>
           <DeactivatedResidentsTable
             rows={deactivated.rows}

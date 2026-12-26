@@ -322,7 +322,7 @@ describe("updateResident", () => {
       {
         kind: "release",
         message:
-          "La manzana 4, lote 2 quedará sin residente y pasará a disponible. El lote queda disponible con una deuda de $351.618 (capital $348.000, mora $3.618). El próximo residente asignado la recibirá.",
+          "La manzana 4, lote 2 quedará sin residente y sin propietario. El lote queda sin propietario, con una deuda de $351.618 (capital $348.000, mora $3.618). El próximo residente asignado la recibirá.",
       },
     ]);
     // Sin cambios de lotes no hay aviso.

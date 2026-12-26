@@ -45,14 +45,14 @@ export default async function AdminHomePage() {
       <PageHeader title={`Hola, ${session.userName}`} description={`Así va ${session.projectName}.`} />
       <section aria-label="Totales del proyecto" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
-          label="Lotes disponibles"
+          label="Lotes sin propietario"
           value={totals.available.toLocaleString("es-CO")}
           hint={ofTotal}
           icon={CircleCheck}
           tone="mint"
         />
         <StatCard
-          label="Lotes vendidos"
+          label="Lotes con propietario"
           value={totals.sold.toLocaleString("es-CO")}
           hint={ofTotal}
           icon={KeyRound}

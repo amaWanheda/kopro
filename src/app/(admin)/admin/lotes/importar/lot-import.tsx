@@ -79,8 +79,8 @@ export function LotImport({ projectId }: { projectId: string }) {
         <Label htmlFor="lot-file">Archivo de Excel (.xlsx) o CSV</Label>
         <p id="lot-file-hint" className="mt-1 text-sm text-muted-foreground">
           La primera fila lleva los títulos: manzana, lote, área m², ubicación (esquinero o
-          medianero) y estado (disponible o vendido). Las demás columnas se ignoran. Un lote vendido siempre
-          tiene residente: los vendidos entran como disponibles hasta que se les asigna.
+          medianero) y estado (con propietario o sin propietario). Las demás columnas se ignoran. Un lote con
+          propietario siempre tiene residente: esos lotes entran sin propietario hasta que se les asigna uno.
         </p>
         <div className="mt-3 flex flex-col gap-3 sm:flex-row">
           <Input
@@ -215,9 +215,9 @@ function SoldAsAvailable({ count }: { count: number }) {
   return (
     <p className="text-sm">
       {count === 1
-        ? "1 lote marcado como vendido entra como disponible porque no tiene residente."
-        : `${count.toLocaleString("es-CO")} lotes marcados como vendidos entran como disponibles porque no tienen residente.`}{" "}
-      Pasan a vendido al importar o asignar su residente.
+        ? "1 lote marcado con propietario entra sin propietario porque no tiene residente."
+        : `${count.toLocaleString("es-CO")} lotes marcados con propietario entran sin propietario porque no tienen residente.`}{" "}
+      Quedan con propietario al importar o asignar su residente.
     </p>
   );
 }

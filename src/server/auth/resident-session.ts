@@ -5,7 +5,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 
-import { RESIDENT_LOGIN_PATH } from "@/config/auth";
+import { DATA_CONSENT_PATH, RESIDENT_LOGIN_PATH } from "@/config/auth";
 import { getDb } from "@/db/client";
 
 import { RESIDENT_SESSION_COOKIE, RESIDENT_SESSION_COOKIE_OPTIONS } from "./cookie-options";
@@ -15,11 +15,13 @@ import { findResidentSession, revokeResidentSessionByToken, type ResidentSession
 export { lotLabel, type ResidentSession } from "./resident-sessions";
 
 /**
- * Sesión del residente de esta petición (una sola consulta aunque la pidan el
- * layout y la página). Solo mira la cookie del portal: la de la administración
- * nunca abre el portal.
+ * Sesión válida del residente de esta petición, AUNQUE le falte la autorización
+ * de datos (una sola consulta aunque la pidan el layout y la página). Solo la usan
+ * la pantalla de autorización, su acción y `findSessionHome`: el resto del portal
+ * usa `getResidentSession` o `requireResidentSession`. Solo mira la cookie del
+ * portal: la de la administración nunca abre el portal.
  */
-export const getResidentSession = cache(async (): Promise<ResidentSession | null> => {
+export const getResidentSessionPendingConsent = cache(async (): Promise<ResidentSession | null> => {
   // Primero las cookies: así el prerender se detiene aquí y no exige las variables de entorno.
   const token = (await cookies()).get(RESIDENT_SESSION_COOKIE)?.value;
   if (!token) return null;
@@ -32,10 +34,23 @@ export const getResidentSession = cache(async (): Promise<ResidentSession | null
   });
 });
 
-/** Para páginas y acciones del portal: sin sesión válida, al ingreso. */
+/**
+ * Sesión del residente para el portal: null si no hay sesión válida o si falta
+ * la autorización vigente de la política de datos.
+ */
+export const getResidentSession = cache(async (): Promise<ResidentSession | null> => {
+  const session = await getResidentSessionPendingConsent();
+  return session?.dataConsentAccepted ? session : null;
+});
+
+/**
+ * Para páginas y acciones del portal: sin sesión válida, al ingreso; con sesión
+ * pero sin la autorización vigente, a la pantalla de autorización.
+ */
 export async function requireResidentSession(): Promise<ResidentSession> {
-  const session = await getResidentSession();
+  const session = await getResidentSessionPendingConsent();
   if (!session) redirect(RESIDENT_LOGIN_PATH);
+  if (!session.dataConsentAccepted) redirect(DATA_CONSENT_PATH);
   return session;
 }
 

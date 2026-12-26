@@ -1,9 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ADMIN_CONSENT_VERSION, DATA_CONSENT_VERSION } from "@/config/auth";
 import { sharedTestDb, type TestSql } from "@/test/mariadb";
 
 import { RESIDENT_SESSION_COOKIE } from "./cookie-options";
-import { endResidentSession, getResidentSession, setResidentSessionCookie } from "./resident-session";
+import {
+  endResidentSession,
+  getResidentSession,
+  getResidentSessionPendingConsent,
+  requireResidentSession,
+  setResidentSessionCookie,
+} from "./resident-session";
 import {
   createResidentSession,
   findResidentSession,
@@ -55,6 +62,13 @@ let db: Db;
 const open = (projectId: string, residentId: string, lotId: string, now = NOW) =>
   createResidentSession(db, { projectId, residentId, lotId, now, limits: LIMITS });
 const find = (token: string, now = NOW) => findResidentSession(db, { token, now, idleMinutes: LIMITS.idleMinutes });
+/** Autorización de datos de un residente: versión y medio (null para quitarla). */
+const setConsent = (residentId: string, version: string | null, channel = "portal") =>
+  sql.exec(
+    version
+      ? `update residents set data_consent_at = '2026-12-01 00:00:00', data_consent_version = '${version}', data_consent_channel = '${channel}' where id = '${residentId}'`
+      : `update residents set data_consent_at = null, data_consent_version = null, data_consent_channel = null where id = '${residentId}'`,
+  );
 const sessionCount = async () =>
   (await sql.query<{ n: number }>(`select count(*) as n from resident_sessions`)).rows[0]?.n;
 
@@ -74,13 +88,22 @@ beforeEach(async () => {
     insert into lot_residents (project_id, lot_id, resident_id, relation) values
       ('${C1}', '${U1}', '${R1}', 'owner'), ('${C1}', '${U3}', '${R1}', 'owner'), ('${C2}', '${U2}', '${R2}', 'owner');
   `);
+  // Por defecto, con la versión vigente de la política aceptada.
+  await setConsent(R1, DATA_CONSENT_VERSION);
+  await setConsent(R2, DATA_CONSENT_VERSION);
 });
 
 describe("findResidentSession", () => {
   it("cada token abre solo el proyecto, residente y lote con los que se ingresó", async () => {
     const a = await open(C1, R1, U1);
     const b = await open(C2, R2, U2);
-    expect(await find(a.token)).toMatchObject({ projectId: C1, residentId: R1, lotId: U1, lotLabel: "Manzana 4 · Lote 12" });
+    expect(await find(a.token)).toMatchObject({
+      projectId: C1,
+      residentId: R1,
+      lotId: U1,
+      lotLabel: "Manzana 4 · Lote 12",
+      dataConsentAccepted: true,
+    });
     expect(await find(b.token)).toMatchObject({ projectId: C2, residentId: R2, lotId: U2 });
   });
 
@@ -172,6 +195,39 @@ describe("cookie del portal", () => {
   it("la cookie de la administración no abre el portal", async () => {
     state.cookies.set("kopro.session_token", { value: "token-de-better-auth.firma" });
     expect(await getResidentSession()).toBeNull();
+  });
+});
+
+describe("autorización de datos", () => {
+  // getResidentSession usa la hora real: se fija en la de las sesiones abiertas.
+  beforeEach(() => void vi.useFakeTimers({ now: NOW, toFake: ["Date"] }));
+  afterEach(() => void vi.useRealTimers());
+
+  it.each([
+    ["sin autorización", null, "portal"],
+    ["con la versión anterior", "ingreso-v1", "portal"],
+    ["registrada por la administración", ADMIN_CONSENT_VERSION, "paper"],
+  ])("%s: la sesión sirve solo para la pantalla de autorización", async (_case, version, channel) => {
+    await setConsent(R1, version, channel);
+    const { token } = await open(C1, R1, U1);
+    expect(await find(token)).toMatchObject({ residentId: R1, dataConsentAccepted: false });
+
+    state.cookies.set(RESIDENT_SESSION_COOKIE, { value: token });
+    expect(await getResidentSessionPendingConsent()).toMatchObject({ residentId: R1, dataConsentAccepted: false });
+    expect(await getResidentSession()).toBeNull();
+    await expect(requireResidentSession()).rejects.toThrow("redirect:/autorizacion");
+    // La sesión sigue abierta: no se borra por falta de autorización.
+    expect(await sessionCount()).toBe(1);
+  });
+
+  it("con la versión vigente abre el portal", async () => {
+    const { token } = await open(C1, R1, U1);
+    state.cookies.set(RESIDENT_SESSION_COOKIE, { value: token });
+    expect(await requireResidentSession()).toMatchObject({ residentId: R1, dataConsentAccepted: true });
+  });
+
+  it("sin sesión, requireResidentSession lleva al ingreso", async () => {
+    await expect(requireResidentSession()).rejects.toThrow(/^redirect:\/$/);
   });
 });
 

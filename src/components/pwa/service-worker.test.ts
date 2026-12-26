@@ -167,6 +167,6 @@ describe("service worker del portal", () => {
   it("al activarse borra las cachés de versiones anteriores", async () => {
     sw.store.set("kopro-static-v0", new Map([[`${ORIGIN}/portal`, new Response("saldo viejo")]]));
     await sw.dispatch("activate");
-    expect([...sw.store.keys()]).toEqual(["kopro-static-v1"]);
+    expect([...sw.store.keys()]).toEqual(["kopro-static-v2"]);
   });
 });

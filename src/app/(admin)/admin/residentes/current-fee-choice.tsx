@@ -129,7 +129,7 @@ export function CurrentFeeChoice({ info }: { info: CurrentMonthFeeInfo }) {
           <p className="mb-3 flex gap-2 text-sm">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
             <span>
-              Los demás lotes vendidos ya tienen esta cuota. Elige qué hacer con la de los lotes nuevos. Las
+              Los demás lotes con propietario ya tienen esta cuota. Elige qué hacer con la de los lotes nuevos. Las
               extraordinarias de los meses siguientes ya creadas se les aplican completas. No genera intereses de mora.
             </span>
           </p>

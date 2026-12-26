@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { residentLoginSchema, staffLoginSchema } from "./login";
+import { DATA_CONSENT_REQUIRED, dataConsentSchema, residentLoginSchema, staffLoginSchema } from "./login";
 
 const PROJECT = "10000000-0000-4000-8000-000000000001";
 const base = { projectId: PROJECT, blockNumber: "4", lotNumber: "12", cedula: "1020304050" };
@@ -50,5 +50,17 @@ describe("staffLoginSchema", () => {
   it("rechaza correo inválido o contraseña vacía", () => {
     expect(staffLoginSchema.safeParse({ email: "ana", password: "x" }).success).toBe(false);
     expect(staffLoginSchema.safeParse({ email: "ana@demo.co", password: "" }).success).toBe(false);
+  });
+});
+
+describe("dataConsentSchema", () => {
+  it("exige la casilla marcada y la versión mostrada", () => {
+    expect(dataConsentSchema.parse({ accepted: true, version: " v " })).toEqual({ accepted: true, version: "v" });
+    for (const accepted of [false, undefined, "on", "true", 1]) {
+      const parsed = dataConsentSchema.safeParse({ accepted, version: "v" });
+      expect(parsed.error?.issues[0]?.message).toBe(DATA_CONSENT_REQUIRED);
+    }
+    expect(dataConsentSchema.safeParse({ accepted: true, version: "" }).success).toBe(false);
+    expect(dataConsentSchema.safeParse({ accepted: true }).success).toBe(false);
   });
 });

@@ -279,7 +279,7 @@ describe("estado con residente", () => {
     await addResident(sql);
     const attempt = updateLot(db, panelSession("admin"), LOT_1, { ...lot1, areaM2: "200", status: "available" });
     await expect(attempt).rejects.toThrow(
-      "Este lote tiene un residente asignado. Quítalo en Residentes antes de pasarlo a disponible.",
+      "Este lote tiene un residente asignado. Quítalo en Residentes antes de dejarlo sin propietario.",
     );
     await expect(attempt).rejects.toMatchObject({ field: "status" });
     expect(await lotState(sql, LOT_1)).toMatchObject({ status: "sold", area_m2: "120.50" });
@@ -414,7 +414,7 @@ describe("avisos de la edición", () => {
         kind: "balance",
         balance: { ok: true, capital: 348_000, interest: 3_618, credit: 0 },
         message:
-          "El lote queda disponible con una deuda de $351.618 (capital $348.000, mora $3.618). El próximo residente asignado la recibirá.",
+          "El lote queda sin propietario, con una deuda de $351.618 (capital $348.000, mora $3.618). El próximo residente asignado la recibirá.",
       },
     ]);
   });
@@ -432,7 +432,7 @@ describe("avisos de la edición", () => {
       {
         kind: "balance",
         balance: { ok: true, capital: 0, interest: 0, credit: 20_000 },
-        message: "El lote queda disponible con un saldo a favor de $20.000. El próximo residente asignado lo recibirá.",
+        message: "El lote queda sin propietario, con un saldo a favor de $20.000. El próximo residente asignado lo recibirá.",
       },
     ]);
   });
@@ -475,7 +475,7 @@ describe("avisos de la edición", () => {
 
 describe("vendido siempre con residente", () => {
   const SECRET = "s".repeat(32);
-  const REQUIRED = "Un lote vendido debe tener un residente. Agrega el residente para continuar.";
+  const REQUIRED = "Un lote con propietario debe tener un residente. Agrega el residente para continuar.";
   const tenTwo = { blockNumber: "10", lotNumber: "2", areaM2: "80", location: "middle", status: "available" } as const;
   const newResident = (over: object = {}) =>
     lotResidentSchema.parse({

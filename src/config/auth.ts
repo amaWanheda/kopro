@@ -1,11 +1,20 @@
-/**
- * Versión del texto de autorización de tratamiento de datos (Ley 1581) que el
- * residente acepta al ingresar. Cámbiala cuando cambie el texto o la política.
- */
-export const DATA_CONSENT_VERSION = "ingreso-v1";
+import { dataPolicy } from "./data-policy";
 
-/** La misma autorización, cuando la registra la administración desde el panel. */
-export const ADMIN_CONSENT_VERSION = "administracion-v1";
+/**
+ * Versión de la autorización de tratamiento de datos (Ley 1581) que el residente
+ * acepta en el portal, en su primer ingreso. Sale de la versión de la política:
+ * al subirla en `data-policy.ts`, todos vuelven a ver la pantalla de autorización.
+ */
+export const DATA_CONSENT_VERSION = `ingreso-politica-${dataPolicy.version}`;
+
+/**
+ * La autorización registrada por la administración desde el panel. No basta para
+ * el portal: el residente igual acepta la vigente en su primer ingreso.
+ */
+export const ADMIN_CONSENT_VERSION = `administracion-politica-${dataPolicy.version}`;
+
+/** Pantalla de autorización: después de validar los datos y antes del portal. */
+export const DATA_CONSENT_PATH = "/autorizacion";
 
 /**
  * Último proyecto elegido en este navegador (solo el id, no es sensible). Sirve

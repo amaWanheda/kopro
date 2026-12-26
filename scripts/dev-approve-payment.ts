@@ -65,6 +65,7 @@ async function main(): Promise<void> {
 
   const session: ResidentSession = {
     role: "residente",
+    dataConsentAccepted: true,
     userName: lot.residentName,
     sessionId: crypto.randomUUID(),
     residentId: lot.residentId,

@@ -575,7 +575,7 @@ describe("multas", () => {
   });
 
   it("lotes disponibles o inexistentes no reciben multas", async () => {
-    await expect(recordFine(db, staff(), fine({ lotNumber: "2" }))).rejects.toThrow("solo los lotes vendidos reciben multas");
+    await expect(recordFine(db, staff(), fine({ lotNumber: "2" }))).rejects.toThrow("solo los lotes con propietario reciben multas");
     await expect(recordFine(db, staff(), fine({ lotNumber: "99" }))).rejects.toThrow("Ese lote no existe en este proyecto.");
   });
 

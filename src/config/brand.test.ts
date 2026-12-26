@@ -81,7 +81,14 @@ describe("NIT de la marca", () => {
 describe("contacto de la marca", () => {
   it("teléfono y dirección para los comprobantes", () => {
     expect(formatPhone(brand.contact.phone)).toBe("+57 322 894 7812");
-    expect(formatAddress(brand.contact.address)).toBe("URB EL EMPEDRADO CS 20, Acacias, Meta, Colombia");
+    expect(formatAddress(brand.contact.address)).toBe("URB EL EMPEDRADO CS 20, Acacías, Meta, Colombia");
+    expect(brand.contact.email).toBe("servigestionprocampestre@gmail.com");
+  });
+
+  it("rechaza un correo de contacto inválido", () => {
+    for (const email of ["", "servigestion", "a@b"]) {
+      expect(brandSchema.safeParse({ ...brand, contact: { ...brand.contact, email } }).success).toBe(false);
+    }
   });
 
   it.each(["3228947812", "+57 322 894 7812", "+5732289478"])("rechaza el teléfono %j", (phone) => {

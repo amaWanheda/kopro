@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import Link from "next/link";
 import { Plus, Trash2 } from "lucide-react";
 
 import { FormDialog, optionsOf, SelectField, TextField } from "@/components/admin/form-dialog";
@@ -8,6 +9,7 @@ import { SearchCombobox, type SearchValue } from "@/components/admin/search-comb
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { DATA_CONSENT_CHANNEL_LABELS, DATA_CONSENT_CHANNELS } from "@/config/consent";
+import { DATA_POLICY_PATH } from "@/config/data-policy";
 import { RESIDENT_RELATION_LABELS, RESIDENT_RELATIONS } from "@/config/lots";
 import type { FreeLot, ResidentLot, ResidentRow } from "@/server/residents";
 
@@ -89,6 +91,13 @@ export function ConsentFields({ resident, today }: { resident?: ResidentRow; tod
   return (
     <fieldset className="rounded-xl border p-4">
       <legend className="px-1 text-sm font-semibold">Autorización de datos (Ley 1581)</legend>
+      <p className="mb-4 text-xs text-muted-foreground">
+        Registra la fecha y el medio solo si la persona ya autorizó según la{" "}
+        <Link href={DATA_POLICY_PATH} target="_blank" rel="noopener" className="font-semibold text-primary underline underline-offset-4">
+          Política de tratamiento de datos personales
+        </Link>
+        . Conserva la prueba.
+      </p>
       <div className="grid gap-4 sm:grid-cols-2">
         <TextField
           label="Fecha"
@@ -127,7 +136,7 @@ export function LotFields({ projectId, initial }: { projectId: string; initial: 
       <legend className="px-1 text-sm font-semibold">Lotes</legend>
       <p className="mb-3 text-sm text-muted-foreground">
         Busca por manzana y lote: «4-12» o solo «4». Solo aparecen los lotes sin residente. Al guardar, quedan
-        como vendidos; el lote que quites queda disponible.
+        con propietario; el lote que quites queda sin propietario.
       </p>
       <div className="flex flex-col gap-3">
         {rows.map(({ key, lot, relation }, i) => {

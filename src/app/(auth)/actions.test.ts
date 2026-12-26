@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { LAST_PROJECT_COOKIE, LOGIN_ERROR } from "@/config/auth";
+import { DATA_CONSENT_VERSION, LAST_PROJECT_COOKIE, LOGIN_ERROR } from "@/config/auth";
 import { RESIDENT_SESSION_COOKIE } from "@/server/auth/cookie-options";
 import { hashDocument } from "@/server/auth/crypto";
 import type { LoginDeps } from "@/server/auth/login-attempts";
@@ -76,14 +76,23 @@ beforeEach(async () => {
 
 describe("residentLoginAction", () => {
   it("abre la sesión con el proyecto validado y lo recuerda", async () => {
-    await expect(residentLoginAction(VALID)).rejects.toThrow("redirect:/portal");
+    // Sin la autorización vigente, va a la pantalla de autorización.
+    await expect(residentLoginAction(VALID)).rejects.toThrow("redirect:/autorizacion");
     expect(await sessionRows()).toEqual([{ resident_id: RESIDENT }]);
     expect(mocks.cookies.get(RESIDENT_SESSION_COOKIE)).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(mocks.cookies.get(LAST_PROJECT_COOKIE)).toBe(A);
   });
 
-  it("cerrar sesión revoca la sesión en la base y quita la cookie", async () => {
+  it("con la autorización vigente ya aceptada, va directo al portal", async () => {
+    await sql.exec(
+      `update residents set data_consent_at = now(), data_consent_version = '${DATA_CONSENT_VERSION}', data_consent_channel = 'portal'`,
+    );
     await expect(residentLoginAction(VALID)).rejects.toThrow("redirect:/portal");
+    expect(await sessionRows()).toEqual([{ resident_id: RESIDENT }]);
+  });
+
+  it("cerrar sesión revoca la sesión en la base y quita la cookie", async () => {
+    await expect(residentLoginAction(VALID)).rejects.toThrow("redirect:/autorizacion");
     await expect(signOutAction()).rejects.toThrow("redirect:/");
     expect(await sessionRows()).toEqual([]);
     expect(mocks.cookies.has(RESIDENT_SESSION_COOKIE)).toBe(false);

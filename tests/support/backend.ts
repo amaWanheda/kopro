@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 
 import { hashPassword } from "better-auth/crypto";
 
+import { DATA_CONSENT_VERSION } from "@/config/auth";
 import { documentLast4, hashDocument } from "@/server/auth/crypto";
 import { createTestDb, type TestSql } from "@/test/mariadb-db";
 
@@ -26,6 +27,10 @@ import { BACKEND_PORT, E2E_DB_SUFFIX, E2E_ENV, E2E_MAIL_DIR } from "./env";
  * proyecto ya existente en vez de crear otro. `lots` crea lotes en el proyecto
  * (manzana, lote y estado) antes del usuario; con `resident`, cada uno con un
  * residente asignado (solo esos reciben las cuotas generadas).
+ *
+ * Los residentes sembrados ya aceptaron la versión vigente de la política de
+ * datos, para ir directo al portal; con `dataConsent: false`, el de `cedula`
+ * nace sin autorización y ve la pantalla de autorización.
  */
 type Body = {
   project?: string;
@@ -33,6 +38,8 @@ type Body = {
   email?: string;
   password?: string;
   cedula?: string;
+  /** false: el residente de `cedula` nace sin autorizar la política de datos. */
+  dataConsent?: boolean;
   fees?: { period: string; amount: number; kind?: "ordinary" | "extraordinary" | "fine"; note?: string }[];
   minPartialPayment?: number;
   ibc?: Record<string, string>;
@@ -48,14 +55,35 @@ type Body = {
 };
 
 let db: TestSql | undefined;
-/** Consulta con parámetros `?` contra la base de las e2e. */
+/**
+ * Consulta con parámetros `?` contra la base de las e2e. Cada sentencia va sola
+ * (autocommit): si choca con la de otra prueba en paralelo (deadlock), se repite.
+ */
 async function sql<T = Record<string, unknown>>(statement: string, params: unknown[] = []): Promise<T[]> {
   if (!db) throw new Error("La base de las e2e aún no existe.");
-  return (await db.query<T>(statement, params)).rows;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return (await db.query<T>(statement, params)).rows;
+    } catch (error) {
+      const deadlock = (error as { code?: unknown }).code === "ER_LOCK_DEADLOCK";
+      if (!deadlock || attempt >= 5) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
+    }
+  }
 }
 const wompiTransactions = new Map<string, object>();
 
-async function seedResident(projectId: string, cedula: string, fees: Body["fees"] = []): Promise<void> {
+/** Columnas de la autorización vigente de la política de datos, aceptada en el portal. */
+const CONSENT_COLUMNS = "data_consent_at, data_consent_version, data_consent_channel";
+const CONSENT_VALUES = `utc_timestamp(), '${DATA_CONSENT_VERSION}', 'portal'`;
+const NO_CONSENT_VALUES = "null, null, null";
+
+async function seedResident(
+  projectId: string,
+  cedula: string,
+  fees: Body["fees"] = [],
+  dataConsent = true,
+): Promise<void> {
   const [lotId, residentId] = [randomUUID(), randomUUID()];
   const hash = hashDocument(E2E_ENV.DOCUMENT_HMAC_SECRET, cedula);
   await sql(
@@ -64,8 +92,8 @@ async function seedResident(projectId: string, cedula: string, fees: Body["fees"
     [lotId, projectId],
   );
   await sql(
-    `insert into residents (id, project_id, full_name, document_hash, document_last4)
-     values (?, ?, 'Laura Gómez', ?, ?)`,
+    `insert into residents (id, project_id, full_name, document_hash, document_last4, ${CONSENT_COLUMNS})
+     values (?, ?, 'Laura Gómez', ?, ?, ${dataConsent ? CONSENT_VALUES : NO_CONSENT_VALUES})`,
     [residentId, projectId, hash, documentLast4(cedula)],
   );
   await sql(
@@ -139,7 +167,7 @@ async function seed(body: Body): Promise<void> {
       [projectId, project, nit, body.minPartialPayment ?? null],
     );
   }
-  if (projectId && cedula) return seedResident(projectId, cedula, fees);
+  if (projectId && cedula) return seedResident(projectId, cedula, fees, body.dataConsent ?? true);
   for (const lot of projectId ? (body.lots ?? []) : []) {
     const lotId = randomUUID();
     await sql(
@@ -151,7 +179,8 @@ async function seed(body: Body): Promise<void> {
     const residentId = randomUUID();
     const cedulaOfLot = String(Math.floor(Math.random() * 9e9) + 1e9);
     await sql(
-      `insert into residents (id, project_id, full_name, document_hash, document_last4) values (?, ?, ?, ?, ?)`,
+      `insert into residents (id, project_id, full_name, document_hash, document_last4, ${CONSENT_COLUMNS})
+       values (?, ?, ?, ?, ?, ${CONSENT_VALUES})`,
       [
         residentId,
         projectId,

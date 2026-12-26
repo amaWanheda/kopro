@@ -76,8 +76,8 @@ export function DeleteResident({ projectId, resident }: { projectId: string; res
               <div>
                 <p className="font-semibold">
                   {preview.lots.length === 1
-                    ? "Este lote quedará sin residente y disponible:"
-                    : "Estos lotes quedarán sin residente y disponibles:"}
+                    ? "Este lote quedará sin residente y sin propietario:"
+                    : "Estos lotes quedarán sin residente y sin propietario:"}
                 </p>
                 <ul className="mt-1 list-disc pl-5">
                   {preview.lots.map((l) => (

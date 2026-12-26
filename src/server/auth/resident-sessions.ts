@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 
 import { and, eq, inArray, lte, or } from "drizzle-orm";
 
+import { DATA_CONSENT_VERSION } from "@/config/auth";
 import { lotResidents, lots, projects, residentSessions, residents } from "@/db/schema";
 import type { Session } from "@/server/session";
 
@@ -18,7 +19,17 @@ export type ResidentSession = Session & {
   lotId: string;
   /** `Manzana 4 · Lote 12` */
   lotLabel: string;
+  /**
+   * Si aceptó la versión vigente de la política de datos. Sin ella la sesión solo
+   * sirve para la pantalla de autorización (ver `resident-session.ts`).
+   */
+  dataConsentAccepted: boolean;
 };
+
+/** Solo cuenta la autorización dada en el portal con la versión vigente de la política. */
+export function hasCurrentDataConsent(version: string | null): boolean {
+  return version === DATA_CONSENT_VERSION;
+}
 
 export type ResidentSessionLimits = {
   /** Vigencia máxima, aunque haya actividad. */
@@ -86,6 +97,7 @@ export async function findResidentSession(
       residentId: residents.id,
       fullName: residents.fullName,
       deletedAt: residents.deletedAt,
+      dataConsentVersion: residents.dataConsentVersion,
       projectId: projects.id,
       projectName: projects.name,
       projectStatus: projects.status,
@@ -137,6 +149,7 @@ export async function findResidentSession(
     projectName: row.projectName,
     lotId: row.lotId,
     lotLabel: lotLabel(row.blockNumber, row.lotNumber),
+    dataConsentAccepted: hasCurrentDataConsent(row.dataConsentVersion),
   };
 }
 

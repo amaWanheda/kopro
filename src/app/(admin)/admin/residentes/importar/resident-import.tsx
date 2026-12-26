@@ -153,7 +153,7 @@ export function ResidentImport({ projectId }: { projectId: string }) {
             <p id="resident-file-hint" className="mt-1 text-sm text-muted-foreground">
               La primera fila lleva los títulos: nombre, cédula, teléfono, correo, manzana y lote.
               Si un residente tiene varios lotes, usa una fila por lote con la misma cédula. Solo se
-              aceptan lotes disponibles y sin residente; al importar quedan como vendidos. Cada
+              aceptan lotes sin propietario y sin residente; al importar quedan con propietario. Cada
               residente autoriza el tratamiento de sus datos en su primer ingreso al portal. Las
               columnas cuota_mes_actual y cuota_extraordinaria_mes_actual dicen qué hacer con las
               cuotas del mes en curso: completa, proporcional, ninguna o un monto. Si dejas la celda

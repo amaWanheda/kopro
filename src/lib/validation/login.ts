@@ -35,3 +35,11 @@ export const staffLoginSchema = z.object({
   email: staffEmailSchema,
   password: z.string("Escribe tu contraseña.").min(1, "Escribe tu contraseña.").max(200),
 });
+
+export const DATA_CONSENT_REQUIRED = "Para continuar, autoriza el tratamiento de tus datos personales.";
+
+/** Autorización del residente: la casilla marcada y la versión de la política que se le mostró. */
+export const dataConsentSchema = z.object({
+  accepted: z.literal(true, DATA_CONSENT_REQUIRED),
+  version: z.string().trim().min(1).max(100),
+});

@@ -26,7 +26,7 @@ export const lotSchema = z.object({
   lotNumber: lotPart("Escribe el lote: hasta 5 letras o números."),
   areaM2: areaSchema,
   location: z.enum(LOT_LOCATIONS, "La ubicación debe ser esquinero o medianero."),
-  status: z.enum(LOT_STATUSES, "El estado debe ser disponible o vendido."),
+  status: z.enum(LOT_STATUSES, "El estado debe ser «Con propietario» o «Sin propietario»."),
 });
 
 export type LotInput = z.infer<typeof lotSchema>;

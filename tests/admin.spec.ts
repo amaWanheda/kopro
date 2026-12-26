@@ -67,7 +67,7 @@ test("el ingreso de administración desactiva el botón al enviar y lo recupera 
 test("el admin entra, importa lotes y ve los totales en Inicio", async ({ page }) => {
   await signIn(page, "admin", "Proyecto de prueba");
   const totals = page.getByRole("region", { name: "Totales del proyecto" });
-  await expect(totals).toContainText("Lotes disponibles0");
+  await expect(totals).toContainText("Lotes sin propietario0");
   await expect(page.getByRole("contentinfo")).toContainText("Todos los derechos reservados.");
 
   // Con sesión, la portada lleva al panel.
@@ -81,13 +81,13 @@ test("el admin entra, importa lotes y ve los totales en Inicio", async ({ page }
   await expect(errors).toContainText("Fila 5Falta el área.");
   await expect(errors).toContainText("Fila 6La ubicación debe ser esquinero o medianero.");
   // La fila "vendido" no trae residente: entra como disponible y el resumen lo dice.
-  await expect(page.getByText("1 lote marcado como vendido entra como disponible")).toBeVisible();
+  await expect(page.getByText("1 lote marcado con propietario entra sin propietario")).toBeVisible();
   await page.getByRole("button", { name: "Importar 3 lotes" }).click();
   await expect(page.getByText("3 lotes importados")).toBeVisible();
 
   await page.getByRole("link", { name: "Inicio", exact: true }).filter({ visible: true }).click();
-  await expect(totals).toContainText("Lotes disponibles3");
-  await expect(totals).toContainText("Lotes vendidos0");
+  await expect(totals).toContainText("Lotes sin propietario3");
+  await expect(totals).toContainText("Lotes con propietario0");
   await expect(totals).toContainText("1.468,75 m²");
 });
 
@@ -145,7 +145,7 @@ test("el admin filtra y edita lotes, y registra un residente con la cédula enma
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await page.goto("/admin/lotes?q=2-1");
-  await expect(page.getByText("Vendido").filter({ visible: true })).toBeVisible();
+  await expect(page.getByText("Con propietario").filter({ visible: true })).toBeVisible();
 });
 
 test("el admin no deja disponible un lote con residente y confirma el cambio de número", async ({ page }) => {
@@ -173,14 +173,14 @@ test("el admin no deja disponible un lote con residente y confirma el cambio de 
   const status = dialog.getByLabel("Estado", { exact: true });
 
   // Con residente no pasa a disponible.
-  await status.selectOption({ label: "Disponible" });
+  await status.selectOption({ label: "Sin propietario" });
   await dialog.getByRole("button", { name: "Guardar" }).click();
   await expect(dialog.locator("p[role=alert]")).toHaveText(
-    "Este lote tiene un residente asignado. Quítalo en Residentes antes de pasarlo a disponible.",
+    "Este lote tiene un residente asignado. Quítalo en Residentes antes de dejarlo sin propietario.",
   );
 
   // Cambiar el número pide confirmación, sin perder lo escrito.
-  await status.selectOption({ label: "Vendido" });
+  await status.selectOption({ label: "Con propietario" });
   await dialog.getByLabel("Lote", { exact: true }).fill("5");
   await dialog.getByRole("button", { name: "Guardar" }).click();
   const notice = dialog.getByRole("note", { name: "Revisa antes de guardar" });
@@ -359,8 +359,8 @@ test("el admin pasa un lote a vendido agregando su residente", async ({ page }) 
   const section = dialog.getByRole("group", { name: "Residente del lote" });
   await expect(section).toHaveCount(0);
 
-  // Al elegir "Vendido" aparece la sección obligatoria; aquí se crea un residente nuevo.
-  await dialog.getByLabel("Estado", { exact: true }).selectOption({ label: "Vendido" });
+  // Al elegir "Con propietario" aparece la sección obligatoria; aquí se crea un residente nuevo.
+  await dialog.getByLabel("Estado", { exact: true }).selectOption({ label: "Con propietario" });
   await expect(section).toBeVisible();
   await section.getByLabel("Crear un residente nuevo").check();
   await dialog.getByRole("button", { name: "Guardar" }).click();
@@ -383,7 +383,7 @@ test("el admin pasa un lote a vendido agregando su residente", async ({ page }) 
   const exported = await page.request.get(href ?? "");
   expect(await readSheet(await exported.body())).toEqual([
     ["Manzana", "Lote", "Área m²", "Ubicación", "Estado", "Residente"],
-    ["1", "1", 120.5, "Esquinero", "Vendido", "Pedro Ruiz"],
+    ["1", "1", 120.5, "Esquinero", "Con propietario", "Pedro Ruiz"],
   ]);
 });
 
@@ -772,7 +772,7 @@ test("el admin vende un lote buscando a su residente y le asigna otro lote busc�
   await page.goto("/admin/lotes?q=1-1");
   await page.getByRole("button", { name: "Editar manzana 1, lote 1" }).filter({ visible: true }).click();
   const dialog = page.getByRole("dialog", { name: "Editar lote" });
-  await dialog.getByLabel("Estado", { exact: true }).selectOption({ label: "Vendido" });
+  await dialog.getByLabel("Estado", { exact: true }).selectOption({ label: "Con propietario" });
   await expect(dialog.getByLabel("Elegir un residente existente")).toBeChecked();
   const residentBox = dialog.getByRole("combobox", { name: "Residente", exact: true });
   await residentBox.click();

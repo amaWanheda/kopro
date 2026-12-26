@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import writeXlsxFile from "write-excel-file/node";
 
+import { LOT_STATUS_LABELS } from "@/config/lots";
 import { ACTOR, sharedPanelDb, P1, P2, panelSession } from "@/test/panel";
 
 import { importLotFile, readTable, reviewLotFile, reviewRows } from "./lot-import";
@@ -36,6 +37,23 @@ describe("reviewRows", () => {
         { blockNumber: "5", lotNumber: "7", areaM2: "98.3", location: "middle", status: "available" },
       ],
     });
+  });
+
+  it("acepta «Con propietario» y «Sin propietario», también tal como los exporta Kopro", () => {
+    const review = reviewRows(
+      [
+        HEADER,
+        ["1", "1", "100", "esquinero", "con propietario"],
+        ["1", "2", "100", "esquinero", " SIN  PROPIETARIO "],
+        ["1", "3", "100", "medianero", LOT_STATUS_LABELS.sold],
+        ["1", "4", "100", "medianero", LOT_STATUS_LABELS.available],
+      ],
+      none,
+    );
+    expect(review.errors).toEqual([]);
+    // Los «con propietario» entran sin propietario hasta que se les asigna residente.
+    expect(review.soldAsAvailable).toBe(2);
+    expect(review.valid.map((l) => l.status)).toEqual(["available", "available", "available", "available"]);
   });
 
   it("rechaza los duplicados del archivo y los que ya existen, con su fila", () => {

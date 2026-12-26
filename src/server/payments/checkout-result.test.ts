@@ -25,6 +25,7 @@ let db: Db;
 
 const session = (over: Partial<ResidentSession> = {}): ResidentSession => ({
   role: "residente",
+  dataConsentAccepted: true,
   userName: "Laura",
   sessionId: "50000000-0000-4000-8000-000000000001",
   residentId: R1,

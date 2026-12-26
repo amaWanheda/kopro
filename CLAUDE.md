@@ -38,6 +38,7 @@ Quién fija las reglas de negocio: el cliente, como administrador. El software s
 
 - **Proyecto** (antes "conjunto"): agrupa los lotes. Lo crea un `superadmin` y la lista crece con cada proyecto nuevo.
 - **Lote** (antes "unidad"/"apartamento"): pertenece a un proyecto y tiene número de manzana, número de lote, área en m², ubicación (`esquinero` o `medianero`) y estado (`disponible` o `vendido`). Único por proyecto + manzana + lote.
+- Nombres visibles del estado del lote: «Con propietario» (valor interno vendido) y «Sin propietario» (valor interno disponible). En pantallas, Excel, mensajes y correos nunca se escribe «Vendido» ni «Disponible» para referirse a un lote. En estas reglas, «vendido» y «disponible» nombran los valores internos, que no cambian en la base de datos ni en el código.
 - Un lote vendido siempre tiene al menos un residente; solo los disponibles pueden estar sin él. Al pasar un lote a vendido se le asigna su residente en la misma operación. Si un lote vendido se queda sin su último residente, pasa a disponible en esa misma operación. Se valida en el servidor en todas las vías (panel, importación y residentes).
 - **Residente/cliente**: persona asociada a uno o más lotes de un proyecto.
 
@@ -49,6 +50,8 @@ Quién fija las reglas de negocio: el cliente, como administrador. El software s
 4. Número de cédula.
 
 Entra directo, sin código OTP. Toda búsqueda se filtra por el proyecto elegido. Ante cualquier fallo, mensaje genérico que no revele si la cédula o el lote existen. Limita los intentos fallidos por IP y por lote.
+
+Política de tratamiento de datos: el residente la acepta una sola vez, en su primer ingreso, con una casilla obligatoria que ve después de validar sus datos y antes de entrar al portal. Se guarda la fecha, el medio y la versión aceptada. Solo se le vuelve a pedir si cambia la versión de la política. Se comprueba en el servidor.
 
 ### Ingreso de administración
 

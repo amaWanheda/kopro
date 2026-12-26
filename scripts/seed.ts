@@ -318,6 +318,7 @@ async function main(): Promise<void> {
     db,
     {
       role: "residente",
+      dataConsentAccepted: true,
       userName: laura.resident.name,
       sessionId: SEED_RESIDENT_SESSION_ID,
       residentId: laura.resident.id,
@@ -364,7 +365,7 @@ IBC oficial: ${seededIbc.map((m) => m.slice(0, 7)).join(", ") || "ninguno"} (con
 Pago de Laura (1-1): ${cop.format(intent.amount)}, resultado ${outcome}.
 
 ${lotsSummary}
-Lotes sin vender: ${LOTS.filter((l) => !l.resident)
+Lotes sin propietario: ${LOTS.filter((l) => !l.resident)
     .map((l) => `${l.block}-${l.lot}`)
     .join(", ")}`);
 }

@@ -44,6 +44,9 @@ const LOCATIONS: Record<string, LotLocation> = {
   medianera: "middle",
 };
 const STATUSES: Record<string, LotStatus> = {
+  conpropietario: "sold",
+  sinpropietario: "available",
+  // Excel anteriores al cambio de nombre del estado.
   disponible: "available",
   vendido: "sold",
   vendida: "sold",

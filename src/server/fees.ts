@@ -398,7 +398,7 @@ export async function recordFine(db: Db, session: ProjectSession, input: FineInp
       .for("update");
     if (!lot) throw new UserError("Ese lote no existe en este proyecto.", "lotNumber");
     if (lot.status !== "sold") {
-      throw new UserError("Ese lote está disponible (sin vender): solo los lotes vendidos reciben multas.", "lotNumber");
+      throw new UserError("Ese lote no tiene propietario: solo los lotes con propietario reciben multas.", "lotNumber");
     }
     // Id generado aquí: MariaDB no tiene `returning` en Drizzle.
     const fine = { id: randomUUID() };

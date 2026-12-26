@@ -23,6 +23,8 @@ export const brandSchema = z.object({
   contact: z.object({
     /** Teléfono en formato internacional, sin espacios: `+573228947812`. */
     phone: z.string().regex(/^\+57\d{10}$/, "Teléfono en formato +57 seguido de 10 dígitos."),
+    /** Correo público de contacto (política de datos y solicitudes de los titulares). */
+    email: z.email("Correo de contacto inválido."),
     address: z.object({
       street: z.string().trim().min(1),
       city: z.string().trim().min(1),
@@ -75,7 +77,8 @@ export const brand: Brand = brandSchema.parse({
   nit: "902122046-4",
   contact: {
     phone: "+573228947812",
-    address: { street: "URB EL EMPEDRADO CS 20", city: "Acacias", department: "Meta", country: "Colombia" },
+    email: "servigestionprocampestre@gmail.com",
+    address: { street: "URB EL EMPEDRADO CS 20", city: "Acacías", department: "Meta", country: "Colombia" },
   },
   copyrightHolder: "SERVIGESTIÓN PROCAMPESTRE S.A.S.",
   developer: "Juan Rodríguez",
@@ -111,7 +114,7 @@ export function formatPhone(phone: string): string {
   return m ? `+57 ${m[1]} ${m[2]} ${m[3]}` : phone;
 }
 
-/** `URB EL EMPEDRADO CS 20, Acacias, Meta, Colombia`. */
+/** `URB EL EMPEDRADO CS 20, Acacías, Meta, Colombia`. */
 export function formatAddress(address: Brand["contact"]["address"]): string {
   return [address.street, address.city, address.department, address.country].join(", ");
 }

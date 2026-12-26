@@ -2,7 +2,6 @@ import "server-only";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
 
-import { DATA_CONSENT_VERSION } from "@/config/auth";
 import { auditLog, lotResidents, lots, projects, residents } from "@/db/schema";
 import type { ResidentLoginInput } from "@/lib/validation/login";
 
@@ -10,7 +9,7 @@ import { trySealResidentDocument } from "../crypto/pii";
 
 import { hashDocument } from "./crypto";
 import { releaseAttempt, reserveAttempt, type LoginDeps } from "./login-attempts";
-import { createResidentSession, type ResidentSessionLimits } from "./resident-sessions";
+import { createResidentSession, hasCurrentDataConsent, type ResidentSessionLimits } from "./resident-sessions";
 import type { Db } from "./types";
 
 export type ResidentTarget = { projectId: string; lotId: string; residentId: string };
@@ -73,10 +72,11 @@ export class ResidentLoginError extends Error {
 }
 
 /**
- * Después de comprobar los datos: abre la sesión del residente, registra la
- * autorización de datos (Ley 1581) si aún no la había dado y deja todo en
- * `audit_log` con el residente como actor. Una sola transacción. Devuelve el
- * token de la sesión para la cookie.
+ * Después de comprobar los datos: abre la sesión del residente y la deja en
+ * `audit_log` con el residente como actor. Una sola transacción. Abrir sesión no
+ * es autorizar: la autorización de datos se da aparte, en la pantalla de
+ * autorización (`data-consent.ts`). Devuelve el token de la sesión para la cookie
+ * y si ya aceptó la versión vigente de la política, para saber a dónde llevarlo.
  */
 export async function recordResidentLogin(
   db: Db,
@@ -89,11 +89,10 @@ export async function recordResidentLogin(
     /** La cédula con la que acaba de ingresar (ya comprobada): se guarda cifrada si aún no estaba. */
     cedula?: string;
   },
-): Promise<{ token: string; expiresAt: Date }> {
+): Promise<{ token: string; expiresAt: Date; dataConsentAccepted: boolean }> {
   return db.transaction(async (tx) => {
     const [resident] = await tx
       .select({
-        dataConsentAt: residents.dataConsentAt,
         dataConsentVersion: residents.dataConsentVersion,
         hasEncryptedDocument: sql<boolean>`${residents.documentEncrypted} is not null`.mapWith(Boolean),
       })
@@ -121,25 +120,6 @@ export async function recordResidentLogin(
     if (!link) throw new ResidentLoginError("El residente ya no está asociado al lote.");
 
     const actor = { actorType: "resident" as const, actorResidentId: input.residentId };
-
-    if (!resident.dataConsentAt) {
-      await tx
-        .update(residents)
-        .set({ dataConsentAt: input.now, dataConsentVersion: DATA_CONSENT_VERSION, dataConsentChannel: "portal" })
-        .where(and(eq(residents.id, input.residentId), eq(residents.projectId, input.projectId)));
-
-      // Solo campos no sensibles en antes/después (nada de cédula ni teléfono).
-      await tx.insert(auditLog).values({
-        projectId: input.projectId,
-        ...actor,
-        action: "resident.updated",
-        entityType: "resident",
-        entityId: input.residentId,
-        before: { dataConsentAt: null, dataConsentVersion: resident.dataConsentVersion },
-        after: { dataConsentAt: input.now.toISOString(), dataConsentVersion: DATA_CONSENT_VERSION },
-        createdAt: input.now,
-      });
-    }
 
     const documentEncrypted =
       input.cedula && !resident.hasEncryptedDocument
@@ -180,6 +160,6 @@ export async function recordResidentLogin(
       after: { lotId: input.lotId },
       createdAt: input.now,
     });
-    return session;
+    return { ...session, dataConsentAccepted: hasCurrentDataConsent(resident.dataConsentVersion) };
   });
 }

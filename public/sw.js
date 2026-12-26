@@ -7,7 +7,7 @@
  *
  * Si cambia la página sin conexión o esta lógica, sube CACHE_VERSION para que se reinstale.
  */
-const CACHE_VERSION = "v1";
+const CACHE_VERSION = "v2";
 const CACHE_NAME = `kopro-static-${CACHE_VERSION}`;
 const OFFLINE_URL = "/sin-conexion";
 const MAX_ENTRIES = 200;

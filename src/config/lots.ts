@@ -8,8 +8,8 @@ export const LOT_LOCATION_LABELS: Record<LotLocation, string> = {
 export const LOT_STATUSES = ["available", "sold"] as const;
 export type LotStatus = (typeof LOT_STATUSES)[number];
 export const LOT_STATUS_LABELS: Record<LotStatus, string> = {
-  available: "Disponible",
-  sold: "Vendido",
+  available: "Sin propietario",
+  sold: "Con propietario",
 };
 
 export const RESIDENT_RELATIONS = ["owner", "tenant"] as const;

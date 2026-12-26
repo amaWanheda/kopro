@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ADMIN_CONSENT_VERSION, DATA_CONSENT_VERSION } from "@/config/auth";
 import { sharedTestDb, type TestSql } from "@/test/mariadb";
 
 import { openResidentDocument } from "../crypto/pii";
@@ -152,16 +153,11 @@ describe("recordResidentLogin", () => {
     limits: { maxHours: 168, idleMinutes: 480 },
   });
 
-  it("abre la sesión, registra la autorización de datos y audita al residente sin datos personales", async () => {
-    const { token, expiresAt } = await recordResidentLogin(deps.db, input());
+  it("abre la sesión y audita al residente sin datos personales", async () => {
+    const { token, expiresAt, dataConsentAccepted } = await recordResidentLogin(deps.db, input());
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(expiresAt.getTime()).toBe(clock.getTime() + 168 * 3_600_000);
-    const r = await sql.query<{ data_consent_version: string; at: Date }>(
-      `select data_consent_version, data_consent_at as at from residents where id = ?`,
-      [R1],
-    );
-    expect(r.rows[0]).toMatchObject({ data_consent_version: "ingreso-v1" });
-    expect(r.rows[0]?.at.getTime()).toBe(clock.getTime());
+    expect(dataConsentAccepted).toBe(false);
 
     const sessions = await sql.query<Record<string, unknown>>(`select * from resident_sessions`);
     expect(sessions.rows).toEqual([
@@ -171,10 +167,8 @@ describe("recordResidentLogin", () => {
     expect(JSON.stringify(sessions.rows)).not.toContain(token);
 
     const audit = await sql.query<Record<string, unknown>>(`select * from audit_log order by action`);
-    expect(audit.rows.map((a) => a.action)).toEqual(["auth.login", "resident.updated"]);
-    for (const row of audit.rows) {
-      expect(row).toMatchObject({ actor_type: "resident", actor_resident_id: R1, actor_user_id: null });
-    }
+    expect(audit.rows.map((a) => a.action)).toEqual(["auth.login"]);
+    expect(audit.rows[0]).toMatchObject({ actor_type: "resident", actor_resident_id: R1, actor_user_id: null });
     expect(JSON.stringify(audit.rows)).not.toContain(laura.cedula);
     expect(JSON.stringify(audit.rows)).not.toContain(token);
   });
@@ -221,18 +215,34 @@ describe("recordResidentLogin", () => {
     }
   });
 
-  it("en ingresos siguientes no reescribe la autorización", async () => {
+  it("abrir sesión no es autorizar: no toca la autorización de datos", async () => {
+    const consent = async () =>
+      (
+        await sql.query<{ at: Date | null; v: string | null; ch: string | null }>(
+          `select data_consent_at as at, data_consent_version as v, data_consent_channel as ch from residents where id = ?`,
+          [R1],
+        )
+      ).rows[0];
+
     await recordResidentLogin(deps.db, input());
-    const first = clock.getTime();
-    advanceMinutes(60);
-    await recordResidentLogin(deps.db, input());
-    const r = await sql.query<{ at: Date }>(
-      `select data_consent_at as at from residents where id = ?`,
-      [R1],
-    );
-    expect(r.rows[0]?.at.getTime()).toBe(first);
-    expect(await countRows(`audit_log where action = 'resident.updated'`)).toBe(1);
-    expect(await countRows(`audit_log where action = 'auth.login'`)).toBe(2);
+    expect(await consent()).toEqual({ at: null, v: null, ch: null });
+
+    // Con una autorización anterior (de la versión vieja o de la administración), tampoco.
+    for (const [version, channel] of [["ingreso-v1", "portal"], [ADMIN_CONSENT_VERSION, "paper"]] as const) {
+      await sql.exec(
+        `update residents set data_consent_at = '2026-01-01 00:00:00', data_consent_version = '${version}', data_consent_channel = '${channel}' where id = '${R1}'`,
+      );
+      const { dataConsentAccepted } = await recordResidentLogin(deps.db, input());
+      expect(dataConsentAccepted).toBe(false);
+      expect(await consent()).toMatchObject({ v: version, ch: channel });
+    }
+
+    // Con la vigente, avisa que ya la aceptó.
+    await sql.exec(`update residents set data_consent_version = '${DATA_CONSENT_VERSION}', data_consent_channel = 'portal' where id = '${R1}'`);
+    expect((await recordResidentLogin(deps.db, input())).dataConsentAccepted).toBe(true);
+
+    expect(await countRows(`audit_log where action = 'resident.updated'`)).toBe(0);
+    expect(await countRows(`audit_log where action = 'auth.login'`)).toBe(4);
   });
 
   it("no acepta un lote ajeno ni un residente de otro proyecto", async () => {

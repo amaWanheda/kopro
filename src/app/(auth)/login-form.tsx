@@ -97,9 +97,6 @@ export function LoginForm({
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
 
       <SubmitButton pending={pending} />
-      <p className="text-center text-xs text-muted-foreground">
-        Al continuar aceptas el tratamiento de tus datos personales según la Ley 1581 de 2012.
-      </p>
     </form>
   );
 }

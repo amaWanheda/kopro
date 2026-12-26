@@ -585,7 +585,7 @@ export async function previewResidentUpdate(
     const balance = balanceMessage(await balanceSnapshot(db, projectId, l.lotId, asOf));
     notices.push({
       kind: RELEASE_NOTICE,
-      message: `${lotLabel(l)} quedará sin residente y pasará a disponible.${balance ? ` ${balance}` : ""}`,
+      message: `${lotLabel(l)} quedará sin residente y sin propietario.${balance ? ` ${balance}` : ""}`,
     });
   }
   return notices;

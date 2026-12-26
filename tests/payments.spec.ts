@@ -719,7 +719,7 @@ test("extraordinaria: el admin la crea con nota, el residente la ve, se corrige 
   await page.goto("/admin/lotes?q=7-1");
   await page.getByRole("button", { name: "Editar manzana 7, lote 1" }).filter({ visible: true }).click();
   const lot = page.getByRole("dialog");
-  await lot.getByLabel("Estado", { exact: true }).selectOption({ label: "Vendido" });
+  await lot.getByLabel("Estado", { exact: true }).selectOption({ label: "Con propietario" });
   const section = lot.getByRole("group", { name: "Residente del lote" });
   await section.getByLabel("Crear un residente nuevo").check();
   await lot.getByLabel("Nombre completo").fill("Pedro Ruiz");
@@ -764,7 +764,7 @@ test("multas: el admin registra una a un lote y el residente la ve como «Multa�
   await form.getByLabel("Motivo").fill("Ruido después de las 10 p. m.");
   await form.getByLabel("Acta o decisión del consejo").fill("Decisión del consejo 3");
   await form.getByRole("button", { name: "Registrar multa" }).click();
-  await expect(form.getByRole("alert")).toHaveText("Ese lote está disponible (sin vender): solo los lotes vendidos reciben multas.");
+  await expect(form.getByRole("alert")).toHaveText("Ese lote no tiene propietario: solo los lotes con propietario reciben multas.");
   await form.getByLabel("Manzana").fill("4");
   await form.getByLabel("Lote").fill("12");
   await form.getByRole("button", { name: "Registrar multa" }).click();
@@ -813,7 +813,7 @@ test("comprobante: el residente lo abre desde su historial y lo imprime; otro lo
   await expect(receipt.getByTestId("receipt-number")).toHaveText("N.º 1");
   await expect(receipt).toContainText(brand.legalName);
   await expect(receipt.getByTestId("receipt-nit")).toHaveText("NIT 902.122.046-4");
-  await expect(receipt.getByTestId("receipt-contact")).toContainText("URB EL EMPEDRADO CS 20, Acacias, Meta, Colombia");
+  await expect(receipt.getByTestId("receipt-contact")).toContainText("URB EL EMPEDRADO CS 20, Acacías, Meta, Colombia");
   await expect(receipt.getByTestId("receipt-contact")).toContainText("Tel. +57 322 894 7812");
   await expect(receipt.getByRole("img", { name: brand.logos.compact.alt })).toBeVisible();
   await expect(receipt).toContainText(project);

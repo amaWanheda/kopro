@@ -1,6 +1,8 @@
 import { cacheLife } from "next/cache";
+import Link from "next/link";
 
 import { brand } from "@/config/brand";
+import { DATA_POLICY_PATH } from "@/config/data-policy";
 import { bogotaYear } from "@/lib/dates";
 import { cn } from "@/lib/utils";
 
@@ -21,6 +23,11 @@ export async function SiteFooter({ className }: { className?: string }) {
         © {await getCurrentYear()} {brand.copyrightHolder} Todos los derechos reservados.
       </p>
       <p className="mt-1">Desarrollado por {brand.developer}</p>
+      <p className="mt-1">
+        <Link href={DATA_POLICY_PATH} className="underline underline-offset-4 hover:text-primary">
+          Política de tratamiento de datos personales
+        </Link>
+      </p>
     </footer>
   );
 }

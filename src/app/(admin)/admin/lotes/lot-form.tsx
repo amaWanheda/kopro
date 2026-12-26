@@ -131,8 +131,8 @@ function LotResidentFields({ missing, onKeep }: { missing: boolean; onKeep?: () 
       <legend className="px-1 text-sm font-semibold">Residente del lote</legend>
       <p className="text-sm text-muted-foreground">
         {missing
-          ? "Falta residente: un lote vendido debe tener uno. Agrégalo para guardar."
-          : "Un lote vendido debe tener un residente."}
+          ? "Falta residente: un lote con propietario debe tener uno. Agrégalo para guardar."
+          : "Un lote con propietario debe tener un residente."}
       </p>
       <div role="radiogroup" aria-label="Residente del lote" className="flex flex-col gap-2 sm:flex-row sm:gap-6">
         {MODES.map((value) => (

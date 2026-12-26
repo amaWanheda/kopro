@@ -23,7 +23,7 @@ export function FineForm({ projectId }: { projectId: string }) {
         </Button>
       }
       title="Registrar multa"
-      description="Para un solo lote vendido. La multa no genera intereses de mora y no se edita ni se borra: se corrige con un ajuste."
+      description="Para un solo lote con propietario. La multa no genera intereses de mora y no se edita ni se borra: se corrige con un ajuste."
       submitLabel="Registrar multa"
       action={(data) => recordFineAction(projectId, Object.fromEntries(data))}
     >
